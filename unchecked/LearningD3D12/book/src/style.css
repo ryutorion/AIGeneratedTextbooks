@@ -1,0 +1,54 @@
+:root{--bg:#fbfaf7;--fg:#22262b;--sub:#5b636d;--line:#d9d7d0;--panel:#f1efe9;--accent:#0b6b5d;--soft:#dcece7;--warn:#9a4a00;--warnbg:#fbeedd;--code:#f5f3ed;--ch:#dff0e4;--chbar:#2f8f5b;--k:#7a3e9d;--s:#9a3b1f;--n:#1c5fa8;--c:#66717c;--p:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#15181b;--fg:#dfe3e6;--sub:#9da7b0;--line:#343a40;--panel:#1e2327;--accent:#6fcdb9;--soft:#1f3a35;--warn:#f0b26b;--warnbg:#382a18;--code:#1b2024;--ch:#1d3528;--chbar:#5fbf86;--k:#cda2ec;--s:#eda589;--n:#8dbdf0;--c:#8b97a2;--p:#deb768}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.9 "Yu Gothic UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-wrap:anywhere}
+.skip{position:absolute;left:-999px}.skip:focus{left:1rem;top:1rem;background:var(--bg);padding:.5rem 1rem;z-index:2}
+.layout{display:grid;grid-template-columns:17rem minmax(0,46rem);gap:3.5rem;max-width:72rem;margin:auto;padding:2rem 1.5rem 5rem;justify-content:center}
+main{min-width:0}
+a{color:var(--accent);text-underline-offset:.2em}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1{font-size:2.1rem;line-height:1.35;margin:1.5rem 0 .4rem}
+h2{font-size:1.5rem;line-height:1.45;margin:4rem 0 1rem;padding-top:1.1rem;border-top:3px solid var(--accent)}
+h3{font-size:1.17rem;line-height:1.5;margin:2.6rem 0 .7rem}
+h4{font-size:1rem;margin:1.8rem 0 .4rem}
+.anchor{color:inherit;text-decoration:none}.anchor:hover::after{content:" #";color:var(--accent)}
+p{margin:0 0 1.1rem}.lead{color:var(--sub);font-size:1.08rem}
+li{margin:.3rem 0}
+code,pre,kbd{font-family:"Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace}
+:not(pre)>code{font-size:.88em;background:var(--panel);padding:.12em .35em;border-radius:3px}
+.toc{position:sticky;top:1.5rem;align-self:start;max-height:calc(100vh - 3rem);overflow:auto;font-size:.86rem;line-height:1.6}
+.toc summary{font-weight:700;cursor:pointer;padding:.3rem 0}
+.toc ol{list-style:none;margin:0;padding:0}.toc ol ol{padding-left:.9rem;border-left:1px solid var(--line);margin:.2rem 0 .6rem}
+.toc a{color:var(--fg);text-decoration:none}.toc a:hover{color:var(--accent);text-decoration:underline}
+.pager{display:flex;justify-content:space-between;gap:1rem;font-size:.9rem;color:var(--sub)}main>.pager:last-child{margin-top:4rem;border-top:1px solid var(--line);padding-top:1.2rem}
+.scroll{overflow-x:auto;margin:1.2rem 0 1.6rem}
+table{border-collapse:collapse;width:100%;font-size:.91rem;line-height:1.65}
+th,td{text-align:left;vertical-align:top;padding:.55rem .75rem;border-bottom:1px solid var(--line);min-width:6.5rem}
+th{border-bottom:2px solid var(--line);white-space:nowrap}
+td input{width:100%;min-width:9rem;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--sub);border-radius:3px;padding:.2rem .4rem}
+figure{margin:1.5rem 0 1.8rem}
+.fig svg{display:block;width:100%;min-width:34rem;height:auto}.fig figcaption{font-size:.88rem;color:var(--sub);margin-top:.5rem}
+svg text{fill:var(--fg);font:15px "Yu Gothic UI","Hiragino Sans","Noto Sans JP",sans-serif}svg .m{font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}svg .t{font-size:13px;fill:var(--sub)}svg .b{font-weight:700}
+svg .box{fill:var(--panel);stroke:var(--sub)}svg .hot{fill:var(--soft);stroke:var(--accent);stroke-width:2}svg .bad{fill:var(--warnbg);stroke:var(--warn)}svg .ar{stroke:var(--fg);fill:none;stroke-width:1.5}svg .dash{stroke:var(--sub);stroke-dasharray:6 5;fill:none}svg .hd{fill:var(--fg)}
+.code,.out{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--code)}
+.code figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .8rem;padding:.4rem .5rem .4rem .9rem;border-bottom:1px solid var(--line);font-size:.83rem}
+.code figcaption span{color:var(--sub)}
+button{font:inherit;font-size:.8rem;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:.25rem .8rem;cursor:pointer}button:hover{border-color:var(--accent)}
+.copy{margin-left:auto}
+pre{margin:0;overflow-x:auto;font-size:.82rem;line-height:1.62;padding:.8rem 0;tab-size:4}
+pre code{display:block;width:max-content;min-width:100%}
+.l{display:block;padding:0 1rem 0 .7rem;border-left:4px solid transparent;min-height:1.62em}
+.l.ch{background:var(--ch);border-left-color:var(--chbar)}
+pre i{font-style:normal}i.k{color:var(--k)}i.s{color:var(--s)}i.n{color:var(--n)}i.c{color:var(--c)}i.p{color:var(--p)}
+.out{margin:1.2rem 0;padding:.8rem 1rem}
+.note,.warn{border-radius:6px;padding:1rem 1.2rem;margin:1.5rem 0;background:var(--panel)}.warn{background:var(--warnbg)}
+.note>:last-child,.warn>:last-child{margin-bottom:0}
+.tag{display:inline-block;font-size:.76rem;line-height:1.5;font-weight:700;border:1px solid var(--sub);border-radius:3px;padding:0 .45em;margin-right:.35em;white-space:nowrap}
+.tag.ok{color:var(--accent);border-color:var(--accent)}.tag.no{color:var(--warn);border-color:var(--warn)}
+.deep{border:1px solid var(--line);border-radius:6px;margin:1rem 0;padding:0 1.2rem}
+.deep summary{cursor:pointer;font-weight:700;padding:.8rem 0}.deep[open]{padding-bottom:.6rem}
+.check{list-style:none;padding:0}.check label{display:flex;gap:.7rem;align-items:baseline}
+@media (max-width:62rem){.layout{display:block;padding:1.2rem 1.1rem 4rem}.toc{position:static;max-height:none;border-bottom:1px solid var(--line);padding-bottom:1rem;margin-bottom:1.5rem}h1{font-size:1.7rem}h2{font-size:1.32rem}}
+@media print{.toc,.copy,.pager{display:none}.layout{display:block}}

@@ -1,0 +1,537 @@
+<header>
+<h1>第52章 レイトレーシング1</h1>
+<p class="lead">三角形を探すための木を、GPUに作らせます。ピクセルシェーダーから光へ向けてレイを飛ばし、影を描きます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>形ごとの木（BLAS）を作り、余ったメモリを詰めます。</li>
+<li>場面全体の木（TLAS）を、毎フレーム作り直します。</li>
+<li>ピクセルシェーダーからレイを飛ばし、影を描きます。</li>
+<li>シャドウマップと、絵と時間を比べます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch49.html">第49章</a>（番号でリソースを選ぶ）。影を描く理由は、<a href="ch19.html">第19章</a>で説明しました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト102個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>起動、描画、終了。デバッグレイヤーとGPU-Based Validationの警告は0件。シャドウマップに切り替えた絵は、第51章とほぼ同じ（違いは最大3画素、明るさ1）</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Graphicsの画面</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: レイで、場面にたずねる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>シャドウマップは、光から見た深度の画像です。画像なので、細かさに限りがあります。近くで見ると、影の縁がぼやけたり、段になったりします。描く範囲も、先に決めておかなければなりません。</p>
+<p>本当に知りたいのは、「この点と光の間に、何かあるか」だけです。それを、画素ごとに直接たずねられれば、画像はいりません。</p>
+
+<h3 id="bvh">2.2 すべての三角形を調べない</h3>
+<p>たずねる線を<strong>レイ</strong>と呼びます。始まりの点と、向きと、長さの範囲で決まります。</p>
+<p>何万個もの三角形と、1つずつ交わりを調べるのは無理です。そこで、三角形を箱で囲み、その箱をさらに大きな箱で囲みます。レイが大きな箱に当たらなければ、中身は全部調べなくて済みます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 210" role="img" aria-labelledby="f1t"><title id="f1t">箱の中の箱</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="60" y="40" width="250" height="140"/><rect class="box" x="400" y="40" width="250" height="140"/>
+<rect class="hot" x="80" y="60" width="90" height="100"/><rect class="box" x="200" y="60" width="90" height="100"/>
+<path class="ar" d="M95 145 L125 80 L155 145 Z"/><path class="ar" d="M215 145 L245 80 L275 145 Z"/><path class="ar" d="M430 145 L470 80 L510 145 Z"/><path class="ar" d="M540 145 L580 80 L620 145 Z"/>
+<path class="ar" marker-end="url(#a1)" d="M20 20 L190 200"/><text x="20" y="200">レイ</text><text x="150" y="32">当たる箱</text><text x="480" y="32">当たらない箱</text>
+</svg></div><figcaption>図52-1 レイは左の箱だけに当たります。右の箱の中身は、1つも調べません。</figcaption></figure>
+<p>この木を<strong>加速構造</strong>と呼びます。中身の並びは公開されておらず、ドライバーごとに違います。</p>
+
+<h3 id="two-levels">2.3 2段に分ける</h3>
+<div class="scroll"><table>
+<tr><th>言葉</th><th>中身</th><th>作り直すとき</th></tr>
+<tr><td>BLAS（下の段）</td><td>1つの形の三角形</td><td>形が変わったとき</td></tr>
+<tr><td>TLAS（上の段）</td><td>どのBLASを、どこに置くか</td><td>物が動いたとき</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">レイがたどる順</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="54" y="49" class="t">レイ</text>
+<path class="ar" marker-end="url(#a2)" d="M124 44H148"/>
+<rect class="hot" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="195" y="40" class="t">TLAS</text>
+<text x="184" y="58" class="t">物を探す</text>
+<path class="ar" marker-end="url(#a2)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="314" y="40" class="t">座標を変える</text>
+<text x="314" y="58" class="t">世界→モデル</text>
+<path class="ar" marker-end="url(#a2)" d="M408 44H432"/>
+<rect class="hot" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="479" y="40" class="t">BLAS</text>
+<text x="456" y="58" class="t">三角形を探す</text>
+<path class="ar" marker-end="url(#a2)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="622" y="49" class="t">結果</text>
+</svg></div><figcaption>図52-2 同じ形を2,000個置いても、三角形の木は1つで済みます。</figcaption></figure>
+
+<h3 id="inline">2.4 インラインレイトレーシング</h3>
+<p>レイの飛ばし方は2つあります。</p>
+<ul>
+<li><code>RayQuery</code>を使う方法。どのシェーダーからでも、関数のように呼べます。当たった後の処理も、その場に書きます。</li>
+<li><code>TraceRay</code>を使う方法。当たった物ごとに、別のシェーダーが動きます。第53章で使います。</li>
+</ul>
+<p>影は「当たったかどうか」だけが分かればよいので、前者が向いています。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td><code>BuildRaytracingAccelerationStructure</code>で木を作り、<code>RayQuery</code>でたずねる</td></tr>
+<tr><td>ランタイムとドライバー</td><td>必要な大きさを答える。中身の形を決める</td></tr>
+<tr><td>GPU</td><td>木をたどり、箱や三角形との交わりを、専用の回路（RTコア）で調べる</td></tr>
+<tr><td>観測</td><td>木を作る時間、画素の時間、メモリの量を測る</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch51</code>を<code>code\ch52</code>へ複製して始めます。次の246個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない246個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Culling.cpp-->
+<!--code step1/Culling.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/GeometryCounter.cpp-->
+<!--code step1/GeometryCounter.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Meshlet.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Cull.hlsl-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshAS.hlsl-->
+<!--code step1/Shaders/MeshMS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Meshlet.hlsli-->
+<!--code step1/Shaders/MeshletCull.hlsli-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowAS.hlsl-->
+<!--code step1/Shaders/ShadowMS.hlsl-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/Transform.hlsli-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/Shaders/Visibility.hlsli-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 形ごとの木を作る</h3>
+<!--code step1/Barrier.h-->
+<!--code step1/Mesh.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/RayScene.h-->
+<!--code step1/RayScene.cpp-->
+<!--code step1/Device.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<h4>大きさは、作ってみるまで分からない</h4>
+<p>作る前に分かるのは、最大の大きさです。作った後で、詰めた大きさをGPUに書かせます。CPUがそれを読み、ちょうどの大きさのバッファーを作って、写します。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f3t"><title id="f3t">詰める手順</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">CPU</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="80" height="28" rx="3"/><text x="160" y="36" class="t">作れと頼む</text>
+<rect class="hot" x="418" y="18" width="118" height="28" rx="3"/><text x="441" y="36" class="t">大きさを読む</text>
+<rect class="box" x="535" y="18" width="75" height="28" rx="3"/><text x="543" y="36" class="t">写せと頼む</text>
+<text x="8" y="80" class="t">GPU</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="230" y="62" width="91" height="28" rx="3"/><text x="252" y="80" class="t">木を作る</text>
+<rect class="box" x="321" y="62" width="96" height="28" rx="3"/><text x="333" y="80" class="t">大きさを書く</text>
+<rect class="hot" x="589" y="62" width="96" height="28" rx="3"/><text x="607" y="80" class="t">詰めて写す</text>
+<path class="ar" marker-end="url(#a3)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図52-3 CPUが大きさを知るには、GPUの完了を待つ必要があります。本書では起動時に1回だけ行います。</figcaption></figure>
+<h4>不透明の印</h4>
+<p><code>GEOMETRY_FLAG_OPAQUE</code>は、「穴のあいた三角形はない」という約束です。この印がないと、三角形に当たるたびに、GPUはシェーダーへ「これは本当に当たりか」と聞きに戻ります。必ず付けてください。穴のある葉は、第55章で扱います。</p>
+<h4>バリアの書き方</h4>
+<p>加速構造には、専用の状態があります。Enhanced Barriersでは、作る処理が<code>ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE</code>、たずねる側が<code>_READ</code>です。作業用のメモリは、ふつうの<code>UNORDERED_ACCESS</code>です。加速構造をほかの使い方に変えることは、できません。</p>
+
+<h3 id="step2">3.2 ステップ2: 場面の木を、毎フレーム作り直す</h3>
+<!--code step2/Barrier.h-->
+<!--code step2/ObjectList.h-->
+<!--code step2/RayScene.h-->
+<!--code step2/RayScene.cpp-->
+<!--code step2/SceneRenderer.cpp-->
+<h4>変換行列の向き</h4>
+<p><code>D3D12_RAYTRACING_INSTANCE_DESC</code>の<code>Transform</code>は、列ベクトル用の3行4列です。本書の行列は行ベクトル用なので、ここだけは転置します。最後の列はいつも(0, 0, 0, 1)なので、渡しません。</p>
+<h4>ピクセルシェーダーだけを待たせることは、できない</h4>
+<p>レイを飛ばすのは、ピクセルシェーダーだけです。それなら、<code>SYNC_PIXEL_SHADING</code>で待たせたくなります。ところが、デバッグレイヤーがエラー（ID=1331）を出し、コマンドリストを閉じられませんでした。加速構造を読む権限と組み合わせられるのは、<code>SYNC_ALL_SHADING</code>や<code>SYNC_RAYTRACING</code>などに限られます。 <span class="tag">仕様</span> そこで、すべてのシェーダーを待たせています。</p>
+<h4>物をカリングしない</h4>
+<p>画面に写らない物も、すべて入れます。カメラの後ろにある物の影が、画面の中に落ちるからです。</p>
+
+<h3 id="step3">3.3 ステップ3: レイで影を描く</h3>
+<!--code step3/MeshRenderer.h-->
+<!--code step3/Shaders/Scene.hlsli-->
+<!--code step3/Shaders/Lighting.hlsli-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<p>これがこの章の完成形です。Tキーで、レイとシャドウマップを切り替えられます。</p>
+<h4>始まりを、少し浮かせる</h4>
+<p>画素の位置は、計算の誤差で、三角形の少し裏側に来ることがあります。そのままレイを飛ばすと、自分自身に当たります。法線の向きへ5ミリだけ浮かせました。大きすぎると、物の足元の影が離れて見えます。この場面の大きさ（1辺が1メートルほどの箱）に合わせた値です。</p>
+<h4>印は、コンパイル時に渡す</h4>
+<p><code>RayQuery&lt;…&gt;</code>の<code>&lt;&gt;</code>に書いた印は、コンパイルの時点で決まります。使わない処理を、ドライバーが初めから省けます。 <span class="tag">NVIDIA公開情報</span> <code>TraceRayInline</code>の引数に書く方法は、実行中に変えたいときだけ使います。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-picture">4.1 影の縁を比べる</h3>
+<p>1280×720の絵で、レイとシャドウマップの違う画素を数えました。始まりの場所で22%、絵の壁の前と壺のすぐ前で44%の画素が違います。 <span class="tag">測定</span> 多くは影の縁の、わずかな明るさの差です。シャドウマップは縁を平均してぼかし、レイは画素ごとに「当たる・当たらない」のどちらかになります。</p>
+<p>本物の太陽の影は、足元でははっきりし、遠くではぼけます。レイの影は、どこでもはっきりしすぎます。これは正解ではなく、別の近似です。物の足元へ近づき、Tキーで切り替えてください。どちらの縁が、はっきりしていますか: <input aria-label="答え" data-save="i1"></p>
+
+<h3 id="observe-time">4.2 時間の内訳</h3>
+<p>Releaseで、垂直同期なし、周波数を固定（<code>stable</code>）して、1,500フレームを2回ずつ測りました。1280×720です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>場所と方法</th><th>加速構造</th><th>影</th><th>シーン</th><th>フレーム全体（ミリ秒）</th></tr>
+<tr><td>始まりの場所: シャドウマップ</td><td>-</td><td>0.345</td><td>0.282</td><td>0.750</td></tr>
+<tr><td>始まりの場所: レイ</td><td>0.229</td><td>0.018</td><td>0.345</td><td>0.704</td></tr>
+<tr><td>絵の壁の前: シャドウマップ</td><td>-</td><td>0.347</td><td>0.114</td><td>0.586</td></tr>
+<tr><td>絵の壁の前: レイ</td><td>0.230</td><td>0.018</td><td>0.134</td><td>0.493</td></tr>
+<tr><td>壺のすぐ前: シャドウマップ</td><td>-</td><td>0.350</td><td>0.248</td><td>0.721</td></tr>
+<tr><td>壺のすぐ前: レイ</td><td>0.229</td><td>0.018</td><td>0.409</td><td>0.768</td></tr>
+</table></div>
+<ul>
+<li>場面の木を作り直す時間は、2,327個の物で約0.23ミリ秒です。カメラの向きでは変わりません。</li>
+<li>レイを飛ばす時間は、「シーン」の増えた分です。0.02〜0.16ミリ秒で、場所によって大きく違います。</li>
+<li>「影」の0.018ミリ秒は、画像を消すだけの時間です。</li>
+<li><strong>どちらが速いかは、場所で変わりました。</strong> シャドウマップの重さは「光から見える三角形」で、レイの重さは「画素の数と、たどる木の深さ」で決まります。画面を4Kにすると、レイの分だけが約9倍に増えると考えられます。 <span class="tag">測定からの推測</span></li>
+</ul>
+<p>あなたの環境: レイ <input aria-label="時間" data-save="i2">ミリ秒、シャドウマップ <input aria-label="時間" data-save="i3">ミリ秒</p>
+
+<h3 id="observe-pix">4.3 PIXで、加速構造を見る</h3>
+<p>PIXで1フレームを記録し、<code>BuildRaytracingAccelerationStructure</code>を選びます。加速構造の表示には、箱と物が立体で出ます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>物の数</td><td><input aria-label="数" data-save="i4"></td></tr>
+<tr><td>TLASの大きさ</td><td><input aria-label="バイト" data-save="i5"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-offset">5.1 浮かせない</h3>
+<p><code>TraceShadow</code>の<code>+ normal * 0.005</code>を消します。始まりの場所で58%、壺のすぐ前で82%の画素が変わりました。 <span class="tag">測定</span> 面のあちこちに、細かい影の粒やしま模様が出ます。自分自身の三角形に当たる画素と、当たらない画素が、計算の誤差で入り混じるからです。</p>
+
+<h3 id="break-far">5.2 レイを短くする</h3>
+<p><code>ray.TMax</code>を<code>2.0</code>にします。画面の11%の画素が変わりました。 <span class="tag">測定</span> 高い所にある物の影が消え、足元の影だけが残ります。レイの長さは、影を落とす物までの距離より長くなければなりません。</p>
+
+<h3 id="break-mask">5.3 物を、レイから隠す</h3>
+<p><code>RayScene.cpp</code>の<code>.InstanceMask = 0xff</code>を<code>0</code>に変えます。レイの印（<code>0xff</code>）と、共通のビットがなくなります。影がすべて消えます。画面の44%の画素が変わりました。シーンの時間も、0.245ミリ秒から0.213ミリ秒に減りました（周波数を固定しない、1回の測定）。レイを飛ばしても、すぐに終わるからです。 <span class="tag">測定</span>この仕組みは、「影だけを落とさない物」や「映り込みにだけ出る物」を作るときに使えます。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 構築品質: 速く作るか、速くたどるか</summary>
+<div class="scroll"><table>
+<tr><th>印</th><th>作る時間</th><th>たどる時間</th><th>使いどころ</th></tr>
+<tr><td><code>PREFER_FAST_TRACE</code></td><td>長い</td><td>短い</td><td>1回作って、何度も使う形。TLAS</td></tr>
+<tr><td><code>PREFER_FAST_BUILD</code></td><td>短い</td><td>長い</td><td>毎フレーム、大きく形が変わる物</td></tr>
+<tr><td><code>ALLOW_UPDATE</code></td><td>更新を許す分、変わる</td><td>少し長くなることがある</td><td>骨で動く人など</td></tr>
+<tr><td><code>MINIMIZE_MEMORY</code></td><td><span class="tag">要確認</span></td><td><span class="tag">要確認</span></td><td>メモリが足りないとき</td></tr>
+</table></div>
+<p>NVIDIAの資料は、TLASには<code>PREFER_FAST_TRACE</code>を付けて毎回作り直すことを勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+<p>この場面で、TLASの印だけを変えて比べました。</p>
+<div class="scroll"><table>
+<tr><th>TLASの印</th><th>作る時間</th><th>シーン（始まり）</th><th>シーン（壺の前）</th><th>大きさ</th><th>作業用</th></tr>
+<tr><td><code>PREFER_FAST_TRACE</code></td><td>0.229</td><td>0.345</td><td>0.409</td><td>2,413KB</td><td>876KB</td></tr>
+<tr><td><code>PREFER_FAST_BUILD</code></td><td>0.242</td><td>0.349</td><td>0.397〜0.431</td><td>1,389KB</td><td>659KB</td></tr>
+</table></div>
+<p><span class="tag">測定</span> <strong>「速く作る」の印を付けても、作る時間は短くなりませんでした。</strong> 変わったのは、大きさです。印は「お願い」であって、結果の約束ではありません。物の数が増えると変わるかもしれません。自分の場面で測ってください。</p>
+<p>BLASの印を<code>PREFER_FAST_BUILD</code>に変えると、詰める前は2,841KBに減りましたが、詰めた後は1,510KBに増えました。レイの時間の差は、測るたびのばらつきと区別できませんでした。 <span class="tag">測定</span></p>
+</details>
+
+<details class="deep"><summary>6.2 更新と作り直し</summary>
+<p>更新（<code>PERFORM_UPDATE</code>）は、木の形を変えずに、箱の大きさだけを直します。作り直すより速く終わります。</p>
+<p>ただし、動いた後の場面に合った木ではなくなります。遠くへ離れた2つの三角形が同じ箱に入ったままだと、その箱は巨大になり、多くのレイが無駄に中を調べます。更新を重ねるほど、たどる時間が延びます。</p>
+<div class="scroll"><table>
+<tr><th>物</th><th>勧められる方法</th></tr>
+<tr><td>動かない形</td><td>1回作って、詰める</td></tr>
+<tr><td>少しずつ変わる形</td><td>更新し、ときどき作り直す</td></tr>
+<tr><td>ばらばらに飛び散る形</td><td>毎回作り直す</td></tr>
+<tr><td>TLAS</td><td>毎回作り直す</td></tr>
+</table></div>
+<p>本書の形は変わりません。物が動いても、作り直すのはTLASだけで済みます。</p>
+</details>
+
+<details class="deep"><summary>6.3 圧縮の効果を、測る</summary>
+<p>この章の5個の形で、ログに出た大きさです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>段階</th><th>大きさ</th></tr>
+<tr><td>作る前に答えられた大きさ</td><td>3,661.0KB</td></tr>
+<tr><td>詰めた後</td><td>1,418.2KB（39%）</td></tr>
+<tr><td>作るときだけ使った、作業用のメモリ</td><td>1,106.5KB</td></tr>
+</table></div>
+<p>NVIDIAの資料は、形によっては約50%まで減らせること、たどる速さは落ちないことを挙げています。 <span class="tag">NVIDIA公開情報</span> 作る前に答えられる大きさは「最悪の場合」なので、差の分は、何も書かれていない余りです。</p>
+<p>小さな形を1本のバッファーにまとめたのは、第37章と同じ理由です。1つずつリソースにすると、1KBの木にも64KBかかります。加速構造の区切りは256バイトで足ります。</p>
+</details>
+
+<details class="deep"><summary>6.4 世代の違い</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>公開されている変化</th></tr>
+<tr><td>Turing</td><td>箱と三角形の交わりを調べる専用の回路（RTコア）を搭載 <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ampere</td><td>第2世代のRTコア。三角形の交わりを調べる速さが上がった <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ada</td><td>第3世代。穴のある三角形を調べる仕組み（第55章）が加わった <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Blackwell</td><td>第4世代。大量の三角形をまとめて扱う仕組みが加わった <span class="tag">NVIDIA公開情報</span></td></tr>
+</table></div>
+<p>1回のたずね方に何回のメモリの読み書きが起きるかなどは、公開されていません。 <span class="tag">要確認</span></p>
+<div class="scroll"><table>
+<tr><th>採用しなかった案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>シャドウマップをなくす</td><td>コードとメモリが減る</td><td>レイと比べるために残した。Tキーで切り替える</td></tr>
+<tr><td>画素を半分にして、足りない分を補う</td><td>速い</td><td>動きに合わせた補間が必要になる</td></tr>
+<tr><td>太陽の大きさに合わせて、レイの向きを散らす</td><td>柔らかい影になる</td><td>粒々を消す処理（デノイザー）が要る</td></tr>
+<tr><td>木を、別のキューで作る</td><td>描く間に、並行して作れる</td><td>作る時間が短く、待ち合わせの手間に合わない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Tキーで、影の作り方を切り替えられた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>BLASとTLASの違いを、自分の言葉で説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>不透明の印を付ける理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>更新より作り直しがよい場合を、1つ挙げられる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>面に、しま模様の影が出る</td><td>自分自身に当たっている</td><td>浮かせる量を10倍にして、消えるかを見る</td></tr>
+<tr><td>影が、違う場所に落ちる</td><td>変換行列の向きが違う</td><td>PIXの加速構造の表示</td></tr>
+<tr><td>影が1つも出ない</td><td>TLASの物の数が0。または、<code>InstanceMask</code>が0</td><td><code>Instances.count</code>と<code>InstanceMask</code></td></tr>
+<tr><td>起動時に「Tier 1.1に対応していません」</td><td>GPUかドライバーが古い</td><td>第3章の確認用プログラム</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>加速構造は、三角形を探すための木です。形と場面の2段に分かれています。</li>
+<li>動かない形は、1回作って詰めます。場面の木は、毎フレーム作り直します。</li>
+<li>影のように「当たったか」だけを知りたいときは、<code>RayQuery</code>と、最初の当たりで終わる印を使います。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>第53章では、映り込みを描きます。レイの先で何に当たったかによって、動くシェーダーを変えます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html">DirectX Raytracing (DXR) Functional Spec</a>（DirectX-Specs）</li>
+<li><a href="https://developer.nvidia.com/blog/best-practices-using-nvidia-rtx-ray-tracing/">Best Practices for Using NVIDIA RTX Ray Tracing</a>（NVIDIA）</li>
+<li><a href="https://developer.nvidia.com/blog/rtx-best-practices/">RTX Best Practices</a>（NVIDIA）</li>
+</ul>

@@ -1,0 +1,417 @@
+<header>
+<h1>第3章 デバイス</h1>
+<p class="lead">GPUを選び、その窓口となるデバイスを作り、間違いを教えてくれる仕組みを有効にします。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>見た目は、第2章と同じ黒いウィンドウです。違いはコンソールに現れます。</p>
+<pre class="out"><code>GPU 0         : NVIDIA GeForce RTX 3080 Ti (12084 MiB, ドライバー 32.0.16.2147) 使用する
+GPU 1         : Microsoft Basic Render Driver (0 MiB, ドライバー 10.0.26100.10248) 対象外: CPUで動くソフトウェア実装
+機能レベル    : 12_2
+Shader Model  : 6.9
+DXR Tier      : 1.2
+Mesh Tier     : 1.0
+Enhanced Barriers: 対応
+（第1章、第2章と同じ表示は省略）
+デバッグ層    : …\bin\Debug\D3D12\D3D12SDKLayers.dll
+デバッグ警告  : 0件</code></pre>
+<p>これは筆者の環境での、Debugビルドの実際の出力です。最後の行は、ウィンドウを閉じたときに出ます。</p>
+<p>この章から先、<strong>「デバッグ警告 0件」が正しく動いていることの最低条件</strong>になります。絵が正しく見えても、ここが0でなければ直します。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch01.html">第1章</a>（ランタイムの同梱、<code>HRESULT</code>）と、<a href="ch02.html">第2章</a>（<code>Error.h</code>、ウィンドウとループ）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>ステップ2、3と完成コードのDebug。デバッグレイヤーの警告は0件でした。Releaseとステップ1は、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>Ampere以外のGPU、GPUを2つ持つPC、デバッガーの画面（4.2節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: GPUの窓口を開く</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>GPUに仕事を頼む前に、3つの問いに答える必要があります。</p>
+<ol>
+<li><strong>どのGPUに頼むのか。</strong>1台のPCに、複数のGPUがあるかもしれません。</li>
+<li><strong>そのGPUに何ができるのか。</strong>機能はGPUの世代やドライバーで違います。</li>
+<li><strong>頼み方を間違えたら、だれが教えてくれるのか。</strong>D3D12は速さを優先し、多くの間違いを黙って受け入れます。</li>
+</ol>
+<p>答えは順に、アダプターの列挙、対応の問い合わせ、デバッグレイヤーです。</p>
+
+<h3 id="com">2.2 COMとComPtr</h3>
+<p>D3D12のオブジェクトは、COM（Component Object Model）という決まりに従います。本書で必要な決まりは3つだけです。</p>
+<ul>
+<li><strong>参照カウント</strong>: オブジェクトは、使われている数を自分で数えます。<code>AddRef</code>で増え、<code>Release</code>で減り、0になると消えます。</li>
+<li><strong>インターフェイス</strong>: 操作は、<code>ID3D12Device</code>のような型を通して行います。機能が増えると、<code>ID3D12Device1</code>、<code>ID3D12Device2</code>と番号の付いた型が足されます。古い型は変わりません。</li>
+<li><strong>QueryInterface</strong>: 同じオブジェクトを、別の型で使えるかを尋ねます。使えなければ<code>E_NOINTERFACE</code>が返ります。</li>
+</ul>
+<p>参照カウントを手で管理すると、必ずどこかで間違えます。そこで<code>Microsoft::WRL::ComPtr</code>を使います。<code>std::shared_ptr</code>と似ていますが、数はオブジェクト側にあります。</p>
+<p><code>IID_PPV_ARGS(&amp;device)</code>という書き方も、よく出てきます。変数の型から「どの型で受け取りたいか」を自動で作るマクロです。型の指定と受け取る変数が食い違う事故を防ぎます。</p>
+
+<h3 id="adapter">2.3 アダプターとデバイス</h3>
+<p>GPUを列挙する仕事は、D3D12ではなく<strong>DXGI（DirectX Graphics Infrastructure）</strong>が受け持ちます。GPUや画面のように、Direct3Dの版が変わっても共通のものを扱う部品です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f1t"><title id="f1t">DXGIファクトリがアダプターを列挙し、選んだアダプターからデバイスを作り、デバイスから各種オブジェクトを作る</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="26" class="t">DXGIの担当</text><text x="400" y="26" class="t">D3D12の担当</text><path class="dash" d="M382 14V236"/>
+<rect class="box" x="20" y="92" width="130" height="56" rx="5"/><text x="34" y="116" class="b">ファクトリ</text><text x="34" y="136" class="t">列挙する</text>
+<rect class="hot" x="206" y="48" width="154" height="56" rx="5"/><text x="220" y="72" class="b">アダプター 0</text><text x="220" y="92" class="t">RTX 3080 Ti</text>
+<rect class="box" x="206" y="144" width="154" height="56" rx="5"/><text x="220" y="168" class="b">アダプター 1</text><text x="220" y="188" class="t">ソフトウェア実装</text>
+<rect class="hot" x="420" y="48" width="110" height="56" rx="5"/><text x="434" y="72" class="b">デバイス</text><text x="434" y="92" class="t">GPUの窓口</text>
+<rect class="box" x="578" y="30" width="110" height="38" rx="5"/><text x="590" y="54" class="t">キュー（5章）</text>
+<rect class="box" x="578" y="78" width="110" height="38" rx="5"/><text x="590" y="102" class="t">メモリ（6章）</text>
+<rect class="box" x="578" y="126" width="110" height="38" rx="5"/><text x="590" y="150" class="t">ほか多数</text>
+<g class="ar" marker-end="url(#a1)"><path d="M150 112L204 80"/><path d="M150 130L204 168"/><path d="M360 76H418"/><path d="M530 68L576 51"/><path d="M530 80L576 95"/><path d="M530 92L576 141"/></g>
+</svg></div><figcaption>図3-1 ファクトリからデバイスまで。右端のオブジェクトは、後の章で作ります。</figcaption></figure>
+<ul>
+<li><strong>アダプター（adapter）</strong>: 1つのGPUを表します。名前、メモリの量、メーカーを調べられます。CPUで計算する、ソフトウェアのアダプターも並びます。</li>
+<li><strong>デバイス（device）</strong>: 選んだアダプターを使うための窓口です。以後のオブジェクトは、すべてここから作ります。</li>
+</ul>
+<p>デバイスは、GPUに仕事を<strong>送りません</strong>。送るのはキューの役目で、第5章で説明します。デバイスは、作ることと、尋ねることを受け持ちます。</p>
+
+<h3 id="features">2.4 できることを尋ねる</h3>
+<p>対応状況には、粗い分け方と細かい分け方があります。</p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>表すもの</th><th>使いどころ</th></tr>
+<tr><td><strong>機能レベル</strong>（feature level）</td><td>まとめて保証される機能の組</td><td>デバイスを作るときの最低条件</td></tr>
+<tr><td><strong>シェーダーモデル</strong>（shader model）</td><td>GPUで動くプログラムが使える命令の版</td><td>シェーダーを書くときの条件（第7章）</td></tr>
+<tr><td><strong>階層</strong>（tier）と個別の対応</td><td>1つの機能の対応範囲</td><td>機能を使う直前の確認</td></tr>
+</table></div>
+<p>個別の対応は、<code>CheckFeatureSupport1</code>で尋ねます。知りたい項目の番号と、結果を受け取る構造体を渡します。</p>
+<p>名前の末尾の1は、「2代目」の意味です。元の<code>CheckFeatureSupport</code>との違いは、最後に<code>SDKVersion</code>を渡すことです。アプリが知らない新しい階層を、ランタイムが返さなくなります。 <span class="tag">仕様</span> 詳しくは6.3節で説明します。</p>
+
+<h3 id="barrier">2.5 本書が必ず求める機能: Enhanced Barriers</h3>
+<p>GPUは多くの仕事を並行して進めます。「書き終わってから読む」という順序は、アプリが<strong>バリア（barrier）</strong>で伝えなければなりません。仕組みは第10章で説明します。</p>
+<p>D3D12には、バリアの方式が2つあります。本書は新しいほうの<strong>Enhanced Barriers</strong>だけを使います。</p>
+<p>ただし仕様では、ハードウェアにもドライバーにも必須ではありません。使う前に対応を確かめるよう求めています。 <span class="tag">仕様</span> そこで、この章で確かめ、非対応なら理由を表示して終わらせます。</p>
+
+<h3 id="debug">2.6 デバッグレイヤー</h3>
+<p><strong>デバッグレイヤー（debug layer）</strong>は、アプリとランタイムの間でAPIの使い方を検査する部品です。正体は、第1章で同梱した<code>D3D12SDKLayers.dll</code>です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 270" role="img" aria-labelledby="f2t"><title id="f2t">時間の流れ。デバッグレイヤーを有効にしてからデバイスを作り、フレームの間はメッセージを受け取り、最後に解放漏れを調べる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="12" y="62">アプリ</text><text x="12" y="144" class="t">デバッグ</text><text x="12" y="162" class="t">レイヤー</text><text x="12" y="218">GPU</text>
+<rect class="hot" x="80" y="32" width="100" height="50" rx="5"/><text x="92" y="62" class="t">1. 有効にする</text>
+<rect class="box" x="196" y="32" width="110" height="50" rx="5"/><text x="208" y="54" class="t">2. デバイスを</text><text x="208" y="72" class="t">作る</text>
+<rect class="box" x="322" y="32" width="210" height="50" rx="5"/><text x="334" y="62" class="t">3. API呼び出しを繰り返す</text>
+<rect class="hot" x="548" y="32" width="136" height="50" rx="5"/><text x="560" y="54" class="t">4. すべて解放し、</text><text x="560" y="72" class="t">残りを調べる</text>
+<rect class="hot" x="196" y="124" width="488" height="46" rx="5"/><text x="212" y="152" class="t">呼び出しを検査し、問題があればその場で知らせる</text>
+<g class="ar" marker-end="url(#a2)"><path d="M250 82V122"/><path d="M390 82V122"/><path d="M460 124V84"/><path d="M616 82V122"/></g><text x="468" y="110" class="t">コールバック</text>
+<path class="dash" d="M80 213H684"/><text x="212" y="204" class="t">アプリからの仕事はなし</text>
+<path class="ar" marker-end="url(#a2)" d="M80 246H684"/><text x="644" y="264" class="t">時間</text>
+</svg></div><figcaption>図3-2 検査はCPUの上で、APIを呼んだときに行われます。1と2の順序は入れ替えられません。</figcaption></figure>
+<p>順序には厳しい決まりがあります。<strong>有効にするのは、デバイスを作る前</strong>です。後から有効にすると、作ったデバイスが使えなくなります。 <span class="tag">仕様</span> 5.1節で試します。</p>
+
+<h3 id="layers">2.7 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>デバイスの作成で起きること</th></tr>
+<tr><td>API</td><td>アダプターと最低限の機能レベルを指定する。満たせなければ失敗する、という約束を結ぶ</td></tr>
+<tr><td>ランタイムとドライバー</td><td><code>D3D12Core.dll</code>が、選んだGPUのUMDを読み込む。筆者の環境では、この呼び出しの前後で<code>nvwgf2umx.dll</code>などが増えた <span class="tag">測定</span></td></tr>
+<tr><td>GPU</td><td>アプリが頼んだ描画や計算は、まだない。ドライバーが内部で行う準備は公開されておらず、<strong>要確認</strong></td></tr>
+<tr><td>観測</td><td>GPU名、対応の一覧、デバッグレイヤーのメッセージで確かめる</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch02</code>を<code>code\ch03</code>へ複製して始めます。次の5つは、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない5つのファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: GPUを選び、デバイスを作る</h3>
+<p>文字列の変換を<code>Device.cpp</code>でも使うので、<code>main.cpp</code>から<code>Text.h</code>へ移します。</p>
+<!--code step1/Text.h-->
+<!--code step1/Renderer.vcxproj-->
+<p><code>dxgi.lib</code>は、<code>CreateDXGIFactory2</code>を呼ぶために足しました。</p>
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/main.cpp-->
+<h4>選び方</h4>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 400" role="img" aria-labelledby="f3t"><title id="f3t">アダプターごとに、ソフトウェアか、NVIDIA製か、機能レベル12_0で作れるかを順に調べ、最初に全条件を満たしたものを使う</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="30" y="16" width="310" height="44" rx="5"/><text x="46" y="44">性能の高い順に、1つ取り出す</text>
+<rect class="box" x="30" y="92" width="310" height="44" rx="5"/><text x="46" y="120">ハードウェアか</text>
+<rect class="box" x="30" y="168" width="310" height="44" rx="5"/><text x="46" y="196">NVIDIA製か</text>
+<rect class="box" x="30" y="244" width="310" height="44" rx="5"/><text x="46" y="272">機能レベル12_0で作れるか</text>
+<rect class="hot" x="30" y="320" width="310" height="44" rx="5"/><text x="46" y="348" class="b">最初に見つかったものを使う</text>
+<rect class="bad" x="470" y="168" width="200" height="44" rx="5"/><text x="486" y="196">理由を表示して次へ</text>
+<g class="ar" marker-end="url(#a3)"><path d="M185 60V90"/><path d="M185 136V166"/><path d="M185 212V242"/><path d="M185 288V318"/><path d="M340 114H440V180H468"/><path d="M340 190H468"/><path d="M340 266H440V202H468"/><path d="M570 168V38H342"/></g>
+<text x="198" y="156" class="t">はい</text><text x="198" y="232" class="t">はい</text><text x="198" y="308" class="t">はい</text><text x="352" y="106" class="t">いいえ</text><text x="352" y="182" class="t">いいえ</text><text x="352" y="258" class="t">いいえ</text>
+</svg></div><figcaption>図3-3 GPUの選び方。残りのアダプターも最後まで表示します。条件を満たすものがなければ終了します。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>HIGH_PERFORMANCE</code></td><td>ノートPCには、省電力のGPUと高性能なGPUの両方を持つものがあります。既定の順では、前者が先に来ることがあります</td></tr>
+<tr><td><code>DXGI_ADAPTER_FLAG_SOFTWARE</code>を除く</td><td>CPUで計算する実装です。動きますが、本書の目的であるGPUの観察ができません</td></tr>
+<tr><td><code>0x10DE</code></td><td>NVIDIAを表すベンダー番号です。本書の説明と違うGPUで、気付かずに動かすのを防ぎます。他社のGPUで試すなら、この条件を消してください</td></tr>
+<tr><td><code>D3D_FEATURE_LEVEL_12_0</code></td><td>GTX 16シリーズも含めるための、低めの条件です。高度な機能は、使う章で個別に確かめます</td></tr>
+</table></div>
+<p>最後の引数が<code>nullptr</code>の<code>D3D12CreateDevice</code>は、第1章で使った「作れるかだけを調べる」呼び出しです。ここへ移したので、<code>PrintRuntime</code>からは消しました。</p>
+<h4>ドライバーの版</h4>
+<p><code>CheckInterfaceSupport</code>は、本来は対応を調べる関数ですが、ドライバーの版も返します。Microsoftの文書も、版を調べる方法として挙げています。 <span class="tag">仕様</span></p>
+<p>筆者の<code>32.0.16.2147</code>は、NVIDIAの表記では621.47です。末尾の5桁「62147」を読み替えた形です。 <span class="tag">測定</span></p>
+<h4>ID3D12Device16を持つ理由</h4>
+<p>番号の大きい型は、小さい型の機能をすべて含みます。<code>ID3D12Device16</code>が1つあれば、<code>CheckFeatureSupport1</code>も、これから使う関数も呼べます。Agility SDK 1.621を同梱しているので、この型は必ず使えます。使えなければ、作成が失敗して分かります。</p>
+<h4>名前を付ける</h4>
+<p><code>SetName</code>で付けた名前は、デバッグレイヤーやPIXに表示されます。本書では、<strong>作ったオブジェクトにはその場で名前を付けます</strong>。効果は5.2節で確かめます。</p>
+<h4>宣言の順序</h4>
+<p><code>main</code>では、<code>Device</code>を最初に宣言しました。C++の変数は、宣言と逆の順に壊れます。最初に作ったデバイスは、最後に消えます。</p>
+
+<h3 id="step2">3.2 ステップ2: デバッグレイヤーを有効にする</h3>
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/DebugLayer.h-->
+<!--code step2/DebugLayer.cpp-->
+<!--code step2/Device.h-->
+<!--code step2/Device.cpp-->
+<!--code step2/main.cpp-->
+<h4>Debugだけで有効にする</h4>
+<p>検査にはCPUの時間がかかります。そこで、Debugでは有効、Releaseでは無効にしました。開発中は、いつもDebugで動かしてください。性能を測るときだけReleaseを使います。</p>
+<p><code>D3D12SDKLayers.dll</code>は、第1章のパッケージに入っています。Windowsの追加機能「グラフィックス ツール」を入れなくても、筆者の環境では同梱版が読み込まれました。 <span class="tag">測定</span></p>
+<h4>コールバックで受け取る</h4>
+<p>何もしないと、メッセージはデバッガーの出力ウィンドウにしか出ません。<code>RegisterMessageCallback</code>を使うと、発生した時点で自分の関数が呼ばれます。約束が2つあります。 <span class="tag">仕様</span></p>
+<ul>
+<li>APIを呼んだスレッドとは別のスレッドから、呼ばれることがあります。数える変数を<code>std::atomic</code>にしたのは、このためです。</li>
+<li>コールバックの中から、D3DのAPIを呼んではいけません。</li>
+</ul>
+<h4>エラーの現場で止める</h4>
+<p>デバッガーから実行しているときは、<code>SetBreakOnSeverity</code>で、エラーが出た瞬間に止めます。呼び出し履歴を見れば、間違えた行が分かります。デバッガーなしでは止める相手がいないので、設定しません。</p>
+<h4>解放し忘れを調べる</h4>
+<p>D3D12のオブジェクトは、内部でデバイスを使い続けます。自分の<code>device_</code>を手放した後も参照が残っていれば、だれかが解放を忘れています。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f4t"><title id="f4t">正常時はデバイスへの参照がdebugの1つだけ。漏れがあると、残ったフェンスもデバイスを参照し、2になる</title>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="26" class="b">正常</text><text x="370" y="26" class="b">解放し忘れがある</text><path class="dash" d="M346 14V206"/>
+<rect class="box" x="20" y="50" width="100" height="44" rx="5"/><text x="34" y="78" class="m">last</text>
+<rect class="hot" x="190" y="50" width="136" height="60" rx="5"/><text x="204" y="74" class="b">デバイス</text><text x="204" y="96" class="t">参照の数 1</text>
+<rect class="box" x="370" y="50" width="100" height="44" rx="5"/><text x="384" y="78" class="m">last</text>
+<rect class="bad" x="370" y="146" width="130" height="50" rx="5"/><text x="384" y="168" class="t">忘れられた</text><text x="384" y="186" class="t">オブジェクト</text>
+<rect class="hot" x="550" y="50" width="136" height="60" rx="5"/><text x="564" y="74" class="b">デバイス</text><text x="564" y="96" class="t">参照の数 2</text>
+<g class="ar" marker-end="url(#a4)"><path d="M120 72H188"/><path d="M470 72H548"/><path d="M500 170H618V112"/></g>
+</svg></div><figcaption>図3-4 device_を手放した後の、デバイスへの参照。1でなければ、一覧を表示します。</figcaption></figure>
+<p>最後にコールバックを解除します。解除しない試作では、<code>main</code>を抜けた後、プロセスの終了処理の中でも呼ばれました。 <span class="tag">測定</span> 後始末の途中で自分の関数が動くのは危険なので、先に止めます。</p>
+
+<h3 id="step3">3.3 ステップ3: 対応を調べ、足りなければ終わる</h3>
+<p>変えるのは、<code>Device.h</code>と<code>Device.cpp</code>だけです。</p>
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<h4>渡す値と受け取る値</h4>
+<p>ほとんどの項目は、結果を受け取るだけです。例外が2つあります。</p>
+<ul>
+<li><strong>機能レベル</strong>: 調べたい候補の一覧を渡します。その中で最大のものが返ります。</li>
+<li><strong>シェーダーモデル</strong>: アプリが知っている最大の版を、先に入れておきます。それ以下で、対応する最大の版が返ります。 <span class="tag">仕様</span></li>
+</ul>
+<p>筆者の環境では6.9が返りました。ヘッダーが知る最大は6.10です。SDKが新しくても、ドライバーが対応しなければ使えないことが分かります。 <span class="tag">測定</span></p>
+<h4>比較には必ず &gt;= を使う</h4>
+<p>階層は、大きいほど広い範囲に対応します。<code>== D3D12_RAYTRACING_TIER_1_1</code>と書くと、1.2に対応したGPUを「非対応」と誤ります。実際にこの間違いで、新しいGPUほど機能が使えなくなるアプリがありました。 <span class="tag">仕様</span></p>
+<h4>必須の条件と、任意の条件を分ける</h4>
+<p><code>RequireFeatures</code>が求めるのは、Enhanced Barriersとシェーダーモデル6.6だけです。レイトレーシングとメッシュシェーダーは、表示するだけにとどめます。GTX 16シリーズでも、大半の章を試せるようにするためです。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測: 何が作られたか</h2>
+
+<h3 id="observe-output">4.1 出力で確かめる</h3>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>期待する内容</th><th>あなたの結果</th></tr>
+<tr><td>使用するGPU</td><td>思ったとおりのGPU</td><td><input aria-label="使用するGPU" data-save="gpu"></td></tr>
+<tr><td>機能レベル</td><td>RTXなら12_2</td><td><input aria-label="機能レベル" data-save="level"></td></tr>
+<tr><td>Shader Model</td><td>6.6以上</td><td><input aria-label="シェーダーモデル" data-save="sm"></td></tr>
+<tr><td>DXR Tier / Mesh Tier</td><td>ドライバーとGPUによる</td><td><input aria-label="レイトレーシングとメッシュの階層" data-save="tiers"></td></tr>
+<tr><td>Enhanced Barriers</td><td>対応</td><td><input aria-label="Enhanced Barriers" data-save="eb"></td></tr>
+<tr><td>デバッグ層（Debug）</td><td><code>bin\Debug\D3D12</code>の下</td><td><input aria-label="デバッグレイヤーのパス" data-save="layer"></td></tr>
+</table></div>
+
+<h3 id="observe-debugger">4.2 デバッガーで止まることを確かめる</h3>
+<p><span class="tag no">未確認</span> 画面の操作は、あなたの環境で確かめてください。</p>
+<ol>
+<li>5.3節の1つ目の実験のように、<code>D3D12_SDK_VERSION + 1</code>へ変えます。</li>
+<li>Visual StudioでF5を押します。</li>
+<li>エラーが出た呼び出しの中で止まることと、呼び出し履歴に<code>Device::QueryFeatures</code>があることを見ます。</li>
+<li>「出力」ウィンドウに、コンソールと同じ文章があるかを見ます。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>止まった場所</td><td><input aria-label="デバッガーが止まった場所" data-save="break"></td></tr>
+<tr><td>出力ウィンドウの文章</td><td><input aria-label="出力ウィンドウの文章" data-save="output"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.3 PIXとNsight</h3>
+<p>まだ使いません。デバイスは作りましたが、記録できる仕事を送っていないからです。第5章で最初の仕事を送り、PIXで見ます。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下はすべて、筆者がDebugで実際に試した結果です。Releaseの結果には、そう書きます。実験が終わったら元に戻してください。</p>
+
+<h3 id="break-order">5.1 順序を破る: デバイスが使えなくなる</h3>
+<p><code>EnableDebugLayer</code>の呼び出しを、<code>D3D12CreateDevice</code>の後へ移します。</p>
+<pre class="out"><code>…\DebugLayer.cpp(56): QueryInterface(ID3D12InfoQueue1) HRESULT=0x80004002</code></pre>
+<p>表示されたのは<code>E_NOINTERFACE</code>です。デバッグレイヤーなしで作ったデバイスには、メッセージを受け取る窓口がありません。</p>
+<p>さらに、デバイスの状態を<code>GetDeviceRemovedReason</code>で調べると、<code>0x887A0007</code>（<code>DXGI_ERROR_DEVICE_RESET</code>）でした。デバイスは、もう使えません。</p>
+<p>最初に見えたエラーは、本当の原因の一歩先で起きています。この「ずれ」は、D3D12でよく出会います。</p>
+
+<h3 id="break-leak">5.2 解放を忘れる: 名前のありがたみ</h3>
+<p><code>main</code>の<code>PrintRuntime();</code>の後に、次の行を足します。<code>ID3D12Fence</code>は第5章と第11章で使うオブジェクトです。ここでは、解放されない何かの代わりに借ります。</p>
+<pre class="out"><code>ID3D12Fence* leaked = nullptr; // ComPtrを使わないので、解放されない
+ThrowIfFailed(device.Get()-&gt;CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&amp;leaked)), "CreateFence");
+ThrowIfFailed(leaked-&gt;SetName(L"Leaked Fence"), "SetName");</code></pre>
+<p>終了時に、次の表示が出ました。アドレスは実行のたびに変わります。</p>
+<pre class="out"><code>[D3D12 警告 ID=274] Live ID3D12Device at 0x000001ECDB345980, Name: Main Device, Refcount: 2
+[D3D12 警告 ID=580]     Live ID3D12Fence at 0x000001ECD8F00720, Name: Leaked Fence, Refcount: 1, IntRef: 0
+デバッグ警告  : 2件</code></pre>
+<p>次に、<code>SetName</code>の行を消します。</p>
+<pre class="out"><code>[D3D12 警告 ID=580]     Live ID3D12Fence at 0x000001C1A840BA10, Refcount: 1, IntRef: 0</code></pre>
+<p>種類とアドレスしか分かりません。フェンスが1つなら、これでも探せます。数百のオブジェクトがあるレンダラーでは、名前がなければ手がかりがなくなります。</p>
+
+<h3 id="break-query">5.3 尋ね方を間違える: 説明が出る失敗と、出ない失敗</h3>
+<p>まず、<code>CheckFeatureSupport1</code>に渡す版を<code>D3D12_SDK_VERSION + 1</code>にします。</p>
+<pre class="out"><code>[D3D12 エラー ID=1509] ID3D12Device::CheckFeatureSupport1: SDKVersion 622 passed to CheckFeatureSupport1 is newer than this runtime understands. Pass the Agility SDK version your app was built against.
+…\Device.cpp(124): CheckFeatureSupport1 HRESULT=0x80070057</code></pre>
+<p>同じ変更をReleaseで動かすと、2行目しか出ません。<code>0x80070057</code>は<code>E_INVALIDARG</code>、「引数のどれかが不正」という意味です。どの引数かは、分かりません。<strong>デバッグレイヤーの価値は、この1行目にあります。</strong></p>
+<p>今度は版を元に戻し、大きさを<code>sizeof(data) - 1</code>にします。</p>
+<pre class="out"><code>…\Device.cpp(124): CheckFeatureSupport1 HRESULT=0x80070057</code></pre>
+<p>Debugなのに、説明が出ませんでした。デバッグレイヤーは、すべての間違いを説明するわけではありません。<code>HRESULT</code>の検査も必要です。</p>
+
+<h3 id="break-old">5.4 古い関数を使う</h3>
+<p><code>CheckFeatureSupport1</code>を<code>CheckFeatureSupport</code>に変え、最後の引数を消します。</p>
+<pre class="out"><code>[D3D12 警告 ID=989] ID3D12Device::CheckFeatureSupport is superseded by ID3D12Device16::CheckFeatureSupport1. …
+デバッグ警告  : 5件</code></pre>
+<p>結果は正しく返りますが、呼び出した回数だけ警告が出ます。長い文章の後半は省略しました。インターネット上のサンプルの多くは古い関数を使っているので、読み替えてください。</p>
+
+<h3 id="break-dll">5.5 DLLを消す: 2つの違うエラー</h3>
+<div class="scroll"><table>
+<tr><th>消すファイル</th><th>結果</th><th>意味</th></tr>
+<tr><td><code>D3D12SDKLayers.dll</code></td><td><code>D3D12GetDebugInterface HRESULT=0x887A002D</code></td><td><code>DXGI_ERROR_SDK_COMPONENT_MISSING</code>。デバッグレイヤーがない</td></tr>
+<tr><td><code>D3D12Core.dll</code></td><td><code>D3D12GetDebugInterface HRESULT=0x887E0003</code></td><td>第1章で見た<code>D3D12_ERROR_INVALID_REDIST</code></td></tr>
+</table></div>
+<p>2つ目をReleaseで試すと、違う場所で見つかります。</p>
+<pre class="out"><code>GPU 0         : NVIDIA GeForce RTX 3080 Ti (12084 MiB, ドライバー 32.0.16.2147) 対象外: デバイスを作れない (HRESULT=0x887E0003)
+…
+本書の条件を満たすGPUが見つかりません</code></pre>
+<p>最後の行だけを読むと、GPUが悪いように見えます。<strong>最初に出た<code>HRESULT</code>まで戻って読んでください。</strong></p>
+
+<h3 id="break-barrier">5.6 Enhanced Barriersが非対応のとき</h3>
+<p>筆者のGPUは対応しています。そこで、<code>features_.enhancedBarriers</code>に<code>false</code>を入れて、終わり方だけを確かめました。</p>
+<pre class="out"><code>Enhanced Barriers: 非対応
+Enhanced Barriersに対応していません。GPUドライバーを更新してください</code></pre>
+<p>終了コードは1です。機能が足りないときに、黒い画面ではなく理由を見せるのが、この検査の目的です。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 デバイスは、GPUごとに1つしかない</summary>
+<p><code>D3D12CreateDevice</code>を同じGPUに2回呼ぶと、2つ目は作られません。すでにあるデバイスが返ります。GPUの同一性は、LUIDという識別番号で判断されます。 <span class="tag">仕様</span></p>
+<p>筆者が2回呼んだところ、同じアドレスが返りました。 <span class="tag">測定</span></p>
+<p>便利に見えますが、落とし穴もあります。デバッグレイヤーの設定は、最初に作ったときのものが使われます。別のライブラリが先にデバイスを作っていると、自分の設定が効きません。</p>
+<p>Microsoftの仕様は、この設計を振り返り、独立したデバイスを作れる<code>ID3D12DeviceFactory</code>を用意しています。 <span class="tag">仕様</span> 本書のアプリは自分だけでデバイスを使うので、従来の関数で足ります。</p>
+</details>
+
+<details class="deep"><summary>6.2 デバッグレイヤーに見えないもの</summary>
+<p>図3-2の検査は、CPUの上で行われます。APIを呼んだときに分かる間違いは見つかりますが、<strong>GPUの上で初めて起きる間違いは見えません</strong>。</p>
+<p>たとえば、シェーダーが配列の範囲外を読む場合です。どの番号を読むかは、GPUで計算するまで決まりません。</p>
+<p>それを調べるのが<strong>GPU-Based Validation</strong>です。シェーダーに検査の処理を埋め込み、実行中に確かめます。未初期化のディスクリプタの使用や、範囲外の参照が見つかります。 <span class="tag">仕様</span></p>
+<p>本書では、最初のシェーダーを動かす第8章から使います。まだシェーダーがないこの章では、有効にしても調べる相手がいません。</p>
+<p>それでも見つからず、GPUが止まったときに備えるのが、次の第4章で作るクラッシュ解析の土台です。</p>
+</details>
+
+<details class="deep"><summary>6.3 CheckFeatureSupport1が、答えを頭打ちにする理由</summary>
+<p>将来、レイトレーシングにTier 2.0が加わったとします。Tier 2.0を知らないアプリが、ランタイムから2.0という答えを受け取ると、<code>==</code>で比べていたアプリは壊れます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f5t"><title id="f5t">GPUの本当の階層がアプリの知る最大を超えるとき、ランタイムはアプリの知る最大の値を返す</title>
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="60" width="150" height="64" rx="5"/><text x="34" y="86" class="b">GPUの実力</text><text x="34" y="108" class="t">将来のTier 2.0</text>
+<rect class="hot" x="260" y="50" width="190" height="84" rx="5"/><text x="274" y="76" class="b">ランタイム</text><text x="274" y="98" class="t">621のアプリが知るのは</text><text x="274" y="118" class="t">Tier 1.2まで</text>
+<rect class="box" x="540" y="60" width="140" height="64" rx="5"/><text x="554" y="86" class="b">アプリ</text><text x="554" y="108" class="t">1.2と受け取る</text>
+<g class="ar" marker-end="url(#a5)"><path d="M170 92H258"/><path d="M450 92H538"/></g><text x="196" y="82" class="t">2.0</text><text x="482" y="82" class="t">1.2</text>
+<text x="260" y="166" class="t">SDKVersion = 621 を受け取って判断する</text>
+</svg></div><figcaption>図3-5 頭打ちの仕組み。Tier 2.0は説明のための仮の値です。実在する階層ではありません。</figcaption></figure>
+<p>変わるのは答えだけです。ランタイム自身は、本当の階層で動きます。頭打ちにしたときは、デバッグレイヤーが警告で知らせます。 <span class="tag">仕様</span></p>
+<p>一方、古い<code>CheckFeatureSupport</code>では、導入の時点より後に加わった階層が見えません。正しく<code>&gt;=</code>で比べていても、です。新しい機能を使うには、移行が必要になります。 <span class="tag">仕様</span></p>
+<p>版として<code>D3D12_SDK_VERSION</code>を渡すのは、「このコードをビルドしたときに知っていた範囲」を伝えるためです。ランタイムより新しい版を渡すと、5.3節のように失敗します。</p>
+</details>
+
+<details class="deep"><summary>6.4 GPUの世代による差</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>機能レベル</th><th>根拠</th></tr>
+<tr><td>Turing（GTX 16シリーズ）</td><td>12_1</td><td>NVIDIAの開発者フォーラムでの回答（GTX 1660 Superについて） <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Turing（RTX 20シリーズ）</td><td>12_2</td><td rowspan="4">Microsoftの記事が、GeForce RTXとQuadro RTXの対応を記載 <span class="tag">仕様</span></td></tr>
+<tr><td>Ampere（RTX 30シリーズ）</td><td>12_2。RTX 3080 Tiで確認 <span class="tag">測定</span></td></tr>
+<tr><td>Ada（RTX 40シリーズ）</td><td>12_2</td></tr>
+<tr><td>Blackwell（RTX 50シリーズ）</td><td>12_2</td></tr>
+</table></div>
+<p>Microsoftの記事は、AdaとBlackwellの発売より前のものです。この2つは、RTXの名を引き継ぐことからの推定で、実機では<span class="tag no">未確認</span>です。</p>
+<p>機能レベル12_2は、レイトレーシングのTier 1.1、メッシュシェーダーのTier 1、シェーダーモデル6.5以上などをまとめて保証します。 <span class="tag">仕様</span></p>
+<p>Enhanced Barriersの対応は、主にドライバーで決まります。NVIDIAは、2022年のドライバー526.98で対応しました。 <span class="tag">仕様</span> 本書が前提とするR620以降なら、対応していると考えられますが、必ず実行時に確かめてください。</p>
+<p>機能レベルやドライバーが同じでも、階層まで同じとは限りません。だから本書のアプリは、起動のたびに表示します。</p>
+</details>
+
+<details class="deep"><summary>6.5 デバイスの作成は遅い</summary>
+<p>筆者の環境では、デバイスの作成にDebugで約214ミリ秒、Releaseで約158ミリ秒かかりました。それぞれ1回だけの測定なので、目安と考えてください。 <span class="tag">測定</span></p>
+<p>作成の前後で、読み込まれたNVIDIAのDLLも調べました。前は1つ、後は7つです。増えた中に、UMD本体の<code>nvwgf2umx.dll</code>がありました。 <span class="tag">測定</span> 名前から役割を推測できるDLLもありますが、公開資料がないので、ここでは扱いません。</p>
+<p>毎秒60フレームなら、1フレームは約16.7ミリ秒です。デバイスの作成は、その10倍前後に当たります。起動時に1度だけ行い、使い続けます。</p>
+</details>
+
+<details class="deep"><summary>6.6 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>アダプターに<code>nullptr</code>を渡す</td><td>列挙のコードが要らない</td><td>どのGPUが選ばれるかを制御できない。ソフトウェア実装を避けられない</td></tr>
+<tr><td>機能レベル12_2を必須にする</td><td>個別の確認が減る</td><td>GTX 16シリーズで、最初の章から動かなくなる</td></tr>
+<tr><td>CPUの実装（WARP）に切り替えて続ける</td><td>どのPCでも動く</td><td>試したところ、機能レベル12_1で動いた。しかし、GPUの観察という目的に合わない</td></tr>
+<tr><td>Releaseでもデバッグレイヤーを使う</td><td>検査の漏れがない</td><td>性能の測定に影響する。配布にも向かない</td></tr>
+<tr><td>メッセージを、フレームごとにまとめて取り出す</td><td>コールバックの約束を気にしなくてよい</td><td>どの呼び出しが原因かが分かりにくい。途中で落ちると、最後のメッセージを失う</td></tr>
+<tr><td>非対応なら、レガシー方式のバリアを使う</td><td>古いドライバーでも動く</td><td>同じ処理を2通り書くことになる。どちらのバグかも区別しにくい</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>使いたいGPUに「使用する」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Enhanced Barriersが「対応」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」になった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>解放し忘れの実験で、付けた名前が表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>アダプターとデバイスの違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>デバッグレイヤーを先に有効にする理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>階層を<code>==</code>で比べてはいけない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c9"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>HRESULT=0x887A002D</td><td><code>D3D12SDKLayers.dll</code>がない</td><td><code>bin\Debug\D3D12</code>を見る</td></tr>
+<tr><td>HRESULT=0x887E0003</td><td><code>D3D12Core.dll</code>がない、または版が違う</td><td>第1章の8節の手順で調べる</td></tr>
+<tr><td><code>QueryInterface(ID3D12InfoQueue1)</code>が0x80004002で失敗する</td><td>デバッグレイヤーを、デバイスの作成より後に有効にした</td><td><code>EnableDebugLayer</code>が最初に呼ばれているかを見る</td></tr>
+<tr><td>「条件を満たすGPUが見つかりません」</td><td>各GPUの行に書かれた理由</td><td>GPUの行の「対象外」の後を読む</td></tr>
+<tr><td>終了時に「Live」で始まる警告が出る</td><td>解放し忘れ。または、宣言の順序が違う</td><td>表示された名前で検索する。<code>Device</code>が最初に宣言されているかを見る</td></tr>
+<tr><td>ID=989の警告が出る</td><td>古い<code>CheckFeatureSupport</code>を使っている</td><td>その名前でソースを検索する</td></tr>
+<tr><td><code>CheckFeatureSupport1</code>が0x80070057で失敗する</td><td>大きさか、版の指定が違う</td><td>Debugで動かし、エラーの説明が出るかを見る</td></tr>
+<tr><td>ノートPCで、思ったGPUと違うものが使われる</td><td>Windowsの設定が、アプリごとのGPUを指定している</td><td>Windowsの「グラフィック」の設定を見る <span class="tag no">未確認</span></td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>DXGIでGPUを選び、D3D12でデバイスを作ります。デバイスは作ることと尋ねることの窓口で、仕事は送りません。</li>
+<li>デバッグレイヤーは、デバイスより先に有効にします。「警告 0件」を、これからの最低条件にします。</li>
+<li>対応は<code>CheckFeatureSupport1</code>で尋ね、階層は<code>&gt;=</code>で比べます。</li>
+<li>Enhanced Barriersがなければ、理由を示して終わります。</li>
+<li>すべてのオブジェクトに名前を付けます。解放し忘れたとき、名前が手がかりになります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>APIの間違いは、デバッグレイヤーが教えてくれるようになりました。しかし、GPUの上で起きる失敗は見えないままです。次の第4章では、GPUが止まったときに手がかりを残す仕組みを、最初の仕事を送る前に用意します。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nf-dxgi1_6-idxgifactory6-enumadapterbygpupreference">EnumAdapterByGpuPreference</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ne-dxgi-dxgi_adapter_flag">DXGI_ADAPTER_FLAG</a>（Microsoft Learn）: GPUの列挙</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiadapter-checkinterfacesupport">CheckInterfaceSupport</a>（Microsoft Learn）: ドライバーの版</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice">D3D12CreateDevice</a>（Microsoft Learn）: デバイスの作成と、GPUごとに1つであること</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/cppcx/wrl/comptr-class">ComPtr</a>（Microsoft Learn）: 参照カウントの自動化</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12sdklayers/nf-d3d12sdklayers-id3d12debug-enabledebuglayer">EnableDebugLayer</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12sdklayers/ne-d3d12sdklayers-d3d12_rldo_flags">D3D12_RLDO_FLAGS</a>（Microsoft Learn）: 有効にする順序と、残ったオブジェクトの報告</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/MessageCallback.html">D3D12 ID3D12InfoQueue1 APIs</a>（DirectX-Specs）: コールバックの約束</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-d3d12-debug-layer-gpu-based-validation">GPU-Based Validation</a>（Microsoft Learn）: GPU側の検査</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12CheckFeatureSupportWithSDKVersion.html">Using CheckFeatureSupport1</a>（DirectX-Specs）: 版の指定と頭打ち</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_shader_model">D3D12_FEATURE_DATA_SHADER_MODEL</a>（Microsoft Learn）: 入力と出力を兼ねる値</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）、<a href="https://devblogs.microsoft.com/directx/agility-sdk-1-608-0/">Agility SDK 1.608.0</a>（Microsoft）: 必須ではないことと、NVIDIAの対応ドライバー</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12_FeatureLevel12_2.html">Feature Level 12_2</a>（DirectX-Specs）、<a href="https://devblogs.microsoft.com/directx/new-in-directx-feature-level-12_2/">New in DirectX: Feature Level 12_2</a>（Microsoft）: 保証される機能と、対応するGPU</li>
+<li><a href="https://forums.developer.nvidia.com/t/geforce-gtx-1660-super-not-delivering-expected-dx12-sm6-support/213492">GTX 1660 Superの機能レベル</a>（NVIDIA Developer Forums）</li>
+<li><a href="https://github.com/microsoft/DirectX-Specs/blob/master/d3d/IndependentDevices.md">Independent Devices</a>（DirectX-Specs）: 独立したデバイス</li>
+</ul>

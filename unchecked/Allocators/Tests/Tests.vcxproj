@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Profile|x64">
+      <Configuration>Profile</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{6B86EC43-14D2-4767-8638-37F9E0C3177A}</ProjectGuid>
+    <RootNamespace>Tests</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' != 'Debug'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="..\Build\Common.props" />
+  </ImportGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <SubSystem>Console</SubSystem>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="AlignmentTests.cpp" />
+    <ClCompile Include="AllocatorTests.cpp" />
+    <ClCompile Include="AssertTests.cpp" />
+    <ClCompile Include="AtomicLinearAllocatorTests.cpp" />
+    <ClCompile Include="BuddyAllocatorTests.cpp" />
+    <ClCompile Include="DeathTests.cpp" />
+    <ClCompile Include="DebugAllocatorTests.cpp" />
+    <ClCompile Include="DoubleEndedStackAllocatorTests.cpp" />
+    <ClCompile Include="FrameAllocatorTests.cpp" />
+    <ClCompile Include="FreeListAllocatorTests.cpp" />
+    <ClCompile Include="JobAllocatorTests.cpp" />
+    <ClCompile Include="Learning\ConcurrencyTests.cpp" />
+    <ClCompile Include="Learning\MemoryBasicsTests.cpp" />
+    <ClCompile Include="LinearAllocatorTests.cpp" />
+    <ClCompile Include="LockFreePoolTests.cpp" />
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="MallocAllocatorTests.cpp" />
+    <ClCompile Include="MemoryArenaTests.cpp" />
+    <ClCompile Include="MemoryTrackingTests.cpp" />
+    <ClCompile Include="MultiThreadVerificationTests.cpp" />
+    <ClCompile Include="NewAndScopeTests.cpp" />
+    <ClCompile Include="PoolAllocatorTests.cpp" />
+    <ClCompile Include="RelocatableHeapTests.cpp" />
+    <ClCompile Include="SizeClassAllocatorTests.cpp" />
+    <ClCompile Include="StackAllocatorTests.cpp" />
+    <ClCompile Include="StlAdapterTests.cpp" />
+    <ClCompile Include="ThreadCachedPoolTests.cpp" />
+    <ClCompile Include="ThreadSafeAllocatorTests.cpp" />
+    <ClCompile Include="TlsfAllocatorTests.cpp" />
+    <ClCompile Include="VersionTests.cpp" />
+    <ClCompile Include="VirtualMemoryTests.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AllocatorConformance.h" />
+    <ClInclude Include="MultiThreadStress.h" />
+    <ClInclude Include="TestUtil.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Allocators\Allocators.vcxproj">
+      <Project>{171BF1BB-4323-4C80-9C69-59FC5D77881D}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -1,0 +1,478 @@
+<header>
+<h1>第49章 バインドレス</h1>
+<p class="lead">シェーダーが、番号だけで画像を選びます。描画の前に画像を設定する必要がなくなり、違う画像の物を1回の描画にまとめられます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>場面の物は、すべて<code>ResourceDescriptorHeap[番号]</code>で画像を読みます。</li>
+<li>画像の設定の切り替えが、なくなります。</li>
+<li>同じ形なら、画像が違っても1回で描けます。描画の回数が減ります。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch30.html">第30章</a>（ディスクリプタの貸し出しと、複数のスレッドでの記録）。コードは<a href="ch48.html">第48章</a>の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜2と完成コードの、DebugとRelease。単体テスト97個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>起動、描画、終了。デバッグレイヤーとGPU-Based Validationの警告は0件。描いた絵が、第48章と画素単位で一致</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Graphicsの画面</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 番号を渡して、GPUに選ばせる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>これまでは、描画の前にCPUが画像を選んでいました。画像が変わるたびに、描画を分けなければなりません。</p>
+<p>次章では、何を描くかをGPUが決めます。すると、CPUは「次の物の画像」を知ることができません。<strong>物のデータの中に画像の番号を入れ、シェーダーが自分で選ぶ</strong>必要があります。</p>
+
+<h3 id="how">2.2 仕組み</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f1t"><title id="f1t">番号からテクスチャまで</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="60" width="150" height="70" rx="6"/><text x="95" y="88" text-anchor="middle">物のデータ</text><text x="95" y="112" text-anchor="middle">texture = 37</text>
+<rect class="box" x="250" y="20" width="150" height="150" rx="6"/><text x="325" y="44" text-anchor="middle">ディスクリプタ</text><text x="325" y="64" text-anchor="middle">ヒープ</text>
+<rect class="hot" x="270" y="86" width="110" height="28"/><text x="325" y="106" text-anchor="middle">37番</text><text x="325" y="146" text-anchor="middle">…4095番</text>
+<rect class="box" x="480" y="60" width="150" height="70" rx="6"/><text x="555" y="88" text-anchor="middle">テクスチャ</text><text x="555" y="112" text-anchor="middle">VRAM</text>
+<path class="ar" marker-end="url(#a1)" d="M170 95 H268"/><path class="ar" marker-end="url(#a1)" d="M382 95 H478"/>
+</svg></div><figcaption>図49-1 番号は、ただの整数です。シェーダーが読むまで、どの画像かは決まりません。</figcaption></figure>
+<p>シェーダーモデル6.6では、<code>ResourceDescriptorHeap</code>という配列が使えます。要素は、設定されているヒープの全部です。型は、受け取る変数で決まります。</p>
+<div class="scroll"><table>
+<tr><th>必要な物</th><th>理由</th></tr>
+<tr><td>シェーダーモデル6.6</td><td><code>ResourceDescriptorHeap</code>を使うため</td></tr>
+<tr><td>リソースバインディングTier 3</td><td>ヒープ全体を、シェーダーから見るため</td></tr>
+<tr><td>ルートシグネチャの<code>CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED</code></td><td>ヒープを直接読むと、ドライバーに伝える</td></tr>
+</table></div>
+
+<h3 id="order">2.3 設定の順番</h3>
+<p><strong><code>SetDescriptorHeaps</code>を先に、<code>SetGraphicsRootSignature</code>を後に</strong>呼びます。 <span class="tag">仕様</span> ルートシグネチャを設定した時点で、ヒープの場所をシェーダーへ渡すためです。本書は、コマンドリストの先頭でヒープを設定しているので、順番は守られています。</p>
+
+<h3 id="nonuniform">2.4 そろっている番号と、そろっていない番号</h3>
+<p>GPUは、画素を32個ずつまとめて動かします（<a href="ch40.html">第40章</a>）。この束を、ウェーブと呼びました。</p>
+<div class="scroll"><table>
+<tr><th>番号</th><th>呼び方</th><th>書き方</th></tr>
+<tr><td>描画の中で、どこでも同じ</td><td>そろっている</td><td><code>ResourceDescriptorHeap[番号]</code></td></tr>
+<tr><td>同じ描画の中で、違うことがある</td><td>そろっていない</td><td><code>ResourceDescriptorHeap[NonUniformResourceIndex(番号)]</code></td></tr>
+</table></div>
+<p>印を付けずに違う番号を使うと、<strong>結果は不定</strong>です。 <span class="tag">仕様</span> コンパイラーもデバッグレイヤーも、必ず教えてくれるとは限りません。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>ヒープの設定と、ルートシグネチャの印だけ。画像ごとの命令はない</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ドライバーが、ヒープの先頭の番地をシェーダーに渡す</td></tr>
+<tr><td>GPU</td><td>番号からディスクリプタを読み、テクスチャを読む</td></tr>
+<tr><td>観測</td><td>描画の回数、CPUの記録の時間、GPUの時間</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch48</code>を<code>code\ch49</code>へ複製して始めます。次の217個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない217個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+<!--code step1/main.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 番号で選ぶ</h3>
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Texture.h-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/SceneRenderer.cpp-->
+<h4>番号の置き場所</h4>
+<div class="scroll"><table>
+<tr><th>画像</th><th>番号を入れる場所</th><th>変わる単位</th></tr>
+<tr><td>物に貼る画像</td><td><code>ObjectConstants</code></td><td>物ごと</td></tr>
+<tr><td>影、環境光の3枚</td><td><code>FrameConstants</code></td><td>フレームごと</td></tr>
+</table></div>
+<p>ルート引数は、5個から2個に減りました。残りは、物の値の番地と、フレームの値の番地だけです。</p>
+<h4>番号の寿命</h4>
+<p>番号は、ただの整数です。画像を壊しても、番号は無効になりません。返した番号には、すぐに別の画像が入ります。GPUが前のフレームで使っている番号を書き換えると、知らない画像が写ります。</p>
+<p>本書では、<code>DescriptorRange</code>を<code>ReleaseQueue</code>に預けています（<a href="ch25.html">第25章</a>）。GPUが使い終わるまで、番号は返されません。<strong>この仕組みがあったので、番号に変えても、何も直さずに済みました。</strong></p>
+<h4>全部は変えない</h4>
+<p>ブルームやトーンマッピングは、テーブルのまま残します。使う画像は1回に2〜3枚で、切り替えも少ないからです。番号に変えても、速くなる理由がありません。</p>
+
+<h3 id="step2">3.2 ステップ2: 違う画像の物を、1回で描く</h3>
+<!--code step2/Shaders/Lighting.hlsli-->
+<!--code step2/RenderQueue.h-->
+<!--code step2/RenderQueue.cpp-->
+<p>これがこの章の完成形です。</p>
+<p>並べ替えの鍵から、画像を外しました。同じ形なら、画像が違っても1回で描きます。1つの描画に違う番号が混ざるので、<code>NonUniformResourceIndex</code>が要ります。</p>
+<p>この章では、設計を1つ失いました。画像ごとに並んでいたときは、隣の画素が同じ画像を読む可能性が高く、キャッシュに有利でした。手前から並べる順番は残しています。結果は、4.1節で測ります。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-count">4.1 描画の回数と時間</h3>
+<p>Releaseで、垂直同期なし、周波数を固定（<code>stable</code>）して、1,500フレームを3回ずつ測りました。値は3回の真ん中です。 <span class="tag">測定</span></p>
+<p>始まりの場所（箱と壺が並ぶ）:</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>第48章</th><th>ステップ1</th><th>ステップ2</th></tr>
+<tr><td>描画の命令（影とシーンの合計）</td><td>110回</td><td>110回</td><td><strong>10回</strong></td></tr>
+<tr><td>CPUの記録</td><td>0.269ミリ秒</td><td>0.270ミリ秒</td><td>0.261ミリ秒</td></tr>
+<tr><td>GPU: 影</td><td>0.374ミリ秒</td><td>0.375ミリ秒</td><td>0.398ミリ秒</td></tr>
+<tr><td>GPU: シーン</td><td>0.402ミリ秒</td><td>0.402ミリ秒</td><td>0.398ミリ秒</td></tr>
+</table></div>
+<p>絵の壁の前:</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>第48章</th><th>ステップ1</th><th>ステップ2</th></tr>
+<tr><td>CPUの記録</td><td>0.260ミリ秒</td><td>0.261ミリ秒</td><td>0.254ミリ秒</td></tr>
+<tr><td>GPU: 影</td><td>0.375ミリ秒</td><td>0.376ミリ秒</td><td>0.398ミリ秒</td></tr>
+<tr><td>GPU: シーン</td><td>0.246ミリ秒</td><td>0.243ミリ秒</td><td>0.221ミリ秒</td></tr>
+</table></div>
+<p>読み取れることは3つです。</p>
+<ul>
+<li><strong>番号に変えただけでは、速くも遅くもなりません</strong>（ステップ1）。番号を読む負荷は、この場面では見えない大きさです。</li>
+<li>描画の命令は11分の1になりましたが、CPUの時間は3%ほどしか減りません。もともと、110回は多くないからです。</li>
+<li>影は6%ほど遅くなりました。並べ方が変わったためと考えられます。 <span class="tag">測定からの推測</span> 画像ごとの区切りがなくなり、箱が距離だけで並びます。その距離はカメラからの物で、光から見た順番ではありません。</li>
+</ul>
+<p>命令の数を減らすことは、目的ではありません。<strong>この章の収穫は、「描画の前に画像を設定しなくてよい」ことです。</strong> 次章で、これを使います。</p>
+<p>3つの版の絵は、どちらの場所でも、すべての画素が同じ値でした。 <span class="tag">測定</span> あなたの環境: 記録 <input aria-label="時間" data-save="i1">ミリ秒、影 <input aria-label="時間" data-save="i2">ミリ秒、シーン <input aria-label="時間" data-save="i3">ミリ秒</p>
+
+<h3 id="observe-pix">4.2 PIXで、読んだ画像を見る</h3>
+<p>PIXで1フレームを記録し、描画を1つ選びます。バインドレスでは、「設定された画像」の一覧だけでは、どれを読んだか分かりません。実際に読んだ番号の表示を探します。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>1回の描画で使われた画像の数</td><td><input aria-label="数" data-save="i4"></td></tr>
+<tr><td>表示されていた場所</td><td><input aria-label="場所" data-save="i5"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>どれも、有効な番号だけを使います。GPUは止まりません。</p>
+
+<h3 id="break-mark">5.1 印を外す</h3>
+<p><code>NonUniformResourceIndex</code>を外して、番号をそのまま使います。筆者のRTX 3080 Ti（ドライバー621.47）では、<strong>絵は1画素も変わりませんでした</strong>。時間も同じです。 <span class="tag">測定</span></p>
+<p>だからといって、印が要らないわけではありません。仕様では、この結果は「不定」です。別のGPU、別のドライバー、別のシェーダーでは、一部の画素だけ画像が入れ替わるかもしれません。<strong>自分の環境で正しく見えることは、正しさの証拠になりません。</strong> この種の間違いは、実験ではなく、規則で防ぎます。</p>
+<p>あなたの環境: <input aria-label="絵の違い" data-save="i6"></p>
+
+<h3 id="break-stale">5.2 古い番号を使い続ける</h3>
+<p><code>ObjectConstants</code>に入れる番号を、起動時に1回だけ覚えるように変えます。Rキーで画像を読み直すと、箱や床に、別の画像が貼られるはずです。返された番号を、次の画像が使うからです。結果: <input aria-label="結果" data-save="i7"></p>
+
+<h3 id="break-flag">5.3 ルートシグネチャの印を外す</h3>
+<p><code>CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED</code>を外します。PSOの作成が失敗し、起動時に止まります。デバッグレイヤーの文も読んでみてください。次の文が出ました。 <span class="tag">測定</span></p>
+<p><code>[D3D12 エラー ID=690] ID3D12Device::CreateGraphicsPipelineState: Root Signature doesn't match Pixel Shader: Shader uses resource descriptor heap indexing, but root signature is missing the D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED flag.</code></p>
+<p>足りない印の名前まで書いてあります。5.1の間違いとは、見つけやすさが大きく違います。</p>
+<div class="warn"><p>ヒープの外の番号は、試さないでください。<a href="ch46.html">第46章</a>で見たとおり、GPUが止まることがあります。</p></div>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 ディスクリプタを読むコスト</summary>
+<p>番号を使うと、読む物が1つ増えるように見えます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">1回のサンプリングまで</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="66" y="40" class="t">番号を</text>
+<text x="72" y="58" class="t">読む</text>
+<path class="ar" marker-end="url(#a2)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="213" y="40" class="t">ディスクリプタを</text>
+<text x="249" y="58" class="t">読む</text>
+<path class="ar" marker-end="url(#a2)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="403" y="40" class="t">テクスチャを</text>
+<text x="427" y="58" class="t">読む</text>
+<path class="ar" marker-end="url(#a2)" d="M514 44H538"/>
+<rect class="hot" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="598" y="40" class="t">混ぜて</text>
+<text x="604" y="58" class="t">返す</text>
+</svg></div><figcaption>図49-2 色の付いた段は、番号でもテーブルでも行われます。</figcaption></figure>
+<p>テーブルでも、ディスクリプタはヒープから読まれます。増えるのは、番号を読む分だけです。本書では、物の色や粗さと同じ場所にあるので、一緒に読めます。</p>
+<p>NVIDIAの資料は、大きな表に全部を入れる「バインドレス」の設計を勧めています。 <span class="tag">NVIDIA公開情報</span> 同じ資料に、次の上限もあります。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>勧められている上限</th><th>本書</th></tr>
+<tr><td>GPUから見えるディスクリプタ</td><td>アプリ全体で100万個</td><td>4,096個</td></tr>
+<tr><td>サンプラー</td><td>2,000個</td><td>ヒープを使わない</td></tr>
+</table></div>
+<p>上限を超えると、ヒープを切り替えるときに、GPU全体が止まることがあると書かれています。</p>
+</details>
+
+<details class="deep"><summary>6.2 そろっていない番号は、どう処理されるか</summary>
+<p>仕様が決めているのは、「印を付ければ正しく動く」ことだけです。処理の方法は、GPUに任されています。</p>
+<p>考えられる方法の1つは、同じ番号の画素ごとに分けて、順番に処理することです。32個の画素に4種類の番号があれば、4回に分かれます。もう1つは、テクスチャユニットが、画素ごとに違うディスクリプタを受け取ることです。</p>
+<p>NVIDIAの各世代がどちらかは、公式の資料で確認できませんでした。 <span class="tag">要確認</span> Microsoftの資料は、番号がばらばらだと、そろっている場合より遅くなると説明しています。5.1の実験では、印の有無で時間は変わりませんでした。本書の場面では、同じ画像の画素がまとまっているので、差が出にくいと考えられます。 <span class="tag">測定からの推測</span></p>
+<p>印を付けても、番号が全部同じなら、余分な仕事が少なくて済むのが普通です。迷ったら付けます。間違った絵より、少し遅い絵のほうが安全です。</p>
+</details>
+
+<details class="deep"><summary>6.3 静的な約束を失う</summary>
+<p>ルートシグネチャ1.1では、「中身は変わらない」と約束できました（<a href="ch19.html">第19章</a>）。ドライバーは、それを使って先に値を取り込めます。</p>
+<p><code>ResourceDescriptorHeap</code>で読む物は、<strong>いつも「変わるかもしれない」として扱われます</strong>。 <span class="tag">仕様</span> 早めに取り込む工夫はできません。その代わり、記録した後でもディスクリプタを書き換えられます。本書では、使っている番号は書き換えないので、この自由は使っていません。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>上限のないディスクリプタテーブル</td><td>シェーダーモデル5.1から使える</td><td>型ごとに表と<code>space</code>が要る。6.6なら、1つの配列で済む</td></tr>
+<tr><td>画像を1枚の大きな絵にまとめる</td><td>どの環境でも1回で描ける</td><td>縮めた段で、隣の絵が混ざる。大きさもそろえにくい</td></tr>
+<tr><td><code>Texture2DArray</code></td><td>番号がばらばらでも、印が要らない</td><td>大きさと形式を、全部そろえる必要がある</td></tr>
+<tr><td>サンプラーも番号で選ぶ</td><td>材質ごとに設定を変えられる</td><td>今は3種類で足りる。静的サンプラーなら、ヒープも要らない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが97個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>絵が、第48章と同じに見えた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>描画の回数が減ったことを確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span><code>NonUniformResourceIndex</code>が要る理由を、自分の言葉で説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>番号を返す時期を、間違えるとどうなるか説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>PSOの作成が失敗する</td><td>ルートシグネチャの印がない</td><td>デバッグレイヤーの文</td></tr>
+<tr><td>一部の物だけ、違う画像になる</td><td><code>NonUniformResourceIndex</code>がない</td><td>描画を物ごとに分けると直るか</td></tr>
+<tr><td>読み直した後に、画像が入れ替わる</td><td>古い番号を使っている</td><td><code>Texture::Index</code>を毎フレーム読んでいるか</td></tr>
+<tr><td>全部が黒い</td><td>番号が0のまま。0番には別の物が入っている</td><td><code>ObjectConstants</code>の<code>texture</code></td></tr>
+<tr><td>起動時に「番号で直接読めません」</td><td>Tier 3に対応していない</td><td>ログの対応状況と、ドライバーの版</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>番号は整数です。シェーダーが読むときに、初めて画像が決まります。</li>
+<li>1回の描画で番号が変わるなら、<code>NonUniformResourceIndex</code>を必ず付けます。</li>
+<li>番号は、GPUが使い終わるまで返しません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>物のデータだけで、画像を選べるようになりました。第50章では、形も1つのバッファーにまとめます。そして、何を描くかをGPUに決めさせます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html">HLSL Dynamic Resources</a>（DirectX-Specs）</li>
+<li><a href="https://learn.microsoft.com/windows/win32/direct3d12/resource-binding-in-hlsl">Resource Binding in HLSL</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-descriptors/">Advanced API Performance: Descriptors</a>（NVIDIA）</li>
+</ul>

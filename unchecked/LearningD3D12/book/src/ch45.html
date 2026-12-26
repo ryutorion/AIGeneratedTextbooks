@@ -1,0 +1,535 @@
+<header>
+<h1>第45章 解析演習1: ハング</h1>
+<p class="lead">終わらないシェーダーを、わざと動かします。できた<code>.dxdmp</code>をPIXで開き、止まったウェーブから、原因のシェーダーの行までたどります。2つ目の演習では、止まった場所と原因の場所が違います。</p>
+</header>
+
+<div class="warn"><p><strong>この章の演習は、GPUを止めます。</strong> 始める前に、ほかのアプリの作業をすべて保存してください。動画、ゲーム、機械学習など、GPUを使うアプリは閉じます。数秒間、画面が黒くなったり固まったりします。演習は<strong>1回ずつ、5分以上空けて</strong>行ってください。短い間に何度も起こすと、Windowsが停止して再起動することがあります。</p></div>
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>無限ループが起きたシェーダーと、その行を、<code>.dxdmp</code>から特定できます。</li>
+<li>止まった場所が、原因の場所とは限らないことを、実例で説明できます。</li>
+<li><code>NO_OVERHEAD</code>と<code>HIGH_OVERHEAD</code>のダンプで、何が違うかを自分の環境で確かめられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch44.html">第44章</a>。シェーダーのPDBは<a href="ch07.html">第7章</a>、ウェーブとレーンは<a href="ch08.html">第8章</a>で説明しました。PIXは、2610.28以降が必要です。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト85個も成功。<code>DebugBreak()</code>を含む、Shader Model 6.10のシェーダーのコンパイル</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>3つの演習を<code>safe</code>付きで動かし、止まらずに終わること。デバッグレイヤーとGPU-Based Validationの警告は0件。確認の入力がないと中止すること</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>GPUを止める演習そのものと、その後のPIXの画面</strong>。著者は実行していません。4節の手順はMicrosoftの資料に基づきます。見えた内容は、記入欄に書いてください</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 止まったウェーブを見る</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p><a href="ch43.html">第43章</a>のDREDでは、「目印『シーン』の中の、何番目の<code>Dispatch</code>」までしか分かりません。1つの<code>Dispatch</code>で、何千ものウェーブが動きます。シェーダーも何百行あるかもしれません。</p>
+<p><code>.dxdmp</code>には、止まった瞬間に<strong>実行中だったウェーブの一覧</strong>が入ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">絞り込みの順番</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="50" y="40" class="t">GPUが</text>
+<text x="42" y="58" class="t">止まった</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="196" y="40" class="t">パス</text>
+<text x="196" y="58" class="t">目印</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="326" y="40" class="t">ウェーブ</text>
+<text x="320" y="58" class="t">実行中の物</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="hot" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="480" y="40" class="t">命令</text>
+<text x="462" y="58" class="t">止まった行</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="616" y="40" class="t">データ</text>
+<text x="604" y="58" class="t">その値の元</text>
+</svg></div><figcaption>図45-1 DREDは2番目まで。ダンプは、その先を教えてくれます。</figcaption></figure>
+
+<h3 id="resolve">2.2 命令を、HLSLの行に戻す</h3>
+<p>ダンプに入っているのは、GPU専用の命令（ISA）と、シェーダーのハッシュです。HLSLは入っていません。</p>
+<div class="scroll"><table>
+<tr><th>見たい物</th><th>必要なファイル</th></tr>
+<tr><td>ISA</td><td>なし。PIXに入っている、NVIDIAの部品が読む</td></tr>
+<tr><td>DXIL</td><td><code>.cso</code></td></tr>
+<tr><td>HLSL</td><td><code>.cso</code>と<code>.pdb</code></td></tr>
+</table></div>
+<p>PIXは、ハッシュで<code>.cso</code>を探し、<code>.cso</code>に書かれた名前で<code>.pdb</code>を探します。どちらも、<strong>クラッシュしたEXEと同じビルドの物</strong>が必要です。</p>
+<p>ただし、ISAのこの行が、HLSLのこの行、という対応は、まだ表示されません。 <span class="tag">仕様</span> HLSLを横に並べ、ループや特徴のある計算を手がかりに読みます。</p>
+
+<h3 id="infinite">2.3 終わらないループの作られ方</h3>
+<div class="scroll"><table>
+<tr><th>原因</th><th>例</th></tr>
+<tr><td>ループの条件の誤り</td><td>減らす量が0、比べる向きが逆</td></tr>
+<tr><td>データの誤り</td><td>環になったリスト、<code>NaN</code>との比較</td></tr>
+<tr><td>待ち合わせの誤り</td><td>ほかのスレッドが書く値を、書き手より先に待つ</td></tr>
+</table></div>
+<p>CPUのプログラムなら、1つのアプリが固まるだけです。GPUでは、同じGPUを使うすべてのアプリに影響します。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>フェンスが進まない。2秒ほど後に<code>DEVICE_REMOVED</code>などが返る</td></tr>
+<tr><td>ランタイムとドライバー</td><td>OSが中断を頼む。応じないので、ドライバーがGPUの状態を集める</td></tr>
+<tr><td>GPU</td><td>ウェーブが、同じ命令の周りを回り続ける</td></tr>
+<tr><td>観測</td><td>PIXの「Shader Waves」と「Shaders」</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch44</code>を<code>code\ch45</code>へ複製して始めます。次の201個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない201個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 終わらないループと、安全装置</h3>
+<!--code step1/DrillGate.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/Tests.vcxproj-->
+<h4>安全装置</h4>
+<p>うっかり動かしても、GPUは止まりません。3つの条件をすべて満たす必要があります。</p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>防ぎたいこと</th></tr>
+<tr><td>コンソールから起動している</td><td>自動テストやスクリプトが、誤って動かす</td></tr>
+<tr><td>前の演習から5分たっている</td><td>短い間の繰り返しで、Windowsが停止する</td></tr>
+<tr><td><code>hang</code>と入力した</td><td>作業を保存する前に始める</td></tr>
+</table></div>
+<p>5分は、OSが回数を数える1分より、十分に長い値です。</p>
+<h4>1つの値だけで、止まるかどうかが変わる</h4>
+<p><code>DrillLoop.hlsl</code>のプログラムは、<code>Step</code>が1なら64回で終わります。0なら終わりません。<code>safe</code>を付けると1を渡すので、同じ道筋を、安全に確かめられます。著者が動かしたのは、こちらだけです。</p>
+<p>ループの中で<code>Result</code>へ書いているのには、理由があります。結果に影響しないループは、コンパイラーが消してしまうことがあるからです。</p>
+
+<h3 id="step2">3.2 ステップ2: データが原因のループ</h3>
+<!--code step2/Shaders/DrillLink.hlsl-->
+<!--code step2/Shaders/DrillWalk.hlsl-->
+<!--code step2/CrashDrill.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>1つ目のシェーダーが、64個の節をつなぎます。2つ目が、終わりの印までたどります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">環になったリスト</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="57" y="49" class="t">0番</text>
+<path class="ar" marker-end="url(#a2)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="199" y="49" class="t">1番</text>
+<path class="ar" marker-end="url(#a2)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="344" y="49" class="t">…</text>
+<path class="ar" marker-end="url(#a2)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="479" y="49" class="t">63番</text>
+<path class="ar" marker-end="url(#a2)" d="M550 44H574"/>
+<rect class="hot" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="625" y="40" class="t">0番</text>
+<text x="616" y="58" class="t">に戻る</text>
+</svg></div><figcaption>図45-2 1つ目のシェーダーが、最後の節に0と書くと、2つ目が終わりません。</figcaption></figure>
+<p>止まるのは<code>DrillWalk</code>です。しかし、<code>DrillWalk</code>のプログラムに間違いはありません。直すべきなのは、先に終わった<code>DrillLink</code>です。</p>
+
+<h3 id="step3">3.3 ステップ3: 自分で止まるシェーダー（準備だけ）</h3>
+<!--code step3/Shaders/DrillBreak.hlsl-->
+<!--code step3/Pipeline.h-->
+<!--code step3/Pipeline.cpp-->
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<!--code step3/CrashDrill.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。使い方は、5.4節で説明します。必須の演習ではありません。</p>
+
+<h2 id="observe">4. 観測: ダンプを開いて、原因をたどる</h2>
+
+<h3 id="observe-prepare">4.1 準備</h3>
+<ol>
+<li>作業を保存し、GPUを使うアプリを閉じます。</li>
+<li><code>Release</code>でビルドし、<code>bin\Release</code>のフォルダーを、別の場所へ丸ごと写します。後でビルドし直しても、<code>.cso</code>と<code>.pdb</code>が残ります。</li>
+<li>写した先で、まず安全なほうを動かします。「止まらずに終わりました」と出れば、準備完了です。</li>
+</ol>
+<p><code>Renderer.exe drill loop safe</code></p>
+
+<h3 id="observe-loop">4.2 演習1: 終わらないループ</h3>
+<p>写した先のコンソールで、次を実行し、<code>hang</code>と入力します。</p>
+<p><code>Renderer.exe drill loop dred dump=markers</code></p>
+<p>画面が戻ったら、<code>Renderer.log</code>を開いて記録します。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>止まってから、画面が戻るまで</td><td><input aria-label="秒" data-save="i1"></td></tr>
+<tr><td>「デバイス削除」の行</td><td><input aria-label="理由" data-save="i2"></td></tr>
+<tr><td>「エラーコード」の行</td><td><input aria-label="コード" data-save="i3"></td></tr>
+<tr><td>「場所」に出た目印</td><td><input aria-label="目印" data-save="i4"></td></tr>
+<tr><td>ダンプの場所と大きさ</td><td><input aria-label="場所と大きさ" data-save="i5"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.3 PIXで開く</h3>
+<p>次の順に見ます。どの画面も、ドライバーが記録しなかった項目は空になります。 <span class="tag">仕様</span></p>
+<div class="scroll"><table>
+<tr><th>順番</th><th>画面</th><th>見ること</th><th>見えた内容</th></tr>
+<tr><td>1</td><td>Summary</td><td>止まった種類と、疑わしいシェーダー</td><td><input aria-label="Summary" data-save="i6"></td></tr>
+<tr><td>2</td><td>Event List</td><td>終わっていない<code>Dispatch</code>と、囲む目印。DriverとDREDを切り替えて比べる</td><td><input aria-label="イベント" data-save="i7"></td></tr>
+<tr><td>3</td><td>Shader Waves</td><td>ウェーブの数、段の種類、ハッシュ、実行中の命令</td><td><input aria-label="ウェーブ" data-save="i8"></td></tr>
+<tr><td>4</td><td>Shaders</td><td>印の付いた命令</td><td><input aria-label="命令" data-save="i9"></td></tr>
+<tr><td>5</td><td>Application Blobs</td><td>番号1の状態と、番号2のログ。第44章の宿題</td><td><input aria-label="独自の情報" data-save="i10"></td></tr>
+</table></div>
+<p>ファイルは、<code>File</code>→<code>Open</code>で開きます。<code>.dxdmp</code>は、ふつう<code>%LOCALAPPDATA%\CrashDumps</code>にあります。</p>
+<h4>HLSLを表示する</h4>
+<p><code>File</code>→<code>Settings</code>で、4.1節で写した<code>Shaders</code>フォルダーを、2か所に登録します。</p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>探す物</th></tr>
+<tr><td>Shader Object Options の Shader Object Search Paths</td><td><code>.cso</code></td></tr>
+<tr><td>Symbol / PDB Options</td><td><code>.pdb</code></td></tr>
+</table></div>
+<p>もう一度Shadersを開くと、<code>DrillLoop.hlsl</code>が見えるはずです。<code>while</code>の行と、ISAの繰り返しを見比べてください。見えた行: <input aria-label="行" data-save="i11"></p>
+<h4>考える</h4>
+<p><code>Step</code>の値は、どこかに見えましたか。レジスターが記録されていれば、「Autos」に出ます。見えなくても、ループの条件に関わる値は<code>remaining</code>と<code>Step</code>だけです。どちらを疑うかを、HLSLから決められます。</p>
+
+<h3 id="observe-list">4.4 演習2: 止まった場所と、原因の場所</h3>
+<p><strong>5分以上空けて</strong>、もう一度準備を確かめてから実行します。</p>
+<p><code>Renderer.exe drill list dred dump=markers</code></p>
+<p>ダンプを開き、答えを見る前に、次を埋めてください。</p>
+<div class="scroll"><table>
+<tr><th>問い</th><th>あなたの答え</th></tr>
+<tr><td>止まったシェーダーは、どれか</td><td><input aria-label="シェーダー" data-save="i12"></td></tr>
+<tr><td>そのループが終わらない条件は、何か</td><td><input aria-label="条件" data-save="i13"></td></tr>
+<tr><td>その値を書いたのは、どのシェーダーか</td><td><input aria-label="書いた側" data-save="i14"></td></tr>
+<tr><td>直すなら、どのファイルの、どの行か</td><td><input aria-label="行" data-save="i15"></td></tr>
+</table></div>
+
+<details class="deep"><summary>答え</summary>
+<p>止まったのは<code>DrillWalk</code>です。<code>Next[node]</code>が、<code>End</code>にならない限り終わりません。<code>Next</code>を書いたのは、<code>DrillLink</code>です。イベントの一覧では、もう終わっています。<code>LastNext</code>に0を渡しているのは、<code>CrashDrill.cpp</code>の<code>DrillList</code>です。直す場所は、そこです。同時に、<code>DrillWalk</code>にも回数の上限を付けるべきです。節は64個しかないので、64回を超えたら抜けます。データが壊れても、PC全体を巻き込まなくなります。</p>
+</details>
+
+<h3 id="observe-cli">4.5 コマンドで読む</h3>
+<p>PIXには、ダンプを文字で書き出す<code>DxDmp.exe</code>も入っています。PIXをインストールしたフォルダーの直下です。</p>
+<div class="scroll"><table>
+<tr><th>命令</th><th>分かること</th></tr>
+<tr><td><code>DxDmp.exe summary ファイル</code></td><td>診断と、どの情報が入っているかの一覧</td></tr>
+<tr><td><code>DxDmp.exe waves ファイル --filter faulting</code></td><td>問題のあるウェーブだけ</td></tr>
+<tr><td><code>DxDmp.exe shader-fault-locations ファイル --wave 0</code></td><td>疑わしい命令</td></tr>
+<tr><td><code>DxDmp.exe shader ファイル --wave 0 --type HLSL --shader-object 〇.cso --pdb 〇.pdb</code></td><td>HLSL</td></tr>
+<tr><td><code>DxDmp.exe blobs ファイル --out-dir blobs</code></td><td>独自の情報を、ファイルに取り出す</td></tr>
+</table></div>
+<p>最初に<code>summary</code>を見ます。入っていない項目を、後の命令で探しても、空の答えが返るだけだからです。</p>
+
+<h3 id="observe-overhead">4.6 負荷の設定で、何が増えるか</h3>
+<p>余裕があれば、演習1を<code>dump=high dump=resources dump=markers</code>で行い、比べてください。これも5分以上空けます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th><code>NO</code></th><th><code>HIGH</code></th></tr>
+<tr><td>ファイルの大きさ</td><td><input aria-label="大きさ" data-save="i16"></td><td><input aria-label="大きさ" data-save="i17"></td></tr>
+<tr><td>ウェーブのレジスター</td><td><input aria-label="あり・なし" data-save="i18"></td><td><input aria-label="あり・なし" data-save="i19"></td></tr>
+<tr><td>リソースの一覧</td><td><input aria-label="数" data-save="i20"></td><td><input aria-label="数" data-save="i21"></td></tr>
+<tr><td>イベントの一覧</td><td><input aria-label="あり・なし" data-save="i22"></td><td><input aria-label="あり・なし" data-save="i23"></td></tr>
+</table></div>
+<p>第4章で動かした確認用プログラムは、<code>NO</code>で43,016バイトでした。 <span class="tag">測定</span></p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-limit">5.1 上限を付けて、壊れたデータを渡す</h3>
+<p><strong>GPUは止まりません。順番を守ってください。</strong> 先に<code>DrillWalk.hlsl</code>のループへ上限を付けます。</p>
+<div class="scroll"><table>
+<tr><th>変更前</th><th>変更後</th></tr>
+<tr><td><code>while (node != End)</code></td><td><code>for (uint i = 0; i &lt; 64 &amp;&amp; node != End; ++i)</code></td></tr>
+</table></div>
+<p>ビルドし、<code>safe</code>で正しく終わることを確かめてから、<code>safe</code>なしで動かします。環になったデータでも、すぐに終わるはずです。結果: <input aria-label="結果" data-save="i24"></p>
+
+<h3 id="break-pdb">5.2 違うビルドのPDBを使う</h3>
+<p><code>DrillLoop.hlsl</code>に空行を1つ足してビルドし、PIXの設定を新しい<code>Shaders</code>フォルダーへ変えます。前のダンプでは、HLSLが出なくなるはずです。第7章で見た、名前の仕組みのためです。結果: <input aria-label="結果" data-save="i25"></p>
+
+<h3 id="break-noname">5.3 目印を付けずに記録する</h3>
+<p><code>dump=markers</code>と<code>dred</code>を外して演習1を行うと、「場所」が分からなくなります。止まったシェーダーのハッシュだけで、どこまで分かるかを試してください。5分以上空けます。</p>
+
+<h3 id="break-debugbreak">5.4 DebugBreak()で止める（任意）</h3>
+<p>Shader Model 6.10の<code>DebugBreak()</code>は、シェーダーに書ける停止命令です。「起きてはいけないこと」を見つけた瞬間に止められるので、壊れたデータが広がる前の状態を残せます。</p>
+<div class="scroll"><table>
+<tr><th>PSOの設定</th><th><code>DebugBreak()</code>に来たとき <span class="tag">仕様</span></th></tr>
+<tr><td>なし</td><td>GPUデバッガーがつながっていれば止まる。なければ無視</td></tr>
+<tr><td><code>DEBUG_BREAK_ALWAYS_BREAK</code></td><td>いつも止まる。TDRになり、ダンプができる</td></tr>
+<tr><td><code>DEBUG_BREAK_FORCE_NOP</code></td><td>いつも無視</td></tr>
+</table></div>
+<div class="note"><p><strong>2026年12月25日の時点で、NVIDIAは未対応です。</strong> 確認したドライバーは621.47です。CheckFeatureSupport1の答えも「非対応」でした。Microsoftの記事は、NVIDIAの対応を将来のドライバーの予定としています（<a href="https://devblogs.microsoft.com/directx/agility-sdk-1-621-retail-and-shader-model-6-10/">Agility SDK 1.621</a>）。このため、実行の結果は<span class="tag no">未確認</span>です。</p></div>
+<p>対応するドライバーになったら、ログの「DebugBreak」の行が「停止 対応」に変わります。そのときは、<code>Renderer.exe drill break</code>で試せます。これもGPUを止めるので、同じ注意が必要です。対応を確認した日とドライバーの版: <input aria-label="日付と版" data-save="i26"></p>
+<p>仕様書の本文は、値の名前を<code>ALWAYS_HALT</code>と書いています。本書が使うAgility SDK 1.621.0のヘッダーでは、<code>ALWAYS_BREAK</code>です。コードはヘッダーに合わせました。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 停止位置と、原因の位置がずれる理由</summary>
+<p>ずれる距離は、間違いの種類で決まります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f3t"><title id="f3t">原因から停止までの距離</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<path class="ar" d="M60 90H640"/><circle class="hot" cx="110" cy="90" r="7"/><circle class="hot" cx="300" cy="90" r="7"/><circle class="hot" cx="500" cy="90" r="7"/><text x="60" y="60" class="b">同じ命令</text><text x="60" y="120" class="t">条件の誤り</text><text x="60" y="140" class="t">演習1</text><text x="250" y="60" class="b">前のパス</text><text x="250" y="120" class="t">壊れたデータ</text><text x="250" y="140" class="t">演習2</text><text x="450" y="60" class="b">前のフレーム、別のキュー</text><text x="450" y="120" class="t">バリア漏れ、範囲外の書き込み</text><text x="450" y="140" class="t">第46章</text>
+</svg></div><figcaption>図45-3 右ほど、止まった場所から原因を推測しにくくなります。</figcaption></figure>
+<p>さらに、OSが気付くのは2秒以上後です。その間に、ほかのキューは何十フレームも先へ進んでいるかもしれません。ダンプに見えるのは、<strong>2秒後の状態</strong>です。</p>
+<p>重なって動いていた正しいウェーブも、一覧に出ます。命令の位置だけでなく、「ループの中にいるか」「何を待っているか」を見て区別します。</p>
+</details>
+
+<details class="deep"><summary>6.2 アクティブなレーンから分かること</summary>
+<p>ウェーブの一覧には、動いているレーンの数が出ます。NVIDIAのウェーブは32レーンです（第8章）。</p>
+<div class="scroll"><table>
+<tr><th>見え方</th><th>考えられること</th></tr>
+<tr><td>32のうち、全部が動いている</td><td>条件がすべての要素で同じ。定数やプログラムの誤り</td></tr>
+<tr><td>1つか2つだけ</td><td>特定の要素だけ抜けられない。その番号のデータの誤り</td></tr>
+</table></div>
+<p>演習1は、すべてのレーンが抜けられません。演習2も、環に入ったすべてのレーンが回ります。「63番だけに誤ったデータを入れる」ように変えると、どう見えるかを考えてみてください。 <span class="tag">測定からの推測</span></p>
+</details>
+
+<details class="deep"><summary>6.3 最適化で、行が消える</summary>
+<p>ReleaseのシェーダーではDXCが、変数をまとめ、ループを開き、計算を移します。ドライバーも、もう一度最適化します。HLSLにあった<code>remaining</code>が、ISAのどこにもないことがあります。</p>
+<p>再現できる問題なら、そのシェーダーだけを<code>-Od</code>でコンパイルすると読みやすくなります。ただし、処理のタイミングも変わるので、止まらなくなることもあります。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった演習</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>採用しなかった理由</th></tr>
+<tr><td>レンダラーの中で、絵のシェーダーを止める</td><td>画面が固まった状態で操作することになる。窓を開く前に終わるほうが安全</td></tr>
+<tr><td>計算専用のキューで止める</td><td>ほかのアプリへの影響は減る可能性があるが、最初は単純な1本のキューで学ぶ</td></tr>
+<tr><td><code>TdrDelay</code>を短くして早く戻す</td><td>開発者のPCの設定を変えない約束に反する</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが85個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>2つの演習を、safeで動かした</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>作業を保存してから、演習1を行い、.dxdmpができた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>PIXで、止まったシェーダーの名前かハッシュを見つけた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>演習2で、止まった場所と原因の場所の違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>アプリ独自の情報が、ダンプに入っていた</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「中止。コンソールから起動してください」</td><td>出力や入力を、ファイルへつないでいる</td><td>Windows ターミナルで直接動かす</td></tr>
+<tr><td><code>.dxdmp</code>ができない</td><td>OSが古いか、アプリが先に終わった</td><td>ログの「Dump Files」と「ダンプ」の行</td></tr>
+<tr><td>PIXで開けない</td><td>PIXが古い。または拡張子が<code>.dxdmp_preview</code></td><td>PIXの版。2610.28以降か</td></tr>
+<tr><td>HLSLが出ない</td><td><code>.cso</code>と<code>.pdb</code>が、別のビルドの物</td><td>ハッシュと、ファイルの名前</td></tr>
+<tr><td>同じ演習で、画面が真っ暗なまま戻らない</td><td>ドライバーの復旧に失敗した</td><td>電源ボタンで終了し、再起動後に続ける。演習を繰り返さない</td></tr>
+<tr><td><code>-T cs_6_10</code>でエラーになる</td><td>DXCが古い</td><td><code>Directory.Packages.props</code>の版</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>ダンプは、止まった瞬間に動いていたウェーブと命令を教えてくれます。</li>
+<li>HLSLまで戻すには、同じビルドの<code>.cso</code>と<code>.pdb</code>が必要です。</li>
+<li>止まったシェーダーが正しいこともあります。終わらない条件に関わる値を書いた場所まで戻ります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ハングの次は、不正な参照です。第46章では、解放したメモリや、範囲外のディスクリプタを読ませ、番地からリソースの名前へたどります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/analyze-dump-files-in-pix">Analyze DirectX Dump Files in PIX</a>、<a href="https://learn.microsoft.com/windows/pix/directx-dump-files/analyze-dump-files-with-ai-agents">Analyze DirectX Dump Files with AI agents</a>（Microsoft Learn）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12DebugBreak.html">D3D12: DebugBreak</a>、<a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12GpuDumps.html">D3D12: DirectX Dump Files</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/directx/agility-sdk-1-621-retail-and-shader-model-6-10/">Agility SDK 1.621 Retail and Shader Model 6.10</a>（DirectX Developer Blog）: ドライバーの対応状況</li>
+<li>PIX 2612.15に付属する<code>DxDmp.exe</code>の説明</li>
+</ul>

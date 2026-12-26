@@ -1,0 +1,345 @@
+<header>
+<h1>第33章 従来方式の読み込み</h1>
+<p class="lead">約1GBの絵を、描画を止めずにディスクから読みます。使うのは、昔からあるReadFile、スレッド、コピーキューだけです。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>画像を、GPUへそのまま渡せる並びのファイルにできます。</li>
+<li>読み込みの間も、描画が続きます。</li>
+<li>読み込みの速さを測り、OSのファイルキャッシュの影響を見分けられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch11.html">第11章</a>（フェンス）、<a href="ch24.html">第24章</a>（独自形式への変換）、<a href="ch32.html">第32章</a>（上限に合わせた入れ替え）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1・2と完成コードの、DebugとRelease。単体テスト54個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。48枚を読み終えるまで描かせ、GPU-Based Validationでも0件</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 待つ仕事を、描く仕事から離す</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>1枚約21MBの画像をその場で読むと、筆者の環境では平均11ミリ秒かかりました。 <span class="tag">測定</span> 毎秒60枚なら、1フレームは16.7ミリ秒です。2枚読んだだけで、描画が引っかかります。</p>
+<p>読み込みには、待ち時間がいくつもあります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 120" role="img" aria-labelledby="f1t"><title id="f1t">ディスクからOSのファイルキャッシュ、アップロード用バッファー、VRAMの順にデータが移る</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="10" y="40" width="110" height="46"/><text x="36" y="68" class="t">SSD</text><rect class="box" x="190" y="40" width="130" height="46"/><text x="200" y="68" class="t">OSのキャッシュ</text><rect class="hot" x="390" y="40" width="130" height="46"/><text x="404" y="68" class="t">バッファー</text><rect class="hot" x="590" y="40" width="90" height="46"/><text x="612" y="68" class="t">VRAM</text>
+<path class="ar" marker-end="url(#a1)" d="M120 63H186"/><path class="ar" marker-end="url(#a1)" d="M320 63H386"/><path class="ar" marker-end="url(#a1)" d="M520 63H586"/><text x="230" y="26" class="t">ReadFile</text><text x="500" y="26" class="t">コピーキュー</text>
+</svg></div><figcaption>図33-1 OSのキャッシュにあれば、いちばん左を飛ばせます。</figcaption></figure>
+
+<h3 id="copy">2.2 コピーキュー</h3>
+<p>GPUには、転送を専門にする装置があります。NVIDIAは<strong>非同期コピーエンジン</strong>と呼び、描画とは別のハードウェアだと説明しています。 <span class="tag">NVIDIA公開情報</span> <strong>コピーキュー</strong>に送った仕事は、ここで動きます。描画のキューに転送を混ぜると、その間の描画が遅れます。</p>
+<p>キューが別なら、実行の順番は決まりません。片方のキューの仕事を、もう片方が待つ方法は2つです。</p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>使い方</th><th>向いている場面</th></tr>
+<tr><td>CPUで確かめる</td><td>フェンスの値を見て、終わった物だけを使う</td><td>代わりの画像がある。この章</td></tr>
+<tr><td>GPUで待つ</td><td><code>ID3D12CommandQueue::Wait</code>を描画のキューに積む</td><td>今のフレームで必ず要る</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 214" role="img" aria-labelledby="f2t"><title id="f2t">1枚を読む間の流れ</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">描画スレッド</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="64" height="28" rx="3"/><text x="170" y="36" class="t">頼む</text>
+<rect class="box" x="284" y="18" width="64" height="28" rx="3"/><text x="304" y="36" class="t">描く</text>
+<rect class="box" x="418" y="18" width="64" height="28" rx="3"/><text x="438" y="36" class="t">描く</text>
+<rect class="box" x="551" y="18" width="64" height="28" rx="3"/><text x="559" y="36" class="t">受け取る</text>
+<text x="8" y="80" class="t">読むスレッド</text><path class="dash" d="M150 96H690"/>
+<rect class="box" x="171" y="62" width="54" height="28" rx="3"/><text x="186" y="80" class="t">作る</text>
+<rect class="box" x="225" y="62" width="171" height="28" rx="3"/><text x="268" y="80" class="t">ファイルを読む</text>
+<rect class="box" x="418" y="62" width="107" height="28" rx="3"/><text x="441" y="80" class="t">転送を待つ</text>
+<text x="8" y="124" class="t">コピーキュー</text><path class="dash" d="M150 140H690"/>
+<rect class="box" x="418" y="106" width="107" height="28" rx="3"/><text x="459" y="124" class="t">転送</text>
+<text x="8" y="168" class="t">描画キュー</text><path class="dash" d="M150 184H690"/>
+<rect class="box" x="214" y="150" width="64" height="28" rx="3"/><text x="234" y="168" class="t">描く</text>
+<rect class="box" x="348" y="150" width="64" height="28" rx="3"/><text x="368" y="168" class="t">描く</text>
+<rect class="box" x="482" y="150" width="64" height="28" rx="3"/><text x="502" y="168" class="t">描く</text>
+<rect class="hot" x="615" y="150" width="70" height="28" rx="3"/><text x="626" y="168" class="t">新しい絵</text>
+<path class="ar" marker-end="url(#a2)" d="M150 198H690"/><text x="8" y="202" class="t">時間</text>
+</svg></div><figcaption>図33-2 描画は待ちません。終わった絵から、次のフレームで切り替わります。</figcaption></figure>
+
+<h3 id="common">2.3 どのキューでも通じる並べ方</h3>
+<p>コピーキューは、「シェーダーから読む」という使い方を知りません。そこで、<code>D3D12_BARRIER_LAYOUT_COMMON</code>を使います。この並べ方のテクスチャは、バリアなしで、コピー先にも、シェーダーからの読み取りにも使えます。 <span class="tag">仕様</span> 転送が別の<code>ExecuteCommandLists</code>で終わっていれば、キャッシュの始末も済んでいます。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td><code>ReadFile</code>でバッファーへ読み、<code>CopyTextureRegion</code>をコピーキューに送る</td></tr>
+<tr><td>OSとドライバー</td><td>ファイルシステムが、ディスクの場所を調べ、キャッシュと写し合う</td></tr>
+<tr><td>GPU</td><td>コピーエンジンが、PCI Express越しにバッファーを読み、テクスチャの並びに変えてVRAMへ書く</td></tr>
+<tr><td>観測</td><td>「絵の読み込み」の行。PIXのTiming Captureで、コピーキューの列 <span class="tag no">未確認</span></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch32</code>を<code>code\ch33</code>へ複製して始めます。次の116個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない116個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/ResidencyPlan.cpp-->
+<!--code step1/ResidencyPlan.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/ResidencyPlanTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+<div class="warn"><p>最初のビルドで、<code>code\pictures</code>に約1GBの絵を作ります。先にReleaseでビルドしてください。Debugでは、計算に1分以上かかることがあります。後の章も同じファイルを使うので、作るのは1度だけです。</p></div>
+
+<h3 id="step1">3.1 ステップ1: 絵をファイルにする</h3>
+<p>絵の計算は、変換ツールに移します。圧縮の章で極端な結果が出ないように、画用紙のような細かいむらも加えました。</p>
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Texture.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/Tests.vcxproj-->
+<p>この段階では、起動時に全部を読み、終わるまで画面が出ません。筆者のReleaseでは534ミリ秒でした。 <span class="tag">測定</span></p>
+<h4>ファイルの並びを、GPUに合わせた理由</h4>
+<p>D3D12は、テクスチャを写す元に、行の間隔が256の倍数、先頭が512の倍数という決まりを設けています。 <span class="tag">仕様</span> ファイルを最初からこの並びにすれば、読んだ物をそのままGPUに渡せます。途中で並べ直すと、1GBをもう一度CPUで写すことになります。</p>
+<p>中身の始まりとファイルの長さは、さらに4096の倍数にそろえました。OSのキャッシュを通さずに読むときの単位だからです。</p>
+
+<h3 id="step2">3.2 ステップ2: 描きながら読む</h3>
+<!--code step2/TextureLoader.h-->
+<!--code step2/TextureLoader.cpp-->
+<!--code step2/GpuMemory.h-->
+<!--code step2/GpuMemory.cpp-->
+<!--code step2/Gallery.h-->
+<!--code step2/Gallery.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>これがこの章の完成形です。Lキーを押すと、絵を手放して読み直します。第32章の<code>ResidencyManager</code>は、役目を終えたので消しました。追い出す代わりに壊し、戻す代わりに読み直します。</p>
+<h4>スレッドごとに、コピーキューを1つずつ持つ理由</h4>
+<p>キューを共有すると、送る順番とフェンスの番号を守るために、鍵が要ります。スレッドごとに分ければ、取り合いがなくなり、第11章の<code>CommandQueue</code>をそのまま使えます。</p>
+<h4>鍵を握ったまま、時間のかかることをしない</h4>
+<p><code>GpuMemory</code>は、複数のスレッドから使われるようになりました。最初に書いたコードは、鍵を取ってからヒープを作っていました。すると、8スレッドで読み直したとき、描画のスレッドが最大60ミリ秒も止まりました。 <span class="tag">測定</span> ヒープを手放すだけの処理が、ほかのスレッドがヒープを作り終えるのを待っていたのです。</p>
+<p>完成形では、ヒープを鍵の外で作り、鍵の外で壊します。鍵は、一覧を書き換える一瞬だけ取ります。</p>
+
+<h2 id="observe">4. 観測</h2>
+<p>48枚、1,025MBを読む時間を、6回ずつ測りました。直前に読んだファイルなので、「キャッシュあり」の列は、最初の読み込みも含めてキャッシュから読めます。SSDはPCI Express接続（WD_BLACK SN850）です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>スレッドの数</th><th>OSのキャッシュあり</th><th>キャッシュを通さない</th></tr>
+<tr><td>1</td><td>297〜372ミリ秒（毎秒約3.3GB）</td><td>358〜379ミリ秒（毎秒約2.8GB）</td></tr>
+<tr><td>2</td><td>158〜173ミリ秒（毎秒約6.1GB）</td><td>233〜252ミリ秒（毎秒約4.2GB）</td></tr>
+<tr><td>4</td><td>96〜116ミリ秒（毎秒約9.5GB）</td><td>187〜202ミリ秒（毎秒約5.2GB）</td></tr>
+<tr><td>8</td><td>78〜101ミリ秒（毎秒約11GB）</td><td>173〜189ミリ秒（毎秒約5.6GB）</td></tr>
+</table></div>
+<p>キャッシュを通さない列は、スレッドを4つから8つに増やしても、ほとんど速くなりません。SSDの限界に近いのでしょう。 <span class="tag">測定からの推測</span> キャッシュありの列は、SSDでは出せない速さです。2回目からは、ディスクを読んでいないのです。</p>
+<p><strong>速さを比べるときは、キャッシュの有無を必ず書いてください。</strong> 同じプログラムを2回動かすだけで、結果が大きく変わります。</p>
+<p>描画への影響も測りました。上限を256MBにして通路を歩くと、2枚ずつ、13回の読み込みが起きます。描画スレッドの記録時間は、中央値0.29ミリ秒、最大1.42ミリ秒でした。 <span class="tag">測定</span> その場で読む方法の11ミリ秒より、はるかに短くなりました。</p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>Lキーを押したときの、「絵の読み込み」の行</td><td>1025MB、96〜116ミリ秒</td><td><input aria-label="読み直しの時間" data-save="i1"></td></tr>
+<tr><td>起動した直後の、最初の読み込み</td><td>PCの状態で変わる</td><td><input aria-label="最初の読み込み" data-save="i2"></td></tr>
+<tr><td>SSDの種類</td><td>WD_BLACK SN850、2TB</td><td><input aria-label="SSDの種類" data-save="i3"></td></tr>
+<tr><td>Lキーを押した瞬間の、画面の引っかかり</td><td><span class="tag no">未確認</span>。記録の時間は、最大で約22ミリ秒</td><td><input aria-label="引っかかり" data-save="i4"></td></tr>
+</table></div>
+<p>Lキーでは、48個のヒープを1度に壊します。この処理は描画のスレッドで行うので、まだ引っかかります。作って壊すのをやめ、使い回す方法は、第37章で扱います。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-offset">5.1 バッファーの中の位置を間違える</h3>
+<p><code>RecordTextureUpload</code>の<code>Offset</code>を、<code>mip.offset</code>だけにします。ファイルの先頭からの位置を、そのままバッファーの位置として使う間違いです。</p>
+<pre class="out"><code>[D3D12 エラー ID=869] ID3D12CommandList::CopyTextureRegion: The region specified by
+D3D12_TEXTURE_COPY_LOCATION:PlacedFootprint extends past the end of the buffer it is placed on. ...
+which requires the buffer to have 22368256 bytes; but the buffer only has 45056 bytes.</code></pre>
+<p>小さい画像（64×64）の読み込みで、すぐに見つかりました。</p>
+
+<h3 id="break-file">5.2 ファイルを途中で切る</h3>
+<p><code>RejectsTruncatedFile</code>のテストを見てください。ファイルの長さと、中に書いた長さが違えば、GPUに渡す前に例外になります。ファイルは、いつか必ず壊れます。範囲を確かめずに使うと、バッファーの外を読むコピーをGPUに送ることになります。</p>
+
+<h3 id="break-wait">5.3 転送を待たずに、次を読む</h3>
+<p>これは、実行しないでください。<code>Load</code>の最後の<code>Wait</code>を消すと、GPUが読んでいる途中のバッファーに、次の絵を書き込みます。命令を置いたメモリも、使用中のまま消してしまいます。デバイスが失われるおそれがあります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 ReadFileの中で起きること</summary>
+<p>普通に開いたファイルを読むと、OSはまず、メインメモリのファイルキャッシュを探します。Windowsのキャッシュは、256KBの区画でファイルを写しています。 <span class="tag">仕様</span> あれば、そこからアプリのメモリへ写すだけです。なければ、ディスクから読んでキャッシュに置き、それから写します。</p>
+<p><code>FILE_FLAG_NO_BUFFERING</code>を付けると、キャッシュを通しません。ディスクから、アプリのメモリへ直接入ります。その代わり、位置、長さ、メモリの番地を、ディスクの区切りの倍数にそろえる必要があります。</p>
+<p>ゲームでは、同じファイルを何度も読むことは多くありません。キャッシュは空振りするうえ、写す手間もかかります。次章のDirectStorageも、キャッシュを通さずに読みます。</p>
+</details>
+
+<details class="deep"><summary>6.2 アップロード用バッファーに、直接読んでよいのか</summary>
+<p>アップロード用のヒープは、CPUのキャッシュを通さない<strong>書き込み結合</strong>のメモリです（第15章）。<code>ReadFile</code>は、ここへ書くだけなので問題ありません。CPUから読み返すと、とても遅くなります。</p>
+<p>ただし、この章のファイルが、GPUの並びと同じだから成り立つ話です。CPUで展開する圧縮形式では、展開の途中で、すでに書いた部分を読み返すことがあります。その場合は、普通のメモリで展開してから写します。</p>
+</details>
+
+<details class="deep"><summary>6.3 コピーキューに向かない転送</summary>
+<p>NVIDIAは、VRAMの中どうしのコピーを、非同期コピーに移さないよう勧めています。また、すぐに結果を使う転送も向きません。キューを切り替える手間のほうが大きく、描画と並行にならないためです。 <span class="tag">NVIDIA公開情報</span></p>
+<p>第6章で使った「描画のキューで写して待つ」方法は、起動時の小さなデータなら今でも正しい選択です。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>非同期の<code>ReadFile</code>と、完了ポート</td><td>少ないスレッドで、多くの要求を出せる</td><td>1回が21MBと大きいので、要求の数は問題にならない</td></tr>
+<tr><td>メモリマップトファイル</td><td>コードが短い</td><td>触った瞬間にディスクを待つ。待つ場所が見えず、失敗は例外の形で来る</td></tr>
+<tr><td>CPUからVRAMへ直接書く（GPUアップロードヒープ）</td><td>転送が1回減る</td><td>テクスチャの並びに変える仕事は、GPUのコピーに任せたい</td></tr>
+<tr><td>1つのファイルに、全部の絵を入れる</td><td>開く回数が減る</td><td>1枚ずつ作り直せるほうが、変換の作業が楽</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが54個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>code\pictures</code>に、48個のファイルができた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Lキーで読み直しても、描画が続いた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Mキーで制限して歩くと、近づいた絵がはっきりした絵に変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>2回目の読み込みが速い理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「CreateFileW(画像のファイル)」で終わる</td><td>絵が作られていない</td><td><code>code\pictures</code>の中。ビルドの記録の「絵を用意しています」</td></tr>
+<tr><td>「形式のバージョンが違うかもしれません」と出る</td><td>前の形式のファイルが残っている</td><td>Rendererをビルドし直す。変換ツールが作り直す</td></tr>
+<tr><td>絵が斜めに崩れる</td><td>行の間隔が違う</td><td><code>RowPitch</code>と、ファイルの<code>rowPitch</code></td></tr>
+<tr><td>絵が切り替わらない</td><td><code>TakeFinished</code>を呼んでいないか、読み込みに失敗した</td><td>「絵の読み込み」の行が出るか</td></tr>
+<tr><td>読み込み中に描画が止まる</td><td>鍵を握ったまま、重い処理をしている</td><td>PIXのTiming Captureで、待っている関数を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>描画を止めないコツは、待つ仕事を別のスレッドと別のキューに移すことです。</li>
+<li>ファイルの並びをGPUに合わせると、CPUで写し直さずに済みます。</li>
+<li>2回目の読み込みは、ディスクの速さではなく、OSのキャッシュの速さです。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>この章のしくみには、スレッド、バッファーの分割、完了の確認を、すべて自分で書きました。Windowsには、これをまとめて引き受けるAPIがあります。第34章では、同じ絵を、DirectStorageで読みます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/upload-and-readback-of-texture-data">Uploading Texture Data Through Buffers</a>（Microsoft Learn）: 行の間隔と先頭の決まり</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/user-mode-heap-synchronization">Multi-engine synchronization</a>（Microsoft Learn）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: LAYOUT_COMMON</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching">File Caching</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering">File Buffering</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-async-copy/">Advanced API Performance: Async Copy</a>（NVIDIA）</li>
+</ul>

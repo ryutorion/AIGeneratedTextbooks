@@ -1,0 +1,104 @@
+#include "LinearMath.h"
+
+#include <CppUnitTest.h>
+
+#include <cstddef>
+#include <numbers>
+
+using namespace Microsoft::VisualStudio::CppUnitTestFramework;
+
+namespace
+{
+constexpr float Tolerance = 1e-5f;
+constexpr float RightAngle = std::numbers::pi_v<float> / 2.0f;
+
+void AreClose(const Float3& expected, const Float3& actual)
+{
+    Assert::AreEqual(expected.x, actual.x, Tolerance, L"x");
+    Assert::AreEqual(expected.y, actual.y, Tolerance, L"y");
+    Assert::AreEqual(expected.z, actual.z, Tolerance, L"z");
+}
+} // namespace
+
+TEST_CLASS(VectorTests)
+{
+public:
+    TEST_METHOD(DotIsZeroForRightAngle)
+    {
+        Assert::AreEqual(0.0f, Dot({1, 0, 0}, {0, 5, 0}));
+        Assert::AreEqual(32.0f, Dot({1, 2, 3}, {4, 5, 6}));
+    }
+
+    TEST_METHOD(CrossFollowsAxisOrder)
+    {
+        AreClose({0, 0, 1}, Cross({1, 0, 0}, {0, 1, 0})); // x × y = z
+        AreClose({1, 0, 0}, Cross({0, 1, 0}, {0, 0, 1})); // y × z = x
+        AreClose({0, 0, -1}, Cross({0, 1, 0}, {1, 0, 0})); // 順番を逆にすると、向きも逆
+    }
+
+    TEST_METHOD(CrossIsPerpendicularToBoth)
+    {
+        constexpr Float3 a{1, 2, 3};
+        constexpr Float3 b{-2, 0.5f, 4};
+        Assert::AreEqual(0.0f, Dot(a, Cross(a, b)), Tolerance);
+        Assert::AreEqual(0.0f, Dot(b, Cross(a, b)), Tolerance);
+    }
+
+    TEST_METHOD(NormalizeMakesUnitLength)
+    {
+        AreClose({0.6f, 0, 0.8f}, Normalize({3, 0, 4}));
+        Assert::AreEqual(1.0f, Length(Normalize({1, 2, 3})), Tolerance);
+    }
+};
+
+TEST_CLASS(MatrixTests)
+{
+public:
+    TEST_METHOD(IdentityChangesNothing)
+    {
+        AreClose({1, 2, 3}, TransformPoint({1, 2, 3}, Identity()));
+        const Float4x4 m = Translation({4, 5, 6}) * Identity();
+        AreClose({5, 7, 9}, TransformPoint({1, 2, 3}, m));
+    }
+
+    TEST_METHOD(TranslationMovesPointsOnly)
+    {
+        AreClose({11, 22, 33}, TransformPoint({1, 2, 3}, Translation({10, 20, 30})));
+        AreClose({1, 2, 3}, TransformDirection({1, 2, 3}, Translation({10, 20, 30})));
+    }
+
+    TEST_METHOD(RotationTurnsTowardNextAxis)
+    {
+        AreClose({0, 1, 0}, TransformPoint({1, 0, 0}, RotationZ(RightAngle))); // xからyへ
+        AreClose({0, 0, 1}, TransformPoint({0, 1, 0}, RotationX(RightAngle))); // yからzへ
+        AreClose({1, 0, 0}, TransformPoint({0, 0, 1}, RotationY(RightAngle))); // zからxへ
+    }
+
+    TEST_METHOD(ProductAppliesLeftFirst)
+    {
+        // 回してから動かすのと、動かしてから回すのは、別の結果になる。
+        AreClose({10, 1, 0}, TransformPoint({1, 0, 0}, RotationZ(RightAngle) * Translation({10, 0, 0})));
+        AreClose({0, 11, 0}, TransformPoint({1, 0, 0}, Translation({10, 0, 0}) * RotationZ(RightAngle)));
+    }
+
+    TEST_METHOD(ProductMatchesStepByStep)
+    {
+        const Float4x4 a = Scaling({2, 3, 4});
+        const Float4x4 b = RotationY(0.7f);
+        const Float4x4 c = Translation({-1, 5, 2});
+        const Float3 step = TransformPoint(TransformPoint(TransformPoint({1, 2, 3}, a), b), c);
+        AreClose(step, TransformPoint({1, 2, 3}, a * b * c));
+        AreClose(step, TransformPoint({1, 2, 3}, a * (b * c)));
+    }
+
+    TEST_METHOD(MemoryIsRowMajor)
+    {
+        // 平行移動は、4行目。メモリでは12番目から並ぶ。
+        const Float4x4 m = Translation({7, 8, 9});
+        const float* values = &m.m[0][0];
+        Assert::AreEqual(7.0f, values[12]);
+        Assert::AreEqual(8.0f, values[13]);
+        Assert::AreEqual(9.0f, values[14]);
+        Assert::AreEqual(std::size_t{64}, sizeof(Float4x4));
+    }
+};

@@ -1,0 +1,2194 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>第7章 シェーダーのコンパイル | Direct3D 12 入門</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#22262b;--sub:#5b636d;--line:#d9d7d0;--panel:#f1efe9;--accent:#0b6b5d;--soft:#dcece7;--warn:#9a4a00;--warnbg:#fbeedd;--code:#f5f3ed;--ch:#dff0e4;--chbar:#2f8f5b;--k:#7a3e9d;--s:#9a3b1f;--n:#1c5fa8;--c:#66717c;--p:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#15181b;--fg:#dfe3e6;--sub:#9da7b0;--line:#343a40;--panel:#1e2327;--accent:#6fcdb9;--soft:#1f3a35;--warn:#f0b26b;--warnbg:#382a18;--code:#1b2024;--ch:#1d3528;--chbar:#5fbf86;--k:#cda2ec;--s:#eda589;--n:#8dbdf0;--c:#8b97a2;--p:#deb768}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.9 "Yu Gothic UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-wrap:anywhere}
+.skip{position:absolute;left:-999px}.skip:focus{left:1rem;top:1rem;background:var(--bg);padding:.5rem 1rem;z-index:2}
+.layout{display:grid;grid-template-columns:17rem minmax(0,46rem);gap:3.5rem;max-width:72rem;margin:auto;padding:2rem 1.5rem 5rem;justify-content:center}
+main{min-width:0}
+a{color:var(--accent);text-underline-offset:.2em}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1{font-size:2.1rem;line-height:1.35;margin:1.5rem 0 .4rem}
+h2{font-size:1.5rem;line-height:1.45;margin:4rem 0 1rem;padding-top:1.1rem;border-top:3px solid var(--accent)}
+h3{font-size:1.17rem;line-height:1.5;margin:2.6rem 0 .7rem}
+h4{font-size:1rem;margin:1.8rem 0 .4rem}
+.anchor{color:inherit;text-decoration:none}.anchor:hover::after{content:" #";color:var(--accent)}
+p{margin:0 0 1.1rem}.lead{color:var(--sub);font-size:1.08rem}
+li{margin:.3rem 0}
+code,pre,kbd{font-family:"Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace}
+:not(pre)>code{font-size:.88em;background:var(--panel);padding:.12em .35em;border-radius:3px}
+.toc{position:sticky;top:1.5rem;align-self:start;max-height:calc(100vh - 3rem);overflow:auto;font-size:.86rem;line-height:1.6}
+.toc summary{font-weight:700;cursor:pointer;padding:.3rem 0}
+.toc ol{list-style:none;margin:0;padding:0}.toc ol ol{padding-left:.9rem;border-left:1px solid var(--line);margin:.2rem 0 .6rem}
+.toc a{color:var(--fg);text-decoration:none}.toc a:hover{color:var(--accent);text-decoration:underline}
+.pager{display:flex;justify-content:space-between;gap:1rem;font-size:.9rem;color:var(--sub)}main>.pager:last-child{margin-top:4rem;border-top:1px solid var(--line);padding-top:1.2rem}
+.scroll{overflow-x:auto;margin:1.2rem 0 1.6rem}
+table{border-collapse:collapse;width:100%;font-size:.91rem;line-height:1.65}
+th,td{text-align:left;vertical-align:top;padding:.55rem .75rem;border-bottom:1px solid var(--line);min-width:6.5rem}
+th{border-bottom:2px solid var(--line);white-space:nowrap}
+td input{width:100%;min-width:9rem;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--sub);border-radius:3px;padding:.2rem .4rem}
+figure{margin:1.5rem 0 1.8rem}
+.fig svg{display:block;width:100%;min-width:34rem;height:auto}.fig figcaption{font-size:.88rem;color:var(--sub);margin-top:.5rem}
+svg text{fill:var(--fg);font:15px "Yu Gothic UI","Hiragino Sans","Noto Sans JP",sans-serif}svg .m{font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}svg .t{font-size:13px;fill:var(--sub)}svg .b{font-weight:700}
+svg .box{fill:var(--panel);stroke:var(--sub)}svg .hot{fill:var(--soft);stroke:var(--accent);stroke-width:2}svg .bad{fill:var(--warnbg);stroke:var(--warn)}svg .ar{stroke:var(--fg);fill:none;stroke-width:1.5}svg .dash{stroke:var(--sub);stroke-dasharray:6 5;fill:none}svg .hd{fill:var(--fg)}
+.code,.out{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--code)}
+.code figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .8rem;padding:.4rem .5rem .4rem .9rem;border-bottom:1px solid var(--line);font-size:.83rem}
+.code figcaption span{color:var(--sub)}
+button{font:inherit;font-size:.8rem;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:.25rem .8rem;cursor:pointer}button:hover{border-color:var(--accent)}
+.copy{margin-left:auto}
+pre{margin:0;overflow-x:auto;font-size:.82rem;line-height:1.62;padding:.8rem 0;tab-size:4}
+pre code{display:block;width:max-content;min-width:100%}
+.l{display:block;padding:0 1rem 0 .7rem;border-left:4px solid transparent;min-height:1.62em}
+.l.ch{background:var(--ch);border-left-color:var(--chbar)}
+pre i{font-style:normal}i.k{color:var(--k)}i.s{color:var(--s)}i.n{color:var(--n)}i.c{color:var(--c)}i.p{color:var(--p)}
+.out{margin:1.2rem 0;padding:.8rem 1rem}
+.note,.warn{border-radius:6px;padding:1rem 1.2rem;margin:1.5rem 0;background:var(--panel)}.warn{background:var(--warnbg)}
+.note>:last-child,.warn>:last-child{margin-bottom:0}
+.tag{display:inline-block;font-size:.76rem;line-height:1.5;font-weight:700;border:1px solid var(--sub);border-radius:3px;padding:0 .45em;margin-right:.35em;white-space:nowrap}
+.tag.ok{color:var(--accent);border-color:var(--accent)}.tag.no{color:var(--warn);border-color:var(--warn)}
+.deep{border:1px solid var(--line);border-radius:6px;margin:1rem 0;padding:0 1.2rem}
+.deep summary{cursor:pointer;font-weight:700;padding:.8rem 0}.deep[open]{padding-bottom:.6rem}
+.check{list-style:none;padding:0}.check label{display:flex;gap:.7rem;align-items:baseline}
+@media (max-width:62rem){.layout{display:block;padding:1.2rem 1.1rem 4rem}.toc{position:static;max-height:none;border-bottom:1px solid var(--line);padding-bottom:1rem;margin-bottom:1.5rem}h1{font-size:1.7rem}h2{font-size:1.32rem}}
+@media print{.toc,.copy,.pager{display:none}.layout{display:block}}
+
+</style>
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+<div class="layout">
+<details class="toc" id="toc" open><summary>この章の目次</summary><nav aria-label="章内目次"><ol><li><a href="#goal">1. この章のゴール</a><ol><li><a href="#prerequisite">前提の章</a></li><li><a href="#verification">この章の検証状況</a></li></ol></li><li><a href="#concept">2. 概念: 2段階の変換</a><ol><li><a href="#problem">2.1 解決したい問題</a></li><li><a href="#terms">2.2 登場するもの</a></li><li><a href="#hlsl">2.3 はじめてのHLSL</a></li><li><a href="#model">2.4 シェーダーモデル</a></li><li><a href="#layers">2.5 4つの層で整理する</a></li></ol></li><li><a href="#implementation">3. 実装</a><ol><li><a href="#step1">3.1 ステップ1: ビルドでコンパイルする</a></li><li><a href="#step2">3.2 ステップ2: アプリで読み込む</a></li></ol></li><li><a href="#observe">4. 観測: 変換の結果をのぞく</a><ol><li><a href="#observe-dxil">4.1 DXILを読む</a></li><li><a href="#observe-pdb">4.2 PDBの中身</a></li><li><a href="#observe-name">4.3 PDBの名前</a></li></ol></li><li><a href="#break">5. わざと壊す実験</a><ol><li><a href="#break-hlsl">5.1 HLSLを間違える</a></li><li><a href="#break-file">5.2 ファイルを壊す</a></li><li><a href="#break-hash">5.3 1ビットだけ変える</a></li></ol></li><li><a href="#deep">6. 深掘り</a></li><li><a href="#checklist">7. 完了チェックリスト</a></li><li><a href="#trouble">8. トラブルシューティング</a></li><li><a href="#summary">9. まとめ</a><ol><li><a href="#next">次章への接続</a></li><li><a href="#references">参照元</a></li></ol></li></ol></nav></details>
+<main id="main">
+<nav class="pager" aria-label="前後の章"><a href="ch06.html">← 第6章 メモリ階層</a><a href="ch08.html">第8章 最初のコンピュート →</a></nav>
+<header>
+<h1>第7章 シェーダーのコンパイル</h1>
+<p class="lead">GPUで動くプログラムを書き、GPUに渡せる形へ変換します。人が読む文字から機械の命令まで、変換は2回あります。</p>
+</header>
+
+<h2 id="goal"><a class="anchor" href="#goal">1. この章のゴール</a></h2>
+<p>ビルドすると、<code>Shaders</code>フォルダーにDXILとPDBができます。アプリはそれを読み込み、中身の一覧を表示します。</p>
+<pre class="out"><code>シェーダー    : Numbers.cso (3204バイト)
+  部品        : SFI0(8) ISG1(8) OSG1(8) PSV0(112) STAT(1456) ILDN(44) HASH(20) DXIL(1420)
+  PDB         : 34d1953970d2dfea00da127cbdc53433.pdb (あり)</code></pre>
+<p>筆者の環境での、Debugビルドの実際の出力です。第6章から増えた行を抜き出しました。</p>
+<p>まだGPUでは動かしません。動かすのは次の第8章です。</p>
+
+<h3 id="prerequisite"><a class="anchor" href="#prerequisite">前提の章</a></h3>
+<p><a href="ch04.html">第4章</a>（ログ、エラーの扱い）。コードは<a href="ch06.html">第6章</a>の続きです。</p>
+
+<h3 id="verification"><a class="anchor" href="#verification">この章の検証状況</a></h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease。共有ファイルを変えたので、第1章と第6章の完成コードも、Debugでビルドし直しました</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>第7章の全対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXがPDBを見つけること。シェーダーをGPUに渡す第8章以降で確かめます</td></tr>
+</table></div>
+
+<h2 id="concept"><a class="anchor" href="#concept">2. 概念: 2段階の変換</a></h2>
+
+<h3 id="problem"><a class="anchor" href="#problem">2.1 解決したい問題</a></h3>
+<p>C++のプログラムは、x64という共通の命令に変換します。IntelのCPUでもAMDのCPUでも、同じEXEが動きます。</p>
+<p>GPUには、そのような共通の命令がありません。命令はメーカーや世代ごとに違い、将来のGPUの命令は、今は分かりません。それでも、一度作ったアプリは動き続けてほしいのです。</p>
+<p>そこでD3D12は、変換を2段階に分けました。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 270" role="img" aria-labelledby="f1t"><title id="f1t">開発者のPCでは、HLSLをDXCがDXILに変換し、PDBも出力する。利用者のPCでは、アプリがDXILをドライバーに渡し、ドライバーがGPU専用の命令に変換する</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="24" class="b">開発者のPC（ビルド時）</text><text x="400" y="24" class="b">利用者のPC（実行時）</text>
+<path class="dash" d="M382 10V256"/>
+<rect class="box" x="20" y="60" width="90" height="56" rx="5"/><text x="34" y="84" class="b">HLSL</text><text x="34" y="104" class="t">人が書く</text>
+<rect class="hot" x="146" y="60" width="80" height="56" rx="5"/><text x="166" y="94" class="b">DXC</text>
+<rect class="box" x="262" y="60" width="104" height="56" rx="5"/><text x="276" y="84" class="b">DXIL</text><text x="276" y="104" class="t">共通の形式</text>
+<rect class="box" x="146" y="176" width="220" height="56" rx="5"/><text x="160" y="200" class="b">PDB</text><text x="160" y="220" class="t">元のソースと行番号。手元に残す</text>
+<rect class="hot" x="420" y="60" width="110" height="56" rx="5"/><text x="434" y="84" class="b">ドライバー</text><text x="434" y="104" class="t">2回目の変換</text>
+<rect class="box" x="570" y="60" width="114" height="56" rx="5"/><text x="584" y="84" class="b">専用の命令</text><text x="584" y="104" class="t">GPUが実行</text>
+<rect class="box" x="420" y="176" width="264" height="56" rx="5"/><text x="434" y="200" class="b">ドライバーのキャッシュ</text><text x="434" y="220" class="t">次からは変換を省く</text>
+<g class="ar" marker-end="url(#a1)"><path d="M110 88H144"/><path d="M226 88H260"/><path d="M186 116V174"/><path d="M366 88H418"/><path d="M530 88H568"/><path d="M627 116V174"/></g>
+</svg></div><figcaption>図7-1 シェーダーがGPUの命令になるまで。アプリと一緒に配るのは、DXILです。</figcaption></figure>
+
+<h3 id="terms"><a class="anchor" href="#terms">2.2 登場するもの</a></h3>
+<ul>
+<li><strong>シェーダー（shader）</strong>: GPUで動くプログラムです。</li>
+<li><strong>HLSL（High-Level Shader Language）</strong>: シェーダーを書く言語です。C++によく似ています。</li>
+<li><strong>DXC（DirectX Shader Compiler）</strong>: HLSLをDXILに変換するコンパイラーです。</li>
+<li><strong>DXIL（DirectX Intermediate Language）</strong>: どのGPUにも依存しない、中間の命令です。LLVM 3.7というコンパイラー基盤の形式をもとにしています。 <span class="tag">仕様</span></li>
+<li><strong>PDB（program database）</strong>: 命令と、元のソースの行を結び付けるデバッグ情報です。</li>
+</ul>
+
+<h3 id="hlsl"><a class="anchor" href="#hlsl">2.3 はじめてのHLSL</a></h3>
+<p>この章のシェーダーは、バッファーに1, 3, 5, …と奇数を書き込みます。</p>
+<pre class="out"><code>RWStructuredBuffer&lt;uint&gt; Output : register(u0);
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    Output[id.x] = id.x * 2 + 1;
+}</code></pre>
+<div class="scroll"><table>
+<tr><th>書き方</th><th>意味</th></tr>
+<tr><td><code>main</code></td><td>入り口の関数。ループがないのに、多数の値を書けます。GPUが、この関数を並べて何度も動かすからです</td></tr>
+<tr><td><code>uint3</code></td><td><code>uint</code>が3つ並んだ型。<code>.x</code>、<code>.y</code>、<code>.z</code>で取り出します</td></tr>
+<tr><td><code>: SV_DispatchThreadID</code></td><td>「何番目の実行か」をGPUに入れてもらう印。コロンの後ろの名前を、<strong>セマンティクス（semantics）</strong>と呼びます</td></tr>
+<tr><td><code>[numthreads(64, 1, 1)]</code></td><td>64個を1組にする指定。第8章で説明します</td></tr>
+<tr><td><code>RWStructuredBuffer</code>、<code>register(u0)</code></td><td>書き込めるバッファーと、その番号。アプリとの結び付け方は、第8章で説明します</td></tr>
+</table></div>
+
+<h3 id="model"><a class="anchor" href="#model">2.4 シェーダーモデル</a></h3>
+<p><strong>シェーダーモデル（shader model）</strong>は、使える機能の版です。コンパイルのときに、シェーダーの種類と組み合わせて指定します。</p>
+<p><code>cs_6_6</code>なら、コンピュートシェーダー（compute shader）の6.6です。計算だけを行う種類で、第8章で動かします。</p>
+<p>本書は6.6を基準にします。第49章で使う、バッファーやテクスチャを番号で直接選ぶ機能が、6.6で加わったためです。デバイスが6.6に対応することは、第3章で確認済みです。</p>
+
+<h3 id="layers"><a class="anchor" href="#layers">2.5 4つの層で整理する</a></h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>シェーダーに起きること</th></tr>
+<tr><td>API</td><td>アプリは、DXILを含むバイト列を渡す。シェーダーモデルに対応したGPUであることが条件</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ランタイムが、壊れていないかをハッシュで調べる <span class="tag">仕様</span>。ドライバーが、GPU専用の命令に変換する</td></tr>
+<tr><td>GPU</td><td>専用の命令を読んで実行する。命令の中身は公開されていない</td></tr>
+<tr><td>観測</td><td>PDBがあれば、PIXでHLSLのソースを見られる。変換の時間は、CPU側で測れる（6.1節）</td></tr>
+</table></div>
+
+<h2 id="implementation"><a class="anchor" href="#implementation">3. 実装</a></h2>
+<p><code>code\ch06</code>を<code>code\ch07</code>へ複製して始めます。第6章の<code>MemoryTest.h</code>と<code>MemoryTest.cpp</code>は役目を終えたので、削除してください。</p>
+<p>次の20個は、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない20個のファイルの全文</summary>
+<figure class="code" data-src="step1/Renderer.slnx"><figcaption><b>code/ch07/Renderer.slnx</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="k">&lt;Solution</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Configurations</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Platform</i> Name=<i class="s">"x64"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/Configurations</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Project</i> Path=<i class="s">"Renderer.vcxproj"</i> <i class="k">/&gt;</i>
+</span><span class="l"><i class="k">&lt;/Solution</i><i class="k">&gt;</i></span></code></pre></figure>
+<figure class="code" data-src="step1/app.manifest"><figcaption><b>code/ch07/app.manifest</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l">&lt;?xml version=<i class="s">"1.0"</i> encoding=<i class="s">"utf-8"</i> standalone=<i class="s">"yes"</i>?<i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;assembly</i> xmlns=<i class="s">"urn:schemas-microsoft-com:asm.v1"</i> manifestVersion=<i class="s">"1.0"</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;application</i> xmlns=<i class="s">"urn:schemas-microsoft-com:asm.v3"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;windowsSettings</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;dpiAwareness</i> xmlns=<i class="s">"http://schemas.microsoft.com/SMI/2016/WindowsSettings"</i><i class="k">&gt;</i>PerMonitorV2<i class="k">&lt;/dpiAwareness</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/windowsSettings</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/application</i><i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;/assembly</i><i class="k">&gt;</i></span></code></pre></figure>
+<figure class="code" data-src="step1/Error.h"><figcaption><b>code/ch07/Error.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;format&gt;</i>
+</span><span class="l"><i class="p">#include &lt;source_location&gt;</i>
+</span><span class="l"><i class="p">#include &lt;stdexcept&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// 失敗した箇所と値を文字列にして投げる。受け取るのはmainだけとする。</i>
+</span><span class="l">[[noreturn]] <i class="k">inline</i> <i class="k">void</i> ThrowError(HRESULT hr, std::string_view api, <i class="k">const</i> std::source_location&amp; where)
+</span><span class="l">{
+</span><span class="l">    throw std::runtime_error(std::format(<i class="s">"{}({}): {} HRESULT=0x{:08X}"</i>, where.file_name(), where.line(), api,
+</span><span class="l">                                         <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(hr)));
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">inline</i> <i class="k">void</i> ThrowIfFailed(HRESULT hr, std::string_view api,
+</span><span class="l">                          <i class="k">const</i> std::source_location&amp; where = std::source_location::current())
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (FAILED(hr))
+</span><span class="l">    {
+</span><span class="l">        ThrowError(hr, api, where);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="c">// GetLastErrorで理由を返すAPI用。失敗を見つけたら、ほかのAPIを呼ぶ前に使う。</i>
+</span><span class="l">[[noreturn]] <i class="k">inline</i> <i class="k">void</i> ThrowLastError(std::string_view api,
+</span><span class="l">                                        <i class="k">const</i> std::source_location&amp; where = std::source_location::current())
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> DWORD error = GetLastError();
+</span><span class="l">    ThrowError(error == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(error), api, where);
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Text.h"><figcaption><b>code/ch07/Text.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">inline</i> std::string ToUtf8(std::wstring_view text)
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (text.empty())
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> {};
+</span><span class="l">    }
+</span><span class="l">    <i class="k">const</i> <i class="k">int</i> length = <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(text.size());
+</span><span class="l">    <i class="k">const</i> <i class="k">int</i> size = WideCharToMultiByte(CP_UTF8, <i class="n">0</i>, text.data(), length, <i class="k">nullptr</i>, <i class="n">0</i>, <i class="k">nullptr</i>, <i class="k">nullptr</i>);
+</span><span class="l">    std::string result(<i class="k">static_cast</i>&lt;std::size_t&gt;(size), <i class="s">'\0'</i>);
+</span><span class="l">    WideCharToMultiByte(CP_UTF8, <i class="n">0</i>, text.data(), length, result.data(), size, <i class="k">nullptr</i>, <i class="k">nullptr</i>);
+</span><span class="l">    <i class="k">return</i> result;
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Log.h"><figcaption><b>code/ch07/Log.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;format&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l"><i class="p">#include &lt;utility&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// 1行を、コンソールとログファイルの両方に書く。どのスレッドから呼んでもよい。失敗しても例外を投げない。</i>
+</span><span class="l"><i class="k">void</i> WriteLog(std::string_view line) <i class="k">noexcept</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">template</i> &lt;<i class="k">typename</i>... Args&gt;
+</span><span class="l"><i class="k">void</i> Log(std::format_string&lt;Args...&gt; text, Args&amp;&amp;... args)
+</span><span class="l">{
+</span><span class="l">    WriteLog(std::format(text, std::forward&lt;Args&gt;(args)...));
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Log.cpp"><figcaption><b>code/ch07/Log.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;array&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdio&gt;</i>
+</span><span class="l"><i class="p">#include &lt;filesystem&gt;</i>
+</span><span class="l"><i class="p">#include &lt;mutex&gt;</i>
+</span><span class="l"><i class="p">#include &lt;print&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="k">class</i> LogFile
+</span><span class="l">{
+</span><span class="l"><i class="k">public</i>:
+</span><span class="l">    LogFile()
+</span><span class="l">    {
+</span><span class="l">        std::array&lt;<i class="k">wchar_t</i>, <i class="n">1024</i>&gt; exe{};
+</span><span class="l">        <i class="k">const</i> DWORD length = GetModuleFileNameW(<i class="k">nullptr</i>, exe.data(), <i class="k">static_cast</i>&lt;DWORD&gt;(exe.size()));
+</span><span class="l">        <i class="k">if</i> (length == <i class="n">0</i> || length == exe.size())
+</span><span class="l">        {
+</span><span class="l">            <i class="k">return</i>;
+</span><span class="l">        }
+</span><span class="l">        <i class="k">const</i> std::filesystem::path path = std::filesystem::path(exe.data()).replace_extension(L<i class="s">".log"</i>);
+</span><span class="l">        <i class="c">// 実行中でもほかのアプリで読めるように、FILE_SHARE_READを付ける。前回の内容は消す。</i>
+</span><span class="l">        file_ = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, <i class="k">nullptr</i>, CREATE_ALWAYS,
+</span><span class="l">                            FILE_ATTRIBUTE_NORMAL, <i class="k">nullptr</i>);
+</span><span class="l">        Write(<i class="s">"ログ          : "</i> + (file_ != INVALID_HANDLE_VALUE ? ToUtf8(path.native()) : <i class="s">"作れません"</i>));
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    ~LogFile()
+</span><span class="l">    {
+</span><span class="l">        <i class="k">if</i> (file_ != INVALID_HANDLE_VALUE)
+</span><span class="l">        {
+</span><span class="l">            CloseHandle(file_);
+</span><span class="l">        }
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    LogFile(<i class="k">const</i> LogFile&amp;) = delete;
+</span><span class="l">    LogFile&amp; <i class="k">operator</i>=(<i class="k">const</i> LogFile&amp;) = delete;
+</span><span class="l">
+</span><span class="l">    <i class="k">void</i> Write(std::string_view line)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">const</i> std::string text = std::string(line) + <i class="s">'\n'</i>;
+</span><span class="l">        <i class="k">const</i> std::scoped_lock lock(mutex_);
+</span><span class="l">        <i class="c">// ためずにOSへ渡す。この直後にアプリが落ちても、渡した行は残る。</i>
+</span><span class="l">        <i class="k">if</i> (file_ != INVALID_HANDLE_VALUE)
+</span><span class="l">        {
+</span><span class="l">            DWORD written = <i class="n">0</i>;
+</span><span class="l">            WriteFile(file_, text.data(), <i class="k">static_cast</i>&lt;DWORD&gt;(text.size()), &amp;written, <i class="k">nullptr</i>);
+</span><span class="l">        }
+</span><span class="l">        std::print(<i class="s">"{}"</i>, text);
+</span><span class="l">        std::fflush(stdout);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l"><i class="k">private</i>:
+</span><span class="l">    std::mutex mutex_;
+</span><span class="l">    HANDLE file_ = INVALID_HANDLE_VALUE;
+</span><span class="l">};
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> WriteLog(std::string_view line) <i class="k">noexcept</i>
+</span><span class="l">{
+</span><span class="l">    try
+</span><span class="l">    {
+</span><span class="l">        <i class="k">static</i> LogFile log;
+</span><span class="l">        log.Write(line);
+</span><span class="l">    }
+</span><span class="l">    catch (...)
+</span><span class="l">    {
+</span><span class="l">        <i class="c">// 記録に失敗しても、本来の処理は止めない。</i>
+</span><span class="l">    }
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/DebugLayer.h"><figcaption><b>code/ch07/DebugLayer.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12sdklayers.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#ifdef _DEBUG</i>
+</span><span class="l"><i class="k">inline</i> <i class="k">constexpr</i> <i class="k">bool</i> UseDebugLayer = <i class="k">true</i>;
+</span><span class="l"><i class="p">#else</i>
+</span><span class="l"><i class="k">inline</i> <i class="k">constexpr</i> <i class="k">bool</i> UseDebugLayer = <i class="k">false</i>;
+</span><span class="l"><i class="p">#endif</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスを作る前に呼ぶ。後から呼ぶと、作ったデバイスが使えなくなる。</i>
+</span><span class="l"><i class="k">void</i> EnableDebugLayer();
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスを作った直後に呼ぶ。警告以上のメッセージを、発生した時点でコンソールに出す。</i>
+</span><span class="l"><i class="c">// 戻り値は、FinishDebugLayerに渡す登録番号。</i>
+</span><span class="l">DWORD StartDebugMessages(ID3D12Device* device);
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスへの参照がlastだけになってから呼ぶ。解放し忘れたオブジェクトと、メッセージの数を表示する。</i>
+</span><span class="l"><i class="k">void</i> FinishDebugLayer(ID3D12DebugDevice* last, DWORD cookie);</span></code></pre></figure>
+<figure class="code" data-src="step1/DebugLayer.cpp"><figcaption><b>code/ch07/DebugLayer.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "DebugLayer.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;atomic&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">using</i> Microsoft::WRL::ComPtr;
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="c">// コールバックは別のスレッドから呼ばれることがある。</i>
+</span><span class="l">std::atomic&lt;<i class="k">unsigned</i>&gt; messageCount = <i class="n">0</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">const</i> <i class="k">char</i>* SeverityName(D3D12_MESSAGE_SEVERITY severity)
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (severity)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> D3D12_MESSAGE_SEVERITY_CORRUPTION:
+</span><span class="l">        <i class="k">return</i> <i class="s">"破損"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_MESSAGE_SEVERITY_ERROR:
+</span><span class="l">        <i class="k">return</i> <i class="s">"エラー"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_MESSAGE_SEVERITY_WARNING:
+</span><span class="l">        <i class="k">return</i> <i class="s">"警告"</i>;
+</span><span class="l">    <i class="k">default</i>:
+</span><span class="l">        <i class="k">return</i> <i class="s">"情報"</i>;
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="c">// この中からD3D12のAPIを呼んではいけない。</i>
+</span><span class="l"><i class="k">void</i> CALLBACK OnMessage(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
+</span><span class="l">                        <i class="k">const</i> <i class="k">char</i>* description, <i class="k">void</i>*) <i class="k">noexcept</i>
+</span><span class="l">{
+</span><span class="l">    <i class="c">// 値が小さいほど重大。INFOは、オブジェクトの作成のたびに届くので省く。</i>
+</span><span class="l">    <i class="k">if</i> (severity &gt; D3D12_MESSAGE_SEVERITY_WARNING)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    ++messageCount;
+</span><span class="l">    Log(<i class="s">"[D3D12 {} ID={}] {}"</i>, SeverityName(severity), <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(id), description);
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> EnableDebugLayer()
+</span><span class="l">{
+</span><span class="l">    ComPtr&lt;ID3D12Debug&gt; debug;
+</span><span class="l">    ThrowIfFailed(D3D12GetDebugInterface(IID_PPV_ARGS(&amp;debug)), <i class="s">"D3D12GetDebugInterface"</i>);
+</span><span class="l">    debug-&gt;EnableDebugLayer();
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">DWORD StartDebugMessages(ID3D12Device* device)
+</span><span class="l">{
+</span><span class="l">    ComPtr&lt;ID3D12InfoQueue1&gt; queue;
+</span><span class="l">    ThrowIfFailed(device-&gt;QueryInterface(IID_PPV_ARGS(&amp;queue)), <i class="s">"QueryInterface(ID3D12InfoQueue1)"</i>);
+</span><span class="l">    DWORD cookie = <i class="n">0</i>;
+</span><span class="l">    ThrowIfFailed(queue-&gt;RegisterMessageCallback(OnMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, <i class="k">nullptr</i>, &amp;cookie),
+</span><span class="l">                  <i class="s">"RegisterMessageCallback"</i>);
+</span><span class="l">
+</span><span class="l">    <i class="c">// デバッガーの下では、エラーを出した呼び出しの中で止める。</i>
+</span><span class="l">    <i class="k">if</i> (IsDebuggerPresent())
+</span><span class="l">    {
+</span><span class="l">        ThrowIfFailed(queue-&gt;SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE), <i class="s">"SetBreakOnSeverity"</i>);
+</span><span class="l">        ThrowIfFailed(queue-&gt;SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE), <i class="s">"SetBreakOnSeverity"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> cookie;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> FinishDebugLayer(ID3D12DebugDevice* last, DWORD cookie)
+</span><span class="l">{
+</span><span class="l">    <i class="c">// 参照の数を調べるには、1つ増やして戻す。1なら、残っているのはlastだけ。</i>
+</span><span class="l">    last-&gt;AddRef();
+</span><span class="l">    <i class="k">if</i> (last-&gt;Release() &gt; <i class="n">1</i>)
+</span><span class="l">    {
+</span><span class="l">        last-&gt;ReportLiveDeviceObjects(D3D12_RLDO_DETAIL | D3D12_RLDO_IGNORE_INTERNAL);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    <i class="c">// 解除しないと、プロセスの終了処理の途中でも呼ばれることがある。</i>
+</span><span class="l">    ComPtr&lt;ID3D12InfoQueue1&gt; queue;
+</span><span class="l">    <i class="k">if</i> (SUCCEEDED(last-&gt;QueryInterface(IID_PPV_ARGS(&amp;queue))))
+</span><span class="l">    {
+</span><span class="l">        queue-&gt;UnregisterMessageCallback(cookie);
+</span><span class="l">    }
+</span><span class="l">    Log(<i class="s">"デバッグ警告  : {}件"</i>, messageCount.load());
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/CrashReport.h"><figcaption><b>code/ch07/CrashReport.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#ifdef _DEBUG</i>
+</span><span class="l"><i class="k">inline</i> <i class="k">constexpr</i> <i class="k">bool</i> UseDred = <i class="k">true</i>;
+</span><span class="l"><i class="p">#else</i>
+</span><span class="l"><i class="k">inline</i> <i class="k">constexpr</i> <i class="k">bool</i> UseDred = <i class="k">false</i>;
+</span><span class="l"><i class="p">#endif</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスを作る前に呼ぶ。作った後の変更は、そのデバイスに効かない。</i>
+</span><span class="l"><i class="k">void</i> EnableDred();
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスを作った直後に呼ぶ。supportはD3D12_FEATURE_DUMP_FILEの結果。</i>
+</span><span class="l"><i class="k">void</i> StartDumpFile(ID3D12Device* device, <i class="k">const</i> D3D12_FEATURE_DATA_DUMP_FILE&amp; support);
+</span><span class="l">
+</span><span class="l"><i class="c">// デバイスが失われた後に呼ぶ。理由と、GPUがどこまで進んだかを記録し、ダンプの完成を待つ。</i>
+</span><span class="l"><i class="k">void</i> ReportDeviceRemoved(ID3D12Device* device);</span></code></pre></figure>
+<figure class="code" data-src="step1/CrashReport.cpp"><figcaption><b>code/ch07/CrashReport.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "CrashReport.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;atomic&gt;</i>
+</span><span class="l"><i class="p">#include &lt;chrono&gt;</i>
+</span><span class="l"><i class="p">#include &lt;format&gt;</i>
+</span><span class="l"><i class="p">#include &lt;semaphore&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">using</i> Microsoft::WRL::ComPtr;
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="c">// コールバックは引数でデバイスを受け取れない。参照を増減させてもいけないので、所有しないポインターを置く。</i>
+</span><span class="l">ID3D12DeviceDumpFile* dumpDevice = <i class="k">nullptr</i>;
+</span><span class="l">std::atomic&lt;<i class="k">bool</i>&gt; dumpStarted = <i class="k">false</i>;
+</span><span class="l">std::binary_semaphore dumpFinished{<i class="n">0</i>};
+</span><span class="l">
+</span><span class="l">std::string HexText(HRESULT hr)
+</span><span class="l">{
+</span><span class="l">    <i class="k">return</i> std::format(<i class="s">"0x{:08X}"</i>, <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(hr));
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">const</i> <i class="k">char</i>* ReasonName(HRESULT reason)
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (reason)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> DXGI_ERROR_DEVICE_HUNG:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DEVICE_HUNG"</i>;
+</span><span class="l">    <i class="k">case</i> DXGI_ERROR_DEVICE_REMOVED:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DEVICE_REMOVED"</i>;
+</span><span class="l">    <i class="k">case</i> DXGI_ERROR_DEVICE_RESET:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DEVICE_RESET"</i>;
+</span><span class="l">    <i class="k">case</i> DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DRIVER_INTERNAL_ERROR"</i>;
+</span><span class="l">    <i class="k">case</i> DXGI_ERROR_INVALID_CALL:
+</span><span class="l">        <i class="k">return</i> <i class="s">"INVALID_CALL"</i>;
+</span><span class="l">    <i class="k">default</i>:
+</span><span class="l">        <i class="k">return</i> <i class="s">"その他"</i>;
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">const</i> <i class="k">char</i>* StateName(D3D12_DRED_DEVICE_STATE state)
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (state)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> D3D12_DRED_DEVICE_STATE_HUNG:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ハング"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_DRED_DEVICE_STATE_FAULT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"フォルト"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_DRED_DEVICE_STATE_PAGEFAULT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ページフォルト"</i>;
+</span><span class="l">    <i class="k">default</i>:
+</span><span class="l">        <i class="k">return</i> <i class="s">"不明"</i>;
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="c">// 本書で使う操作だけに名前を付ける。ほかは番号で表示し、d3d12.hのD3D12_AUTO_BREADCRUMB_OPで調べる。</i>
+</span><span class="l">std::string OperationName(D3D12_AUTO_BREADCRUMB_OP operation)
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (operation)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_SETMARKER:
+</span><span class="l">        <i class="k">return</i> <i class="s">"SetMarker"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"BeginEvent"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_ENDEVENT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"EndEvent"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DrawInstanced"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DrawIndexedInstanced"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ExecuteIndirect"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DISPATCH:
+</span><span class="l">        <i class="k">return</i> <i class="s">"Dispatch"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION:
+</span><span class="l">        <i class="k">return</i> <i class="s">"CopyBufferRegion"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION:
+</span><span class="l">        <i class="k">return</i> <i class="s">"CopyTextureRegion"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE:
+</span><span class="l">        <i class="k">return</i> <i class="s">"CopyResource"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ClearRenderTargetView"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ClearDepthStencilView"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_PRESENT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"Present"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ResolveQueryData"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE:
+</span><span class="l">        <i class="k">return</i> <i class="s">"BuildRaytracingAccelerationStructure"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DISPATCHRAYS:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DispatchRays"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DISPATCHMESH:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DispatchMesh"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_BARRIER:
+</span><span class="l">        <i class="k">return</i> <i class="s">"Barrier"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_BEGIN_COMMAND_LIST:
+</span><span class="l">        <i class="k">return</i> <i class="s">"BeginCommandList"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_AUTO_BREADCRUMB_OP_DISPATCHGRAPH:
+</span><span class="l">        <i class="k">return</i> <i class="s">"DispatchGraph"</i>;
+</span><span class="l">    <i class="k">default</i>:
+</span><span class="l">        <i class="k">return</i> std::format(<i class="s">"操作{}"</i>, <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(operation));
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">std::string NameOf(<i class="k">const</i> <i class="k">wchar_t</i>* wide, <i class="k">const</i> <i class="k">char</i>* narrow)
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (wide)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> ToUtf8(wide);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> narrow ? narrow : <i class="s">"(名前なし)"</i>;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> LogBreadcrumbs(ID3D12DeviceRemovedExtendedData2* dred)
+</span><span class="l">{
+</span><span class="l">    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 output{};
+</span><span class="l">    <i class="k">if</i> (<i class="k">const</i> HRESULT hr = dred-&gt;GetAutoBreadcrumbsOutput1(&amp;output); FAILED(hr))
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"パンくず      : 取得できません ({})"</i>, HexText(hr));
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    <i class="k">constexpr</i> UINT historySize = <i class="n">65536</i>; <i class="c">// 古い記録は上書きされる</i>
+</span><span class="l">    <i class="k">unsigned</i> finished = <i class="n">0</i>;
+</span><span class="l">    <i class="k">unsigned</i> unfinished = <i class="n">0</i>;
+</span><span class="l">    <i class="k">for</i> (<i class="k">const</i> D3D12_AUTO_BREADCRUMB_NODE1* node = output.pHeadAutoBreadcrumbNode; node; node = node-&gt;pNext)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">const</i> UINT completed = node-&gt;pLastBreadcrumbValue ? *node-&gt;pLastBreadcrumbValue : <i class="n">0</i>;
+</span><span class="l">        <i class="k">if</i> (completed &gt;= node-&gt;BreadcrumbCount)
+</span><span class="l">        {
+</span><span class="l">            ++finished;
+</span><span class="l">            <i class="k">continue</i>;
+</span><span class="l">        }
+</span><span class="l">        ++unfinished;
+</span><span class="l">        Log(<i class="s">"  未完了      : {} / {} 完了 {}/{} 次の操作 {}"</i>,
+</span><span class="l">            NameOf(node-&gt;pCommandQueueDebugNameW, node-&gt;pCommandQueueDebugNameA),
+</span><span class="l">            NameOf(node-&gt;pCommandListDebugNameW, node-&gt;pCommandListDebugNameA), completed, node-&gt;BreadcrumbCount,
+</span><span class="l">            node-&gt;pCommandHistory ? OperationName(node-&gt;pCommandHistory[completed % historySize]) : <i class="s">"(記録なし)"</i>);
+</span><span class="l">    }
+</span><span class="l">    Log(<i class="s">"パンくず      : 未完了 {}個、完了 {}個"</i>, unfinished, finished);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> LogAllocations(<i class="k">const</i> <i class="k">char</i>* label, <i class="k">const</i> D3D12_DRED_ALLOCATION_NODE1* node)
+</span><span class="l">{
+</span><span class="l">    <i class="k">for</i> (; node; node = node-&gt;pNext)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"  {}: {} (種類 {})"</i>, label, NameOf(node-&gt;ObjectNameW, node-&gt;ObjectNameA),
+</span><span class="l">            <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(node-&gt;AllocationType));
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> LogPageFault(ID3D12DeviceRemovedExtendedData2* dred)
+</span><span class="l">{
+</span><span class="l">    D3D12_DRED_PAGE_FAULT_OUTPUT2 output{};
+</span><span class="l">    <i class="k">if</i> (<i class="k">const</i> HRESULT hr = dred-&gt;GetPageFaultAllocationOutput2(&amp;output); FAILED(hr))
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"ページフォルト: 取得できません ({})"</i>, HexText(hr));
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (output.PageFaultVA == <i class="n">0</i>)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"ページフォルト: なし"</i>);
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    Log(<i class="s">"ページフォルト: アドレス 0x{:X}"</i>, output.PageFaultVA);
+</span><span class="l">    LogAllocations(<i class="s">"存在する    "</i>, output.pHeadExistingAllocationNode);
+</span><span class="l">    LogAllocations(<i class="s">"解放済み    "</i>, output.pHeadRecentFreedAllocationNode);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="c">// 次の2つは、ランタイムがダンプを作るときに呼ぶ。</i>
+</span><span class="l">UINT OnDumpBegin(UINT64)
+</span><span class="l">{
+</span><span class="l">    dumpStarted = <i class="k">true</i>;
+</span><span class="l">    WriteLog(<i class="s">"ダンプ        : 作成を開始"</i>);
+</span><span class="l">    <i class="k">return</i> <i class="n">1</i>; <i class="c">// 1なら作る。0ならやめる</i>
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> OnDumpEnd(<i class="k">const</i> <i class="k">wchar_t</i>* path)
+</span><span class="l">{
+</span><span class="l">    Log(<i class="s">"ダンプ        : {}"</i>, path ? ToUtf8(path) : <i class="s">"(パスなし)"</i>);
+</span><span class="l">    dumpFinished.release();
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">const</i> <i class="k">char</i>* ErrorCodeName(D3D12_DEVICE_ERROR_CODE code)
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (code)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> D3D12_DEVICE_ERROR_NONE:
+</span><span class="l">        <i class="k">return</i> <i class="s">"なし"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_DEVICE_ERROR_DEVICE_HUNG:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ハング"</i>;
+</span><span class="l">    <i class="k">case</i> D3D12_DEVICE_ERROR_PAGE_FAULT:
+</span><span class="l">        <i class="k">return</i> <i class="s">"ページフォルト"</i>;
+</span><span class="l">    <i class="k">default</i>:
+</span><span class="l">        <i class="k">return</i> <i class="s">"不明"</i>;
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> WaitForDump()
+</span><span class="l">{
+</span><span class="l">    <i class="k">using</i> <i class="k">namespace</i> std::chrono_literals;
+</span><span class="l">
+</span><span class="l">    <i class="k">if</i> (!dumpDevice)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    <i class="c">// プロセスが先に終わると、ダンプは完成しない。</i>
+</span><span class="l">    <i class="k">bool</i> finished = dumpFinished.try_acquire_for(2s);
+</span><span class="l">    <i class="k">if</i> (!finished &amp;&amp; (dumpStarted || dumpDevice-&gt;GetDeviceErrorCode() != D3D12_DEVICE_ERROR_NONE))
+</span><span class="l">    {
+</span><span class="l">        finished = dumpFinished.try_acquire_for(30s);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">const</i> D3D12_DEVICE_ERROR_CODE code = dumpDevice-&gt;GetDeviceErrorCode();
+</span><span class="l">    Log(<i class="s">"エラーコード  : {} ({})"</i>, ErrorCodeName(code), <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(code));
+</span><span class="l">    <i class="k">if</i> (!finished)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"ダンプ        : {}"</i>, dumpStarted ? <i class="s">"時間内に完成しませんでした"</i> : <i class="s">"作られませんでした"</i>);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> EnableDred()
+</span><span class="l">{
+</span><span class="l">    ComPtr&lt;ID3D12DeviceRemovedExtendedDataSettings1&gt; settings;
+</span><span class="l">    ThrowIfFailed(D3D12GetDebugInterface(IID_PPV_ARGS(&amp;settings)), <i class="s">"D3D12GetDebugInterface(DRED)"</i>);
+</span><span class="l">    settings-&gt;SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+</span><span class="l">    settings-&gt;SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> StartDumpFile(ID3D12Device* device, <i class="k">const</i> D3D12_FEATURE_DATA_DUMP_FILE&amp; support)
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (!support.SupportedByOS)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"ダンプ        : 使えません。Windowsの更新が必要です"</i>);
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    ComPtr&lt;ID3D12DeviceDumpFile&gt; dump;
+</span><span class="l">    ThrowIfFailed(device-&gt;QueryInterface(IID_PPV_ARGS(&amp;dump)), <i class="s">"QueryInterface(ID3D12DeviceDumpFile)"</i>);
+</span><span class="l">    <i class="k">if</i> (support.DumpFileDriverOptionsMask &amp; D3D12_DUMP_FILE_DRIVER_OPTION_NO_OVERHEAD)
+</span><span class="l">    {
+</span><span class="l">        ThrowIfFailed(dump-&gt;ConfigureDumpFile(D3D12_DUMP_FILE_DRIVER_OPTION_NO_OVERHEAD), <i class="s">"ConfigureDumpFile"</i>);
+</span><span class="l">    }
+</span><span class="l">    dump-&gt;RetainDumpFile(TRUE); <i class="c">// 既定では、終了のコールバックから戻ると消される</i>
+</span><span class="l">    dumpDevice = dump.Get();
+</span><span class="l">    dump-&gt;SetDumpFileCallbacks(OnDumpBegin, OnDumpEnd);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> ReportDeviceRemoved(ID3D12Device* device)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> HRESULT reason = device-&gt;GetDeviceRemovedReason();
+</span><span class="l">    Log(<i class="s">"デバイス削除  : {} ({})"</i>, ReasonName(reason), HexText(reason));
+</span><span class="l">
+</span><span class="l">    <i class="k">if</i> <i class="k">constexpr</i> (UseDred)
+</span><span class="l">    {
+</span><span class="l">        ComPtr&lt;ID3D12DeviceRemovedExtendedData2&gt; dred;
+</span><span class="l">        <i class="k">if</i> (<i class="k">const</i> HRESULT hr = device-&gt;QueryInterface(IID_PPV_ARGS(&amp;dred)); FAILED(hr))
+</span><span class="l">        {
+</span><span class="l">            Log(<i class="s">"DRED          : 取得できません ({})"</i>, HexText(hr));
+</span><span class="l">        }
+</span><span class="l">        <i class="k">else</i>
+</span><span class="l">        {
+</span><span class="l">            Log(<i class="s">"DREDの判定    : {}"</i>, StateName(dred-&gt;GetDeviceState()));
+</span><span class="l">            LogBreadcrumbs(dred.Get());
+</span><span class="l">            LogPageFault(dred.Get());
+</span><span class="l">        }
+</span><span class="l">    }
+</span><span class="l">    WaitForDump();
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Device.h"><figcaption><b>code/ch07/Device.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;dxgi1_6.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;source_location&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// 機能ごとの対応。値が大きいほど、対応する範囲が広い。</i>
+</span><span class="l"><i class="k">struct</i> DeviceFeatures
+</span><span class="l">{
+</span><span class="l">    D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
+</span><span class="l">    D3D_SHADER_MODEL shaderModel = D3D_SHADER_MODEL_5_1;
+</span><span class="l">    D3D12_RAYTRACING_TIER raytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
+</span><span class="l">    D3D12_MESH_SHADER_TIER meshShaderTier = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+</span><span class="l">    <i class="k">bool</i> enhancedBarriers = <i class="k">false</i>;
+</span><span class="l">    <i class="k">bool</i> uma = <i class="k">false</i>;           <i class="c">// CPUとGPUが同じメモリを使う</i>
+</span><span class="l">    <i class="k">bool</i> gpuUploadHeap = <i class="k">false</i>; <i class="c">// CPUからVRAMへ直接書ける</i>
+</span><span class="l">    D3D12_FEATURE_DATA_DUMP_FILE dumpFile{};
+</span><span class="l">};
+</span><span class="l">
+</span><span class="l"><i class="k">class</i> Device
+</span><span class="l">{
+</span><span class="l"><i class="k">public</i>:
+</span><span class="l">    Device();
+</span><span class="l">    ~Device();
+</span><span class="l">
+</span><span class="l">    Device(<i class="k">const</i> Device&amp;) = delete;
+</span><span class="l">    Device&amp; <i class="k">operator</i>=(<i class="k">const</i> Device&amp;) = delete;
+</span><span class="l">
+</span><span class="l">    ID3D12Device16* Get() <i class="k">const</i> { <i class="k">return</i> device_.Get(); }
+</span><span class="l">    <i class="k">const</i> DeviceFeatures&amp; Features() <i class="k">const</i> { <i class="k">return</i> features_; }
+</span><span class="l">    IDXGIFactory6* Factory() <i class="k">const</i> { <i class="k">return</i> factory_.Get(); }
+</span><span class="l">
+</span><span class="l">    <i class="c">// このアプリが使っているGPU用のメモリの量。localはVRAM、nonLocalはメインメモリ。</i>
+</span><span class="l">    <i class="k">struct</i> MemoryUsage
+</span><span class="l">    {
+</span><span class="l">        UINT64 local;
+</span><span class="l">        UINT64 nonLocal;
+</span><span class="l">    };
+</span><span class="l">    MemoryUsage QueryMemoryUsage() <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l">    <i class="c">// デバイスを使う呼び出しの結果を調べる。デバイスが失われていたら、手がかりを記録してから投げる。</i>
+</span><span class="l">    <i class="k">void</i> Check(HRESULT hr, std::string_view api,
+</span><span class="l">               <i class="k">const</i> std::source_location&amp; where = std::source_location::current()) <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 結果を返さない呼び出しのために、フレームごとに呼ぶ。</i>
+</span><span class="l">    <i class="k">void</i> CheckRemoved(<i class="k">const</i> std::source_location&amp; where = std::source_location::current()) <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">private</i>:
+</span><span class="l">    <i class="k">void</i> SelectAdapter();
+</span><span class="l">    <i class="k">void</i> QueryFeatures();
+</span><span class="l">    <i class="k">void</i> RequireFeatures() <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;IDXGIFactory6&gt; factory_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;IDXGIAdapter3&gt; adapter_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;ID3D12Device16&gt; device_;
+</span><span class="l">    DeviceFeatures features_;
+</span><span class="l">    DWORD debugCookie_ = <i class="n">0</i>;
+</span><span class="l">};</span></code></pre></figure>
+<figure class="code" data-src="step1/Device.cpp"><figcaption><b>code/ch07/Device.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "CrashReport.h"</i>
+</span><span class="l"><i class="p">#include "DebugLayer.h"</i>
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;format&gt;</i>
+</span><span class="l"><i class="p">#include &lt;iterator&gt;</i>
+</span><span class="l"><i class="p">#include &lt;source_location&gt;</i>
+</span><span class="l"><i class="p">#include &lt;stdexcept&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">using</i> Microsoft::WRL::ComPtr;
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="k">constexpr</i> D3D_FEATURE_LEVEL MinimumFeatureLevel = D3D_FEATURE_LEVEL_12_0;
+</span><span class="l"><i class="k">constexpr</i> UINT VendorNvidia = <i class="n">0x10DE</i>;
+</span><span class="l">
+</span><span class="l"><i class="c">// 大きさの指定と失敗の検査を1か所にまとめる。whereは、呼び出した行を残すため。</i>
+</span><span class="l"><i class="k">template</i> &lt;<i class="k">typename</i> T&gt;
+</span><span class="l"><i class="k">void</i> Query(ID3D12Device16* device, D3D12_FEATURE feature, T&amp; data,
+</span><span class="l">           <i class="k">const</i> std::source_location&amp; where = std::source_location::current())
+</span><span class="l">{
+</span><span class="l">    ThrowIfFailed(device-&gt;CheckFeatureSupport1(feature, &amp;data, <i class="k">sizeof</i>(data), D3D12_SDK_VERSION),
+</span><span class="l">                  <i class="s">"CheckFeatureSupport1"</i>, where);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> PrintAdapter(UINT index, IDXGIAdapter1* adapter, <i class="k">const</i> DXGI_ADAPTER_DESC1&amp; desc, std::string_view result)
+</span><span class="l">{
+</span><span class="l">    <i class="c">// ドライバーの版は、16ビットずつ4つの数に分かれている。</i>
+</span><span class="l">    LARGE_INTEGER version{};
+</span><span class="l">    ThrowIfFailed(adapter-&gt;CheckInterfaceSupport(__uuidof(IDXGIDevice), &amp;version), <i class="s">"CheckInterfaceSupport"</i>);
+</span><span class="l">    Log(<i class="s">"GPU {}         : {} ({} MiB, ドライバー {}.{}.{}.{}) {}"</i>, index, ToUtf8(desc.Description),
+</span><span class="l">        desc.DedicatedVideoMemory / (<i class="n">1024</i> * <i class="n">1024</i>), HIWORD(version.HighPart), LOWORD(version.HighPart),
+</span><span class="l">        HIWORD(version.LowPart), LOWORD(version.LowPart), result);
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l">Device::Device()
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> <i class="k">constexpr</i> (UseDebugLayer)
+</span><span class="l">    {
+</span><span class="l">        EnableDebugLayer();
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> <i class="k">constexpr</i> (UseDred)
+</span><span class="l">    {
+</span><span class="l">        EnableDred();
+</span><span class="l">    }
+</span><span class="l">    ThrowIfFailed(CreateDXGIFactory2(<i class="n">0</i>, IID_PPV_ARGS(&amp;factory_)), <i class="s">"CreateDXGIFactory2"</i>);
+</span><span class="l">    SelectAdapter();
+</span><span class="l">    ThrowIfFailed(D3D12CreateDevice(adapter_.Get(), MinimumFeatureLevel, IID_PPV_ARGS(&amp;device_)), <i class="s">"D3D12CreateDevice"</i>);
+</span><span class="l">    <i class="k">if</i> <i class="k">constexpr</i> (UseDebugLayer)
+</span><span class="l">    {
+</span><span class="l">        debugCookie_ = StartDebugMessages(device_.Get());
+</span><span class="l">    }
+</span><span class="l">    ThrowIfFailed(device_-&gt;SetName(L<i class="s">"Main Device"</i>), <i class="s">"ID3D12Device::SetName"</i>);
+</span><span class="l">    QueryFeatures();
+</span><span class="l">    RequireFeatures();
+</span><span class="l">    StartDumpFile(device_.Get(), features_.dumpFile);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">Device::~Device()
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> <i class="k">constexpr</i> (UseDebugLayer)
+</span><span class="l">    {
+</span><span class="l">        ComPtr&lt;ID3D12DebugDevice&gt; debug;
+</span><span class="l">        <i class="k">if</i> (SUCCEEDED(device_.As(&amp;debug)))
+</span><span class="l">        {
+</span><span class="l">            device_.Reset();
+</span><span class="l">            FinishDebugLayer(debug.Get(), debugCookie_);
+</span><span class="l">        }
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Device::Check(HRESULT hr, std::string_view api, <i class="k">const</i> std::source_location&amp; where) <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (SUCCEEDED(hr))
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (FAILED(device_-&gt;GetDeviceRemovedReason()))
+</span><span class="l">    {
+</span><span class="l">        ReportDeviceRemoved(device_.Get());
+</span><span class="l">    }
+</span><span class="l">    ThrowError(hr, api, where);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Device::CheckRemoved(<i class="k">const</i> std::source_location&amp; where) <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    Check(device_-&gt;GetDeviceRemovedReason(), <i class="s">"GetDeviceRemovedReason"</i>, where);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">Device::MemoryUsage Device::QueryMemoryUsage() <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+</span><span class="l">    DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal{};
+</span><span class="l">    Check(adapter_-&gt;QueryVideoMemoryInfo(<i class="n">0</i>, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &amp;local), <i class="s">"QueryVideoMemoryInfo"</i>);
+</span><span class="l">    Check(adapter_-&gt;QueryVideoMemoryInfo(<i class="n">0</i>, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &amp;nonLocal), <i class="s">"QueryVideoMemoryInfo"</i>);
+</span><span class="l">    <i class="k">return</i> {.local = local.CurrentUsage, .nonLocal = nonLocal.CurrentUsage};
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Device::SelectAdapter()
+</span><span class="l">{
+</span><span class="l">    ComPtr&lt;IDXGIAdapter3&gt; candidate;
+</span><span class="l">    <i class="k">for</i> (UINT index = <i class="n">0</i>;; ++index)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">const</i> HRESULT found = factory_-&gt;EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+</span><span class="l">                                                                   IID_PPV_ARGS(&amp;candidate));
+</span><span class="l">        <i class="k">if</i> (found == DXGI_ERROR_NOT_FOUND)
+</span><span class="l">        {
+</span><span class="l">            <i class="k">break</i>;
+</span><span class="l">        }
+</span><span class="l">        ThrowIfFailed(found, <i class="s">"EnumAdapterByGpuPreference"</i>);
+</span><span class="l">
+</span><span class="l">        DXGI_ADAPTER_DESC1 desc{};
+</span><span class="l">        ThrowIfFailed(candidate-&gt;GetDesc1(&amp;desc), <i class="s">"IDXGIAdapter1::GetDesc1"</i>);
+</span><span class="l">
+</span><span class="l">        std::string result = <i class="s">"候補"</i>;
+</span><span class="l">        <i class="k">if</i> (desc.Flags &amp; DXGI_ADAPTER_FLAG_SOFTWARE)
+</span><span class="l">        {
+</span><span class="l">            result = <i class="s">"対象外: CPUで動くソフトウェア実装"</i>;
+</span><span class="l">        }
+</span><span class="l">        <i class="k">else</i> <i class="k">if</i> (desc.VendorId != VendorNvidia)
+</span><span class="l">        {
+</span><span class="l">            result = <i class="s">"対象外: NVIDIA製ではない"</i>;
+</span><span class="l">        }
+</span><span class="l">        <i class="k">else</i> <i class="k">if</i> (<i class="k">const</i> HRESULT hr =
+</span><span class="l">                     D3D12CreateDevice(candidate.Get(), MinimumFeatureLevel, __uuidof(ID3D12Device), <i class="k">nullptr</i>);
+</span><span class="l">                 FAILED(hr))
+</span><span class="l">        {
+</span><span class="l">            result = std::format(<i class="s">"対象外: デバイスを作れない (HRESULT=0x{:08X})"</i>, <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(hr));
+</span><span class="l">        }
+</span><span class="l">        <i class="k">else</i> <i class="k">if</i> (!adapter_)
+</span><span class="l">        {
+</span><span class="l">            adapter_ = candidate;
+</span><span class="l">            result = <i class="s">"使用する"</i>;
+</span><span class="l">        }
+</span><span class="l">        PrintAdapter(index, candidate.Get(), desc, result);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (!adapter_)
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"本書の条件を満たすGPUが見つかりません"</i>);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Device::QueryFeatures()
+</span><span class="l">{
+</span><span class="l">    <i class="k">constexpr</i> D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_2};
+</span><span class="l">    D3D12_FEATURE_DATA_FEATURE_LEVELS featureLevels{
+</span><span class="l">        .NumFeatureLevels = <i class="k">static_cast</i>&lt;UINT&gt;(std::size(levels)),
+</span><span class="l">        .pFeatureLevelsRequested = levels,
+</span><span class="l">    };
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_FEATURE_LEVELS, featureLevels);
+</span><span class="l">    features_.featureLevel = featureLevels.MaxSupportedFeatureLevel;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 入力も兼ねる。アプリが知っている最大の版を入れて呼ぶ。</i>
+</span><span class="l">    D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{.HighestShaderModel = D3D_HIGHEST_SHADER_MODEL};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_SHADER_MODEL, shaderModel);
+</span><span class="l">    features_.shaderModel = shaderModel.HighestShaderModel;
+</span><span class="l">
+</span><span class="l">    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS5, options5);
+</span><span class="l">    features_.raytracingTier = options5.RaytracingTier;
+</span><span class="l">
+</span><span class="l">    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS7, options7);
+</span><span class="l">    features_.meshShaderTier = options7.MeshShaderTier;
+</span><span class="l">
+</span><span class="l">    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS12, options12);
+</span><span class="l">    features_.enhancedBarriers = options12.EnhancedBarriersSupported;
+</span><span class="l">
+</span><span class="l">    D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{.NodeIndex = <i class="n">0</i>};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_ARCHITECTURE1, architecture);
+</span><span class="l">    features_.uma = architecture.UMA;
+</span><span class="l">
+</span><span class="l">    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16{};
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS16, options16);
+</span><span class="l">    features_.gpuUploadHeap = options16.GPUUploadHeapSupported;
+</span><span class="l">
+</span><span class="l">    Query(device_.Get(), D3D12_FEATURE_DUMP_FILE, features_.dumpFile);
+</span><span class="l">
+</span><span class="l">    <i class="k">const</i> <i class="k">auto</i> level = <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(features_.featureLevel);
+</span><span class="l">    <i class="k">const</i> <i class="k">auto</i> model = <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(features_.shaderModel);
+</span><span class="l">    <i class="k">const</i> <i class="k">auto</i> raytracing = <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(features_.raytracingTier);
+</span><span class="l">    <i class="k">const</i> <i class="k">auto</i> mesh = <i class="k">static_cast</i>&lt;<i class="k">unsigned</i>&gt;(features_.meshShaderTier);
+</span><span class="l">    Log(<i class="s">"機能レベル    : {}_{}"</i>, level &gt;&gt; <i class="n">12</i>, (level &gt;&gt; <i class="n">8</i>) &amp; <i class="n">0xF</i>);
+</span><span class="l">    Log(<i class="s">"Shader Model  : {}.{}"</i>, model &gt;&gt; <i class="n">4</i>, model &amp; <i class="n">0xF</i>);
+</span><span class="l">    Log(<i class="s">"DXR Tier      : {}.{}"</i>, raytracing / <i class="n">10</i>, raytracing % <i class="n">10</i>);
+</span><span class="l">    Log(<i class="s">"Mesh Tier     : {}.{}"</i>, mesh / <i class="n">10</i>, mesh % <i class="n">10</i>);
+</span><span class="l">    Log(<i class="s">"Enhanced Barriers: {}"</i>, features_.enhancedBarriers ? <i class="s">"対応"</i> : <i class="s">"非対応"</i>);
+</span><span class="l">    Log(<i class="s">"メモリの構成  : {}、GPUアップロードヒープ {}"</i>, features_.uma ? <i class="s">"CPUと共有"</i> : <i class="s">"VRAMが独立"</i>,
+</span><span class="l">        features_.gpuUploadHeap ? <i class="s">"対応"</i> : <i class="s">"非対応"</i>);
+</span><span class="l">    Log(<i class="s">"Dump Files    : OS {}、ドライバー Tier {} (オプション 0x{:X})"</i>,
+</span><span class="l">        features_.dumpFile.SupportedByOS ? <i class="s">"対応"</i> : <i class="s">"非対応"</i>, <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(features_.dumpFile.DumpFileDriverTier),
+</span><span class="l">        features_.dumpFile.DumpFileDriverOptionsMask);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Device::RequireFeatures() <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (!features_.enhancedBarriers)
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"Enhanced Barriersに対応していません。GPUドライバーを更新してください"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (features_.shaderModel &lt; D3D_SHADER_MODEL_6_6)
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"シェーダーモデル6.6に対応していません。GPUドライバーを更新してください"</i>);
+</span><span class="l">    }
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Window.h"><figcaption><b>code/ch07/Window.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">class</i> Window
+</span><span class="l">{
+</span><span class="l"><i class="k">public</i>:
+</span><span class="l">    <i class="c">// 大きさは、枠を除いた描画領域（クライアント領域）の物理ピクセル数。</i>
+</span><span class="l">    Window(<i class="k">const</i> <i class="k">wchar_t</i>* title, <i class="k">int</i> clientWidth, <i class="k">int</i> clientHeight);
+</span><span class="l">    ~Window();
+</span><span class="l">
+</span><span class="l">    <i class="c">// ウィンドウプロシージャがこのオブジェクトのアドレスを覚えるので、複製も移動も禁止する。</i>
+</span><span class="l">    Window(<i class="k">const</i> Window&amp;) = delete;
+</span><span class="l">    Window&amp; <i class="k">operator</i>=(<i class="k">const</i> Window&amp;) = delete;
+</span><span class="l">
+</span><span class="l">    <i class="c">// たまっているメッセージをすべて処理して、すぐに戻る。終了を頼まれていたらfalseを返す。</i>
+</span><span class="l">    <i class="k">bool</i> PumpMessages();
+</span><span class="l">
+</span><span class="l">    <i class="c">// メッセージが届くか、指定した時間（ミリ秒）が過ぎるまで眠る。</i>
+</span><span class="l">    <i class="k">void</i> WaitForMessages(DWORD timeout) <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l">    <i class="k">int</i> ClientWidth() <i class="k">const</i> { <i class="k">return</i> clientWidth_; }
+</span><span class="l">    <i class="k">int</i> ClientHeight() <i class="k">const</i> { <i class="k">return</i> clientHeight_; }
+</span><span class="l">    <i class="k">bool</i> IsMinimized() <i class="k">const</i> { <i class="k">return</i> minimized_; }
+</span><span class="l">    <i class="k">int</i> ExitCode() <i class="k">const</i> { <i class="k">return</i> exitCode_; }
+</span><span class="l">    UINT Dpi() <i class="k">const</i> { <i class="k">return</i> dpi_; }
+</span><span class="l">    <i class="k">bool</i> IsPerMonitorV2() <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">private</i>:
+</span><span class="l">    <i class="k">static</i> LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) <i class="k">noexcept</i>;
+</span><span class="l">    LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) <i class="k">noexcept</i>;
+</span><span class="l">
+</span><span class="l">    HWND hwnd_ = <i class="k">nullptr</i>;
+</span><span class="l">    <i class="k">int</i> clientWidth_ = <i class="n">0</i>;
+</span><span class="l">    <i class="k">int</i> clientHeight_ = <i class="n">0</i>;
+</span><span class="l">    <i class="k">bool</i> minimized_ = <i class="k">false</i>;
+</span><span class="l">    <i class="k">int</i> exitCode_ = <i class="n">0</i>;
+</span><span class="l">    UINT dpi_ = USER_DEFAULT_SCREEN_DPI;
+</span><span class="l">};</span></code></pre></figure>
+<figure class="code" data-src="step1/Window.cpp"><figcaption><b>code/ch07/Window.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "Window.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="k">constexpr</i> <i class="k">wchar_t</i> ClassName[] = L<i class="s">"RendererWindow"</i>;
+</span><span class="l"><i class="k">constexpr</i> DWORD Style = WS_OVERLAPPEDWINDOW;
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l">Window::Window(<i class="k">const</i> <i class="k">wchar_t</i>* title, <i class="k">int</i> clientWidth, <i class="k">int</i> clientHeight)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> HINSTANCE instance = GetModuleHandleW(<i class="k">nullptr</i>);
+</span><span class="l">    <i class="k">const</i> WNDCLASSEXW windowClass{
+</span><span class="l">        .cbSize = <i class="k">sizeof</i>(WNDCLASSEXW),
+</span><span class="l">        .style = CS_HREDRAW | CS_VREDRAW,
+</span><span class="l">        .lpfnWndProc = WindowProc,
+</span><span class="l">        .hInstance = instance,
+</span><span class="l">        .hCursor = LoadCursorW(<i class="k">nullptr</i>, IDC_ARROW),
+</span><span class="l">        .hbrBackground = <i class="k">static_cast</i>&lt;HBRUSH&gt;(GetStockObject(BLACK_BRUSH)),
+</span><span class="l">        .lpszClassName = ClassName,
+</span><span class="l">    };
+</span><span class="l">    <i class="k">if</i> (RegisterClassExW(&amp;windowClass) == <i class="n">0</i>)
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"RegisterClassExW"</i>);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    <i class="c">// どのモニターに出るかは作るまで分からない。非表示のまま作り、DPIを調べてから大きさを決める。</i>
+</span><span class="l">    <i class="c">// 最後の引数は、WM_NCCREATEでWindowProcに届く。</i>
+</span><span class="l">    <i class="k">if</i> (!CreateWindowExW(<i class="n">0</i>, ClassName, title, Style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+</span><span class="l">                         <i class="k">nullptr</i>, <i class="k">nullptr</i>, instance, <i class="k">this</i>))
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"CreateWindowExW"</i>);
+</span><span class="l">    }
+</span><span class="l">    dpi_ = GetDpiForWindow(hwnd_);
+</span><span class="l">
+</span><span class="l">    RECT frame{<i class="n">0</i>, <i class="n">0</i>, clientWidth, clientHeight};
+</span><span class="l">    <i class="k">if</i> (!AdjustWindowRectExForDpi(&amp;frame, Style, FALSE, <i class="n">0</i>, dpi_))
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"AdjustWindowRectExForDpi"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (!SetWindowPos(hwnd_, <i class="k">nullptr</i>, <i class="n">0</i>, <i class="n">0</i>, frame.right - frame.left, frame.bottom - frame.top,
+</span><span class="l">                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"SetWindowPos"</i>);
+</span><span class="l">    }
+</span><span class="l">    ShowWindow(hwnd_, SW_SHOWDEFAULT);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">Window::~Window()
+</span><span class="l">{
+</span><span class="l">    <i class="c">// 閉じるボタンで終わったときは、すでに破棄されていてnullptrになっている。</i>
+</span><span class="l">    <i class="k">if</i> (hwnd_)
+</span><span class="l">    {
+</span><span class="l">        DestroyWindow(hwnd_);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">bool</i> Window::PumpMessages()
+</span><span class="l">{
+</span><span class="l">    MSG message{};
+</span><span class="l">    <i class="k">while</i> (PeekMessageW(&amp;message, <i class="k">nullptr</i>, <i class="n">0</i>, <i class="n">0</i>, PM_REMOVE))
+</span><span class="l">    {
+</span><span class="l">        <i class="k">if</i> (message.message == WM_QUIT)
+</span><span class="l">        {
+</span><span class="l">            exitCode_ = <i class="k">static_cast</i>&lt;<i class="k">int</i>&gt;(message.wParam);
+</span><span class="l">            <i class="k">return</i> <i class="k">false</i>;
+</span><span class="l">        }
+</span><span class="l">        TranslateMessage(&amp;message);
+</span><span class="l">        DispatchMessageW(&amp;message);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> <i class="k">true</i>;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> Window::WaitForMessages(DWORD timeout) <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (MsgWaitForMultipleObjectsEx(<i class="n">0</i>, <i class="k">nullptr</i>, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"MsgWaitForMultipleObjectsEx"</i>);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">bool</i> Window::IsPerMonitorV2() <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">return</i> AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd_),
+</span><span class="l">                                        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">LRESULT CALLBACK Window::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) <i class="k">noexcept</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (message == WM_NCCREATE)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">const</i> <i class="k">auto</i>* create = reinterpret_cast&lt;<i class="k">const</i> CREATESTRUCTW*&gt;(lParam);
+</span><span class="l">        <i class="k">auto</i>* window = <i class="k">static_cast</i>&lt;Window*&gt;(create-&gt;lpCreateParams);
+</span><span class="l">        window-&gt;hwnd_ = hwnd;
+</span><span class="l">        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast&lt;LONG_PTR&gt;(window));
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    <i class="c">// WM_NCCREATEより前に届くメッセージでは、まだnullptrになる。</i>
+</span><span class="l">    <i class="k">auto</i>* window = reinterpret_cast&lt;Window*&gt;(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+</span><span class="l">    <i class="k">return</i> window ? window-&gt;HandleMessage(message, wParam, lParam) : DefWindowProcW(hwnd, message, wParam, lParam);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">LRESULT Window::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) <i class="k">noexcept</i>
+</span><span class="l">{
+</span><span class="l">    <i class="k">switch</i> (message)
+</span><span class="l">    {
+</span><span class="l">    <i class="k">case</i> WM_SIZE:
+</span><span class="l">        <i class="c">// 最小化すると0×0が届く。描画の大きさとしては使えないので、直前の値を残す。</i>
+</span><span class="l">        minimized_ = wParam == SIZE_MINIMIZED;
+</span><span class="l">        <i class="k">if</i> (!minimized_)
+</span><span class="l">        {
+</span><span class="l">            clientWidth_ = LOWORD(lParam);
+</span><span class="l">            clientHeight_ = HIWORD(lParam);
+</span><span class="l">        }
+</span><span class="l">        <i class="k">return</i> <i class="n">0</i>;
+</span><span class="l">
+</span><span class="l">    <i class="k">case</i> WM_DPICHANGED:
+</span><span class="l">    {
+</span><span class="l">        dpi_ = HIWORD(wParam);
+</span><span class="l">        <i class="k">const</i> RECT&amp; suggested = *reinterpret_cast&lt;<i class="k">const</i> RECT*&gt;(lParam);
+</span><span class="l">        SetWindowPos(hwnd_, <i class="k">nullptr</i>, suggested.left, suggested.top, suggested.right - suggested.left,
+</span><span class="l">                     suggested.bottom - suggested.top, SWP_NOZORDER | SWP_NOACTIVATE);
+</span><span class="l">        <i class="k">return</i> <i class="n">0</i>;
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    <i class="k">case</i> WM_DESTROY:
+</span><span class="l">        PostQuitMessage(<i class="n">0</i>);
+</span><span class="l">        <i class="k">return</i> <i class="n">0</i>;
+</span><span class="l">
+</span><span class="l">    <i class="k">case</i> WM_NCDESTROY:
+</span><span class="l">    {
+</span><span class="l">        <i class="c">// このウィンドウに届く最後のメッセージ。以後はhwnd_を使わせない。</i>
+</span><span class="l">        <i class="k">const</i> HWND hwnd = hwnd_;
+</span><span class="l">        SetWindowLongPtrW(hwnd, GWLP_USERDATA, <i class="n">0</i>);
+</span><span class="l">        hwnd_ = <i class="k">nullptr</i>;
+</span><span class="l">        <i class="k">return</i> DefWindowProcW(hwnd, message, wParam, lParam);
+</span><span class="l">    }
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> DefWindowProcW(hwnd_, message, wParam, lParam);
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/CommandQueue.h"><figcaption><b>code/ch07/CommandQueue.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// GPUへ仕事を送る列と、どこまで終わったかを知るフェンス。1つのスレッドから使う。</i>
+</span><span class="l"><i class="k">class</i> CommandQueue
+</span><span class="l">{
+</span><span class="l"><i class="k">public</i>:
+</span><span class="l">    CommandQueue(<i class="k">const</i> Device&amp; device, D3D12_COMMAND_LIST_TYPE type, <i class="k">const</i> <i class="k">wchar_t</i>* name);
+</span><span class="l">    ~CommandQueue();
+</span><span class="l">
+</span><span class="l">    CommandQueue(<i class="k">const</i> CommandQueue&amp;) = delete;
+</span><span class="l">    CommandQueue&amp; <i class="k">operator</i>=(<i class="k">const</i> CommandQueue&amp;) = delete;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 記録を終えたコマンドリストを送り、印を付ける。GPUの完了は待たない。</i>
+</span><span class="l">    UINT64 Execute(ID3D12CommandList* list);
+</span><span class="l">
+</span><span class="l">    <i class="c">// ここまでに送った仕事の後ろに印を付ける。戻り値は、その印の番号。</i>
+</span><span class="l">    UINT64 Signal();
+</span><span class="l">
+</span><span class="l">    <i class="c">// 印の番号まで終わったかを、待たずに調べる。</i>
+</span><span class="l">    <i class="k">bool</i> IsComplete(UINT64 value) <i class="k">const</i> { <i class="k">return</i> fence_-&gt;GetCompletedValue() &gt;= value; }
+</span><span class="l">
+</span><span class="l">    <i class="c">// 印の番号まで終わるのを、CPUを眠らせて待つ。</i>
+</span><span class="l">    <i class="k">void</i> Wait(UINT64 value) <i class="k">const</i>;
+</span><span class="l">
+</span><span class="l">    ID3D12CommandQueue* Get() <i class="k">const</i> { <i class="k">return</i> queue_.Get(); }
+</span><span class="l">
+</span><span class="l"><i class="k">private</i>:
+</span><span class="l">    <i class="k">const</i> Device&amp; device_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;ID3D12CommandQueue&gt; queue_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;ID3D12Fence&gt; fence_;
+</span><span class="l">    UINT64 lastSignaled_ = <i class="n">0</i>;
+</span><span class="l">};</span></code></pre></figure>
+<figure class="code" data-src="step1/CommandQueue.cpp"><figcaption><b>code/ch07/CommandQueue.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "CommandQueue.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;stdexcept&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l">CommandQueue::CommandQueue(<i class="k">const</i> Device&amp; device, D3D12_COMMAND_LIST_TYPE type, <i class="k">const</i> <i class="k">wchar_t</i>* name) : device_(device)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> D3D12_COMMAND_QUEUE_DESC desc{
+</span><span class="l">        .Type = type,
+</span><span class="l">        .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+</span><span class="l">        .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+</span><span class="l">        .NodeMask = <i class="n">0</i>, <i class="c">// GPUは1つ</i>
+</span><span class="l">    };
+</span><span class="l">    device_.Check(device_.Get()-&gt;CreateCommandQueue(&amp;desc, IID_PPV_ARGS(&amp;queue_)), <i class="s">"CreateCommandQueue"</i>);
+</span><span class="l">    device_.Check(queue_-&gt;SetName(name), <i class="s">"ID3D12CommandQueue::SetName"</i>);
+</span><span class="l">
+</span><span class="l">    <i class="c">// 0から始める。最初の印は1なので、何も送らないうちは「印の0番まで終わっている」。</i>
+</span><span class="l">    device_.Check(device_.Get()-&gt;CreateFence(lastSignaled_, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&amp;fence_)),
+</span><span class="l">                  <i class="s">"CreateFence"</i>);
+</span><span class="l">    device_.Check(fence_-&gt;SetName((std::wstring(name) + L<i class="s">" Fence"</i>).c_str()), <i class="s">"ID3D12Fence::SetName"</i>);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">CommandQueue::~CommandQueue()
+</span><span class="l">{
+</span><span class="l">    <i class="c">// GPUが使っている間に壊さない。デバイスが失われたときは、フェンスが最大値になるので待たずに戻る。</i>
+</span><span class="l">    <i class="k">if</i> (fence_)
+</span><span class="l">    {
+</span><span class="l">        fence_-&gt;SetEventOnCompletion(lastSignaled_, <i class="k">nullptr</i>);
+</span><span class="l">    }
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">UINT64 CommandQueue::Execute(ID3D12CommandList* list)
+</span><span class="l">{
+</span><span class="l">    queue_-&gt;ExecuteCommandLists(<i class="n">1</i>, &amp;list); <i class="c">// 結果は返らない</i>
+</span><span class="l">    <i class="k">return</i> Signal();
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">UINT64 CommandQueue::Signal()
+</span><span class="l">{
+</span><span class="l">    device_.Check(queue_-&gt;Signal(fence_.Get(), lastSignaled_ + <i class="n">1</i>), <i class="s">"ID3D12CommandQueue::Signal"</i>);
+</span><span class="l">    <i class="k">return</i> ++lastSignaled_;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> CommandQueue::Wait(UINT64 value) <i class="k">const</i>
+</span><span class="l">{
+</span><span class="l">    <i class="c">// 付けていない印を待つと、永遠に戻らない。</i>
+</span><span class="l">    <i class="k">if</i> (value &gt; lastSignaled_)
+</span><span class="l">    {
+</span><span class="l">        throw std::logic_error(<i class="s">"まだ付けていないフェンスの値を待とうとしました"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">if</i> (!IsComplete(value))
+</span><span class="l">    {
+</span><span class="l">        <i class="c">// イベントの代わりにnullptrを渡すと、その値になるまで呼び出しから戻らない。</i>
+</span><span class="l">        device_.Check(fence_-&gt;SetEventOnCompletion(value, <i class="k">nullptr</i>), <i class="s">"SetEventOnCompletion"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="c">// デバイスが失われても待ちは終わる。成功と区別するために調べる。</i>
+</span><span class="l">    device_.CheckRemoved();
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/CommandContext.h"><figcaption><b>code/ch07/CommandContext.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// 命令を記録するコマンドリストと、その置き場所になるアロケーターの組。</i>
+</span><span class="l"><i class="k">class</i> CommandContext
+</span><span class="l">{
+</span><span class="l"><i class="k">public</i>:
+</span><span class="l">    CommandContext(<i class="k">const</i> Device&amp; device, D3D12_COMMAND_LIST_TYPE type, <i class="k">const</i> <i class="k">wchar_t</i>* name);
+</span><span class="l">
+</span><span class="l">    CommandContext(<i class="k">const</i> CommandContext&amp;) = delete;
+</span><span class="l">    CommandContext&amp; <i class="k">operator</i>=(<i class="k">const</i> CommandContext&amp;) = delete;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 前回の記録を捨てて、記録を始める。前回送った仕事をGPUが終えてから呼ぶ。</i>
+</span><span class="l">    ID3D12GraphicsCommandList10* Begin();
+</span><span class="l">
+</span><span class="l">    <i class="c">// 記録を終える。戻り値を、CommandQueue::Executeに渡す。</i>
+</span><span class="l">    ID3D12CommandList* End();
+</span><span class="l">
+</span><span class="l"><i class="k">private</i>:
+</span><span class="l">    <i class="k">const</i> Device&amp; device_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;ID3D12CommandAllocator&gt; allocator_;
+</span><span class="l">    Microsoft::WRL::ComPtr&lt;ID3D12GraphicsCommandList10&gt; list_;
+</span><span class="l">};</span></code></pre></figure>
+<figure class="code" data-src="step1/CommandContext.cpp"><figcaption><b>code/ch07/CommandContext.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "CommandContext.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l">CommandContext::CommandContext(<i class="k">const</i> Device&amp; device, D3D12_COMMAND_LIST_TYPE type, <i class="k">const</i> <i class="k">wchar_t</i>* name)
+</span><span class="l">    : device_(device)
+</span><span class="l">{
+</span><span class="l">    device_.Check(device_.Get()-&gt;CreateCommandAllocator(type, IID_PPV_ARGS(&amp;allocator_)), <i class="s">"CreateCommandAllocator"</i>);
+</span><span class="l">    device_.Check(allocator_-&gt;SetName((std::wstring(name) + L<i class="s">" Allocator"</i>).c_str()), <i class="s">"ID3D12CommandAllocator::SetName"</i>);
+</span><span class="l">
+</span><span class="l">    <i class="c">// CreateCommandList1は、記録を終えた状態で作る。使うたびにBeginで始める形にそろう。</i>
+</span><span class="l">    device_.Check(device_.Get()-&gt;CreateCommandList1(<i class="n">0</i>, type, D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&amp;list_)),
+</span><span class="l">                  <i class="s">"CreateCommandList1"</i>);
+</span><span class="l">    device_.Check(list_-&gt;SetName(name), <i class="s">"ID3D12GraphicsCommandList::SetName"</i>);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">ID3D12GraphicsCommandList10* CommandContext::Begin()
+</span><span class="l">{
+</span><span class="l">    device_.Check(allocator_-&gt;Reset(), <i class="s">"ID3D12CommandAllocator::Reset"</i>);
+</span><span class="l">    device_.Check(list_-&gt;Reset(allocator_.Get(), <i class="k">nullptr</i>), <i class="s">"ID3D12GraphicsCommandList::Reset"</i>);
+</span><span class="l">    <i class="k">return</i> list_.Get();
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l">ID3D12CommandList* CommandContext::End()
+</span><span class="l">{
+</span><span class="l">    <i class="c">// 記録中の間違いは、ここでまとめて返される。</i>
+</span><span class="l">    device_.Check(list_-&gt;Close(), <i class="s">"ID3D12GraphicsCommandList::Close"</i>);
+</span><span class="l">    <i class="k">return</i> list_.Get();
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Buffer.h"><figcaption><b>code/ch07/Buffer.h</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;wrl/client.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// 指定した種類のヒープに、sizeバイトのバッファーを作る。</i>
+</span><span class="l">Microsoft::WRL::ComPtr&lt;ID3D12Resource&gt; CreateBuffer(<i class="k">const</i> Device&amp; device, D3D12_HEAP_TYPE heapType, UINT64 size,
+</span><span class="l">                                                    <i class="k">const</i> <i class="k">wchar_t</i>* name);</span></code></pre></figure>
+<figure class="code" data-src="step1/Buffer.cpp"><figcaption><b>code/ch07/Buffer.cpp</b><span>第6章から変更なし</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "Buffer.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="k">using</i> Microsoft::WRL::ComPtr;
+</span><span class="l">
+</span><span class="l">ComPtr&lt;ID3D12Resource&gt; CreateBuffer(<i class="k">const</i> Device&amp; device, D3D12_HEAP_TYPE heapType, UINT64 size, <i class="k">const</i> <i class="k">wchar_t</i>* name)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> D3D12_HEAP_PROPERTIES heap{.Type = heapType};
+</span><span class="l">    <i class="k">const</i> D3D12_RESOURCE_DESC1 desc{
+</span><span class="l">        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+</span><span class="l">        .Width = size, <i class="c">// バッファーでは、幅がバイト数</i>
+</span><span class="l">        .Height = <i class="n">1</i>,
+</span><span class="l">        .DepthOrArraySize = <i class="n">1</i>,
+</span><span class="l">        .MipLevels = <i class="n">1</i>,
+</span><span class="l">        .Format = DXGI_FORMAT_UNKNOWN,
+</span><span class="l">        .SampleDesc = {.Count = <i class="n">1</i>},
+</span><span class="l">        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+</span><span class="l">    };
+</span><span class="l">    ComPtr&lt;ID3D12Resource&gt; buffer;
+</span><span class="l">    device.Check(device.Get()-&gt;CreateCommittedResource3(&amp;heap, D3D12_HEAP_FLAG_NONE, &amp;desc,
+</span><span class="l">                                                        D3D12_BARRIER_LAYOUT_UNDEFINED, <i class="k">nullptr</i>, <i class="k">nullptr</i>, <i class="n">0</i>, <i class="k">nullptr</i>,
+</span><span class="l">                                                        IID_PPV_ARGS(&amp;buffer)),
+</span><span class="l">                 <i class="s">"CreateCommittedResource3"</i>);
+</span><span class="l">    device.Check(buffer-&gt;SetName(name), <i class="s">"ID3D12Resource::SetName"</i>);
+</span><span class="l">    <i class="k">return</i> buffer;
+</span><span class="l">}</span></code></pre></figure>
+</details>
+
+<h3 id="step1"><a class="anchor" href="#step1">3.1 ステップ1: ビルドでコンパイルする</a></h3>
+<p>まず、DXCの版を固定します。<code>code</code>の直下にある、全章共通のファイルに1行足します。</p>
+<figure class="code" data-src="/Directory.Packages.props"><figcaption><b>code/Directory.Packages.props</b><span>第1章から変更 3行</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l">&lt;?xml version=<i class="s">"1.0"</i> encoding=<i class="s">"utf-8"</i>?<i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;Project</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ManagePackageVersionsCentrally</i><i class="k">&gt;</i>true<i class="k">&lt;/ManagePackageVersionsCentrally</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;PackageVersion</i> Include=<i class="s">"Microsoft.Direct3D.D3D12"</i> Version=<i class="s">"[1.621.0]"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;PackageVersion</i> Include=<i class="s">"Microsoft.Direct3D.DirectStorage"</i> Version=<i class="s">"[1.4.0]"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;PackageVersion</i> Include=<i class="s">"Microsoft.Direct3D.DXC"</i> Version=<i class="s">"[1.10.2611.19]"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;PackageVersion</i> Include=<i class="s">"WinPixEventRuntime"</i> Version=<i class="s">"[1.0.240308001]"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;/Project</i><i class="k">&gt;</i></span></code></pre></figure>
+<p>DXCはWindows SDKにも入っています。それでもNuGetから取るのは、誰のPCでも同じ版で、同じ結果にするためです。</p>
+<p>次に、<code>Shaders</code>フォルダーを作り、シェーダーを追加します。</p>
+<figure class="code" data-src="step1/Shaders/Numbers.hlsl"><figcaption><b>code/ch07/Shaders/Numbers.hlsl</b><span>新規</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="c">// 書き込み先のバッファー。u0という番号で、アプリ側と結び付ける。</i>
+</span><span class="l">RWStructuredBuffer&lt;uint&gt; Output : register(u0);
+</span><span class="l">
+</span><span class="l"><i class="c">// 64個を1組として、mainを1個ずつ別のidで動かす。</i>
+</span><span class="l">[numthreads(<i class="n">64</i>, <i class="n">1</i>, <i class="n">1</i>)]
+</span><span class="l"><i class="k">void</i> main(uint3 id : SV_DispatchThreadID)
+</span><span class="l">{
+</span><span class="l">    Output[id.x] = id.x * <i class="n">2</i> + <i class="n">1</i>;
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step1/Renderer.vcxproj"><figcaption><b>code/ch07/Renderer.vcxproj</b><span>第6章から変更 15行、削除 2行</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l">&lt;?xml version=<i class="s">"1.0"</i> encoding=<i class="s">"utf-8"</i>?<i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;Project</i> DefaultTargets=<i class="s">"Build"</i> xmlns=<i class="s">"http://schemas.microsoft.com/developer/msbuild/2003"</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i> Label=<i class="s">"ProjectConfigurations"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectConfiguration</i> Include=<i class="s">"Debug|x64"</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Configuration</i><i class="k">&gt;</i>Debug<i class="k">&lt;/Configuration</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Platform</i><i class="k">&gt;</i>x64<i class="k">&lt;/Platform</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/ProjectConfiguration</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectConfiguration</i> Include=<i class="s">"Release|x64"</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Configuration</i><i class="k">&gt;</i>Release<i class="k">&lt;/Configuration</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Platform</i><i class="k">&gt;</i>x64<i class="k">&lt;/Platform</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/ProjectConfiguration</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;PropertyGroup</i> Label=<i class="s">"Globals"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectGuid</i><i class="k">&gt;</i>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A01}<i class="k">&lt;/ProjectGuid</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;RootNamespace</i><i class="k">&gt;</i>Renderer<i class="k">&lt;/RootNamespace</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;WindowsTargetPlatformVersion</i><i class="k">&gt;</i>10.0.26100.0<i class="k">&lt;/WindowsTargetPlatformVersion</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;RestoreProjectStyle</i><i class="k">&gt;</i>PackageReference<i class="k">&lt;/RestoreProjectStyle</i><i class="k">&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;Microsoft_Direct3D_DXC_SkipLibraryCopy</i><i class="k">&gt;</i>true<i class="k">&lt;/Microsoft_Direct3D_DXC_SkipLibraryCopy</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.Default.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;PropertyGroup</i> Label=<i class="s">"Configuration"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ConfigurationType</i><i class="k">&gt;</i>Application<i class="k">&lt;/ConfigurationType</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;PlatformToolset</i><i class="k">&gt;</i>v145<i class="k">&lt;/PlatformToolset</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;UseDebugLibraries</i> Condition=<i class="s">"'$(Configuration)'=='Debug'"</i><i class="k">&gt;</i>true<i class="k">&lt;/UseDebugLibraries</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;UseDebugLibraries</i> Condition=<i class="s">"'$(Configuration)'=='Release'"</i><i class="k">&gt;</i>false<i class="k">&lt;/UseDebugLibraries</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"..\Common.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemDefinitionGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Link</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;AdditionalDependencies</i><i class="k">&gt;</i>d3d12.lib;dxgi.lib;%(AdditionalDependencies)<i class="k">&lt;/AdditionalDependencies</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/Link</i><i class="k">&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;FxCompile</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;ShaderModel</i><i class="k">&gt;</i>6.6<i class="k">&lt;/ShaderModel</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;EntryPointName</i><i class="k">&gt;</i>main<i class="k">&lt;/EntryPointName</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;TreatWarningAsError</i><i class="k">&gt;</i>true<i class="k">&lt;/TreatWarningAsError</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;EnableDebuggingInformation</i><i class="k">&gt;</i>true<i class="k">&lt;/EnableDebuggingInformation</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;ObjectFileOutput</i><i class="k">&gt;</i>$(OutDir)Shaders\%(Filename).cso<i class="k">&lt;/ObjectFileOutput</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;AdditionalOptions</i><i class="k">&gt;</i>-Zpr -Fd <i class="s">"$(OutDir)Shaders\\"</i> %(AdditionalOptions)<i class="k">&lt;/AdditionalOptions</i><i class="k">&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;/FxCompile</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemDefinitionGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Buffer.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CommandContext.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CommandQueue.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CrashReport.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"DebugLayer.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Device.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Log.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"main.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Window.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Buffer.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CommandContext.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CommandQueue.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CrashReport.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"DebugLayer.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Device.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Error.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Log.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Text.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Window.h"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l ch">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;FxCompile</i> Include=<i class="s">"Shaders\Numbers.hlsl"</i><i class="k">&gt;</i>
+</span><span class="l ch">      <i class="k">&lt;ShaderType</i><i class="k">&gt;</i>Compute<i class="k">&lt;/ShaderType</i><i class="k">&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;/FxCompile</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Manifest</i> Include=<i class="s">"app.manifest"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;PackageReference</i> Include=<i class="s">"Microsoft.Direct3D.D3D12"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;PackageReference</i> Include=<i class="s">"Microsoft.Direct3D.DXC"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.targets"</i> <i class="k">/&gt;</i>
+</span><span class="l"><i class="k">&lt;/Project</i><i class="k">&gt;</i></span></code></pre></figure>
+<figure class="code" data-src="step1/main.cpp"><figcaption><b>code/ch07/main.cpp</b><span>第6章から変更 0行、削除 5行</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "CommandContext.h"</i>
+</span><span class="l"><i class="p">#include "CommandQueue.h"</i>
+</span><span class="l"><i class="p">#include "DebugLayer.h"</i>
+</span><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l"><i class="p">#include "Window.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;algorithm&gt;</i>
+</span><span class="l"><i class="p">#include &lt;array&gt;</i>
+</span><span class="l"><i class="p">#include &lt;chrono&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdint&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdlib&gt;</i>
+</span><span class="l"><i class="p">#include &lt;exception&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">static_assert</i>(D3D12_SDK_VERSION == <i class="n">621</i>, <i class="s">"Agility SDK 1.621のヘッダーが使われていません"</i>);
+</span><span class="l">
+</span><span class="l"><i class="c">// d3d12.dllは、EXEが公開するこの2つの値を見て、読み込むD3D12Core.dllを決める。</i>
+</span><span class="l"><i class="k">extern</i> <i class="s">"C"</i> __declspec(dllexport) <i class="k">extern</i> <i class="k">const</i> UINT D3D12SDKVersion = D3D12_SDK_VERSION;
+</span><span class="l"><i class="k">extern</i> <i class="s">"C"</i> __declspec(dllexport) <i class="k">extern</i> <i class="k">const</i> <i class="k">char</i>* D3D12SDKPath = <i class="s">".\\D3D12\\"</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l">std::string LoadedModulePath(<i class="k">const</i> <i class="k">wchar_t</i>* moduleName)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> HMODULE module = GetModuleHandleW(moduleName);
+</span><span class="l">    <i class="k">if</i> (!module)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> <i class="s">"(読み込まれていません)"</i>;
+</span><span class="l">    }
+</span><span class="l">    std::array&lt;<i class="k">wchar_t</i>, <i class="n">1024</i>&gt; path{};
+</span><span class="l">    <i class="k">const</i> DWORD length = GetModuleFileNameW(module, path.data(), <i class="k">static_cast</i>&lt;DWORD&gt;(path.size()));
+</span><span class="l">    <i class="k">if</i> (length == <i class="n">0</i> || length == path.size())
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> <i class="s">"(パスを取得できません)"</i>;
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> ToUtf8({path.data(), length});
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> PrintRuntime()
+</span><span class="l">{
+</span><span class="l">    Log(<i class="s">"_MSC_VER      : {}"</i>, _MSC_VER);
+</span><span class="l">    Log(<i class="s">"_MSVC_LANG    : {}"</i>, _MSVC_LANG);
+</span><span class="l">    Log(<i class="s">"Agility SDK   : 1.{}.x"</i>, D3D12SDKVersion);
+</span><span class="l">
+</span><span class="l">    Log(<i class="s">"d3d12.dll     : {}"</i>, LoadedModulePath(L<i class="s">"d3d12.dll"</i>));
+</span><span class="l">    Log(<i class="s">"D3D12Core.dll : {}"</i>, LoadedModulePath(L<i class="s">"D3D12Core.dll"</i>));
+</span><span class="l">    Log(<i class="s">"デバッグ層    : {}"</i>, UseDebugLayer ? LoadedModulePath(L<i class="s">"D3D12SDKLayers.dll"</i>) : <i class="s">"無効"</i>);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">int</i> RunFrames(CommandQueue&amp; queue, CommandContext&amp; commands, Window&amp; window)
+</span><span class="l">{
+</span><span class="l">    <i class="k">using</i> Clock = std::chrono::steady_clock;
+</span><span class="l">    <i class="k">using</i> Seconds = std::chrono::duration&lt;<i class="k">double</i>&gt;;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 描画の代わりに待つ時間。第9章で画面への提示を始めたら、この待ち方は置き換える。</i>
+</span><span class="l">    <i class="k">constexpr</i> DWORD frameWait = <i class="n">16</i>;
+</span><span class="l">
+</span><span class="l">    <i class="k">const</i> Clock::time_point start = Clock::now();
+</span><span class="l">    Clock::time_point previous = start;
+</span><span class="l">    Clock::duration longest{};
+</span><span class="l">    Clock::duration gpuTotal{};
+</span><span class="l">    Clock::duration gpuLongest{};
+</span><span class="l">    std::uint64_t frames = <i class="n">0</i>;
+</span><span class="l">    <i class="k">int</i> width = window.ClientWidth();
+</span><span class="l">    <i class="k">int</i> height = window.ClientHeight();
+</span><span class="l">
+</span><span class="l">    <i class="k">while</i> (window.PumpMessages())
+</span><span class="l">    {
+</span><span class="l">        <i class="k">if</i> (window.IsMinimized())
+</span><span class="l">        {
+</span><span class="l">            window.WaitForMessages(INFINITE);
+</span><span class="l">            previous = Clock::now();
+</span><span class="l">            <i class="k">continue</i>;
+</span><span class="l">        }
+</span><span class="l">
+</span><span class="l">        <i class="k">const</i> Clock::time_point now = Clock::now();
+</span><span class="l">        longest = std::max(longest, now - previous);
+</span><span class="l">        previous = now;
+</span><span class="l">        ++frames;
+</span><span class="l">
+</span><span class="l">        <i class="c">// 記録して、送って、待つ。Waitの中で、デバイスが失われていないかも調べる。</i>
+</span><span class="l">        commands.Begin(); <i class="c">// 第9章から、ここに描画を記録する</i>
+</span><span class="l">        ID3D12CommandList* <i class="k">const</i> list = commands.End();
+</span><span class="l">        <i class="k">const</i> Clock::time_point submitted = Clock::now();
+</span><span class="l">        queue.Wait(queue.Execute(list));
+</span><span class="l">        <i class="k">const</i> Clock::duration roundTrip = Clock::now() - submitted;
+</span><span class="l">        gpuTotal += roundTrip;
+</span><span class="l">        gpuLongest = std::max(gpuLongest, roundTrip);
+</span><span class="l">
+</span><span class="l">        <i class="k">if</i> (width != window.ClientWidth() || height != window.ClientHeight())
+</span><span class="l">        {
+</span><span class="l">            width = window.ClientWidth();
+</span><span class="l">            height = window.ClientHeight();
+</span><span class="l">            Log(<i class="s">"描画領域      : {} x {} (フレーム {})"</i>, width, height, frames);
+</span><span class="l">        }
+</span><span class="l">
+</span><span class="l">        window.WaitForMessages(frameWait);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    Log(<i class="s">"フレーム数    : {} ({:.1f}秒)"</i>, frames, Seconds(Clock::now() - start).count());
+</span><span class="l">    Log(<i class="s">"最長の間隔    : {:.1f}ミリ秒"</i>, Seconds(longest).count() * <i class="n">1000.0</i>);
+</span><span class="l">    <i class="k">if</i> (frames &gt; <i class="n">0</i>)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"GPUとの往復   : 平均{:.0f}マイクロ秒、最長{:.0f}マイクロ秒"</i>,
+</span><span class="l">            Seconds(gpuTotal).count() * 1e6 / <i class="k">static_cast</i>&lt;<i class="k">double</i>&gt;(frames), Seconds(gpuLongest).count() * 1e6);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> window.ExitCode();
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l"><i class="k">int</i> main()
+</span><span class="l">{
+</span><span class="l">    try
+</span><span class="l">    {
+</span><span class="l">        <i class="c">// 宣言と逆の順に壊れる。GPUを使うオブジェクトは、Deviceより後に宣言する。</i>
+</span><span class="l">        <i class="k">const</i> Device device;
+</span><span class="l">        PrintRuntime();
+</span><span class="l">
+</span><span class="l">        CommandQueue queue(device, D3D12_COMMAND_LIST_TYPE_DIRECT, L<i class="s">"Main Queue"</i>);
+</span><span class="l">        CommandContext commands(device, D3D12_COMMAND_LIST_TYPE_DIRECT, L<i class="s">"Main List"</i>);
+</span><span class="l">        commands.Begin(); <i class="c">// まだ何も記録しない</i>
+</span><span class="l">        <i class="k">const</i> UINT64 first = queue.Execute(commands.End());
+</span><span class="l">        queue.Wait(first);
+</span><span class="l">        Log(<i class="s">"最初の仕事    : GPUが{}番まで完了"</i>, first);
+</span><span class="l">
+</span><span class="l">        Window window(L<i class="s">"Renderer"</i>, <i class="n">1280</i>, <i class="n">720</i>);
+</span><span class="l">        Log(<i class="s">"DPI認識       : {}"</i>, window.IsPerMonitorV2() ? <i class="s">"PerMonitorV2"</i> : <i class="s">"PerMonitorV2ではない"</i>);
+</span><span class="l">        Log(<i class="s">"DPI           : {} ({}%)"</i>, window.Dpi(), window.Dpi() * <i class="n">100</i> / USER_DEFAULT_SCREEN_DPI);
+</span><span class="l">        Log(<i class="s">"描画領域      : {} x {}"</i>, window.ClientWidth(), window.ClientHeight());
+</span><span class="l">        <i class="k">return</i> RunFrames(queue, commands, window);
+</span><span class="l">    }
+</span><span class="l">    catch (<i class="k">const</i> std::exception&amp; error)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"{}"</i>, error.what());
+</span><span class="l">        <i class="k">return</i> EXIT_FAILURE;
+</span><span class="l">    }
+</span><span class="l">}</span></code></pre></figure>
+<p>ビルドすると、<code>bin\Debug\Shaders</code>に2つのファイルができます。<code>Numbers.cso</code>と、長い名前の<code>.pdb</code>です。<code>.cso</code>は、コンパイル済みシェーダーに使う慣例の拡張子です。</p>
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>DXCのオプション</th><th>理由</th></tr>
+<tr><td><code>ShaderModel</code>、<code>ShaderType</code></td><td><code>-T cs_6_6</code></td><td>本書の基準。種類はファイルごとに指定します</td></tr>
+<tr><td><code>TreatWarningAsError</code></td><td><code>-WX</code></td><td>C++と同じく、警告を見逃さないため</td></tr>
+<tr><td><code>EnableDebuggingInformation</code></td><td><code>-Zi</code></td><td>デバッグ情報を作ります。クラッシュ解析に備えて、Releaseでも残します</td></tr>
+<tr><td><code>-Fd "…\"</code></td><td>同じ</td><td>PDBを別ファイルにします。末尾を<code>\</code>にすると、中身から計算した名前が付きます</td></tr>
+<tr><td><code>-Zpr</code></td><td>同じ</td><td>行列を行優先で並べます。本書の規約です。行列は第15、16章で扱います</td></tr>
+<tr><td><code>SkipLibraryCopy</code></td><td>なし</td><td>DXC本体のDLLを、アプリの隣にコピーしません。実行時には使わないためです</td></tr>
+</table></div>
+<p>最適化は、Visual Studioの既定に従います。Debugでは<code>-Od</code>（最適化なし）、Releaseでは最適化ありです。</p>
+<div class="note"><p><code>-Fd</code>の後ろの<code>\\"</code>は、書き間違いではありません。<code>\"</code>と1つだけ書くと「文字としての引用符」と解釈され、後ろのオプションまで巻き込まれます。</p></div>
+
+<h3 id="step2"><a class="anchor" href="#step2">3.2 ステップ2: アプリで読み込む</a></h3>
+<figure class="code" data-src="step2/Renderer.vcxproj"><figcaption><b>code/ch07/Renderer.vcxproj</b><span>変更 2行</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l">&lt;?xml version=<i class="s">"1.0"</i> encoding=<i class="s">"utf-8"</i>?<i class="k">&gt;</i>
+</span><span class="l"><i class="k">&lt;Project</i> DefaultTargets=<i class="s">"Build"</i> xmlns=<i class="s">"http://schemas.microsoft.com/developer/msbuild/2003"</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i> Label=<i class="s">"ProjectConfigurations"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectConfiguration</i> Include=<i class="s">"Debug|x64"</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Configuration</i><i class="k">&gt;</i>Debug<i class="k">&lt;/Configuration</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Platform</i><i class="k">&gt;</i>x64<i class="k">&lt;/Platform</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/ProjectConfiguration</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectConfiguration</i> Include=<i class="s">"Release|x64"</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Configuration</i><i class="k">&gt;</i>Release<i class="k">&lt;/Configuration</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;Platform</i><i class="k">&gt;</i>x64<i class="k">&lt;/Platform</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/ProjectConfiguration</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;PropertyGroup</i> Label=<i class="s">"Globals"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ProjectGuid</i><i class="k">&gt;</i>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A01}<i class="k">&lt;/ProjectGuid</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;RootNamespace</i><i class="k">&gt;</i>Renderer<i class="k">&lt;/RootNamespace</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;WindowsTargetPlatformVersion</i><i class="k">&gt;</i>10.0.26100.0<i class="k">&lt;/WindowsTargetPlatformVersion</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;RestoreProjectStyle</i><i class="k">&gt;</i>PackageReference<i class="k">&lt;/RestoreProjectStyle</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Microsoft_Direct3D_DXC_SkipLibraryCopy</i><i class="k">&gt;</i>true<i class="k">&lt;/Microsoft_Direct3D_DXC_SkipLibraryCopy</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.Default.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;PropertyGroup</i> Label=<i class="s">"Configuration"</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ConfigurationType</i><i class="k">&gt;</i>Application<i class="k">&lt;/ConfigurationType</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;PlatformToolset</i><i class="k">&gt;</i>v145<i class="k">&lt;/PlatformToolset</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;UseDebugLibraries</i> Condition=<i class="s">"'$(Configuration)'=='Debug'"</i><i class="k">&gt;</i>true<i class="k">&lt;/UseDebugLibraries</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;UseDebugLibraries</i> Condition=<i class="s">"'$(Configuration)'=='Release'"</i><i class="k">&gt;</i>false<i class="k">&lt;/UseDebugLibraries</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/PropertyGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"..\Common.props"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemDefinitionGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Link</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;AdditionalDependencies</i><i class="k">&gt;</i>d3d12.lib;dxgi.lib;%(AdditionalDependencies)<i class="k">&lt;/AdditionalDependencies</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/Link</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;FxCompile</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;ShaderModel</i><i class="k">&gt;</i>6.6<i class="k">&lt;/ShaderModel</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;EntryPointName</i><i class="k">&gt;</i>main<i class="k">&lt;/EntryPointName</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;TreatWarningAsError</i><i class="k">&gt;</i>true<i class="k">&lt;/TreatWarningAsError</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;EnableDebuggingInformation</i><i class="k">&gt;</i>true<i class="k">&lt;/EnableDebuggingInformation</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;ObjectFileOutput</i><i class="k">&gt;</i>$(OutDir)Shaders\%(Filename).cso<i class="k">&lt;/ObjectFileOutput</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;AdditionalOptions</i><i class="k">&gt;</i>-Zpr -Fd <i class="s">"$(OutDir)Shaders\\"</i> %(AdditionalOptions)<i class="k">&lt;/AdditionalOptions</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/FxCompile</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemDefinitionGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Buffer.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CommandContext.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CommandQueue.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"CrashReport.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"DebugLayer.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Device.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Log.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"main.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Shader.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClCompile</i> Include=<i class="s">"Window.cpp"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Buffer.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CommandContext.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CommandQueue.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"CrashReport.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"DebugLayer.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Device.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Error.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Log.h"</i> <i class="k">/&gt;</i>
+</span><span class="l ch">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Shader.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Text.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;ClInclude</i> Include=<i class="s">"Window.h"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;FxCompile</i> Include=<i class="s">"Shaders\Numbers.hlsl"</i><i class="k">&gt;</i>
+</span><span class="l">      <i class="k">&lt;ShaderType</i><i class="k">&gt;</i>Compute<i class="k">&lt;/ShaderType</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;/FxCompile</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;Manifest</i> Include=<i class="s">"app.manifest"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">    <i class="k">&lt;PackageReference</i> Include=<i class="s">"Microsoft.Direct3D.D3D12"</i> <i class="k">/&gt;</i>
+</span><span class="l">    <i class="k">&lt;PackageReference</i> Include=<i class="s">"Microsoft.Direct3D.DXC"</i> <i class="k">/&gt;</i>
+</span><span class="l">  <i class="k">&lt;/ItemGroup</i><i class="k">&gt;</i>
+</span><span class="l">  <i class="k">&lt;Import</i> Project=<i class="s">"$(VCTargetsPath)\Microsoft.Cpp.targets"</i> <i class="k">/&gt;</i>
+</span><span class="l"><i class="k">&lt;/Project</i><i class="k">&gt;</i></span></code></pre></figure>
+<figure class="code" data-src="step2/Shader.h"><figcaption><b>code/ch07/Shader.h</b><span>新規</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#pragma once</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;cstddef&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string_view&gt;</i>
+</span><span class="l"><i class="p">#include &lt;vector&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="c">// EXEの隣のShadersフォルダーから、コンパイル済みのシェーダーを読む。</i>
+</span><span class="l"><i class="c">// 壊れていれば例外を投げる。中身の一覧と、対応するPDBの有無も表示する。</i>
+</span><span class="l">std::vector&lt;std::byte&gt; LoadShader(std::wstring_view fileName);</span></code></pre></figure>
+<figure class="code" data-src="step2/Shader.cpp"><figcaption><b>code/ch07/Shader.cpp</b><span>新規</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "Shader.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;array&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdint&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstring&gt;</i>
+</span><span class="l"><i class="p">#include &lt;filesystem&gt;</i>
+</span><span class="l"><i class="p">#include &lt;format&gt;</i>
+</span><span class="l"><i class="p">#include &lt;fstream&gt;</i>
+</span><span class="l"><i class="p">#include &lt;stdexcept&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l"><i class="c">// ファイルの先頭にある、DXILコンテナーの見出し。</i>
+</span><span class="l"><i class="k">struct</i> ContainerHeader
+</span><span class="l">{
+</span><span class="l">    std::array&lt;<i class="k">char</i>, <i class="n">4</i>&gt; magic; <i class="c">// "DXBC"。DXILでも、昔からの名前のまま</i>
+</span><span class="l">    std::array&lt;std::uint8_t, <i class="n">16</i>&gt; hash;
+</span><span class="l">    std::uint16_t majorVersion;
+</span><span class="l">    std::uint16_t minorVersion;
+</span><span class="l">    std::uint32_t size; <i class="c">// コンテナー全体のバイト数</i>
+</span><span class="l">    std::uint32_t partCount;
+</span><span class="l">};
+</span><span class="l"><i class="k">static_assert</i>(<i class="k">sizeof</i>(ContainerHeader) == <i class="n">32</i>);
+</span><span class="l">
+</span><span class="l"><i class="k">struct</i> PartHeader
+</span><span class="l">{
+</span><span class="l">    std::array&lt;<i class="k">char</i>, <i class="n">4</i>&gt; name;
+</span><span class="l">    std::uint32_t size; <i class="c">// 見出しを除いたバイト数</i>
+</span><span class="l">};
+</span><span class="l"><i class="k">static_assert</i>(<i class="k">sizeof</i>(PartHeader) == <i class="n">8</i>);
+</span><span class="l">
+</span><span class="l">std::filesystem::path ShaderFolder()
+</span><span class="l">{
+</span><span class="l">    std::array&lt;<i class="k">wchar_t</i>, <i class="n">1024</i>&gt; path{};
+</span><span class="l">    <i class="k">const</i> DWORD length = GetModuleFileNameW(<i class="k">nullptr</i>, path.data(), <i class="k">static_cast</i>&lt;DWORD&gt;(path.size()));
+</span><span class="l">    <i class="k">if</i> (length == <i class="n">0</i> || length == path.size())
+</span><span class="l">    {
+</span><span class="l">        ThrowLastError(<i class="s">"GetModuleFileNameW"</i>);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> std::filesystem::path(path.data()).parent_path() / L<i class="s">"Shaders"</i>;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="c">// 範囲を確かめてから、offsetの位置の値を取り出す。</i>
+</span><span class="l"><i class="k">template</i> &lt;<i class="k">typename</i> T&gt; T Read(<i class="k">const</i> std::vector&lt;std::byte&gt;&amp; bytes, std::size_t offset)
+</span><span class="l">{
+</span><span class="l">    <i class="k">if</i> (offset &gt; bytes.size() || bytes.size() - offset &lt; <i class="k">sizeof</i>(T))
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"シェーダーのファイルが途中で切れています"</i>);
+</span><span class="l">    }
+</span><span class="l">    T value;
+</span><span class="l">    std::memcpy(&amp;value, bytes.data() + offset, <i class="k">sizeof</i>(T));
+</span><span class="l">    <i class="k">return</i> value;
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> InspectContainer(<i class="k">const</i> std::vector&lt;std::byte&gt;&amp; bytes, <i class="k">const</i> std::filesystem::path&amp; folder)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> <i class="k">auto</i> header = Read&lt;ContainerHeader&gt;(bytes, <i class="n">0</i>);
+</span><span class="l">    <i class="k">if</i> (std::string_view(header.magic.data(), header.magic.size()) != <i class="s">"DXBC"</i> || header.size != bytes.size())
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"コンパイル済みのシェーダーではないか、壊れています"</i>);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    std::string parts;
+</span><span class="l">    std::string pdbName;
+</span><span class="l">    <i class="k">for</i> (std::uint32_t i = <i class="n">0</i>; i &lt; header.partCount; ++i)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">const</i> <i class="k">auto</i> offset = Read&lt;std::uint32_t&gt;(bytes, <i class="k">sizeof</i>(header) + i * <i class="k">sizeof</i>(std::uint32_t));
+</span><span class="l">        <i class="k">const</i> <i class="k">auto</i> part = Read&lt;PartHeader&gt;(bytes, offset);
+</span><span class="l">        <i class="k">const</i> std::string_view name(part.name.data(), part.name.size());
+</span><span class="l">        parts += std::format(<i class="s">" {}({})"</i>, name, part.size);
+</span><span class="l">
+</span><span class="l">        <i class="k">if</i> (name == <i class="s">"ILDN"</i>) <i class="c">// PDBの名前。2バイトの予約、2バイトの長さ、文字列の順に並ぶ</i>
+</span><span class="l">        {
+</span><span class="l">            <i class="k">const</i> std::size_t text = offset + <i class="k">sizeof</i>(part) + <i class="n">2</i> * <i class="k">sizeof</i>(std::uint16_t);
+</span><span class="l">            <i class="k">const</i> <i class="k">auto</i> length = Read&lt;std::uint16_t&gt;(bytes, text - <i class="k">sizeof</i>(std::uint16_t));
+</span><span class="l">            <i class="k">for</i> (std::size_t c = <i class="n">0</i>; c &lt; length; ++c)
+</span><span class="l">            {
+</span><span class="l">                pdbName += Read&lt;<i class="k">char</i>&gt;(bytes, text + c);
+</span><span class="l">            }
+</span><span class="l">        }
+</span><span class="l">    }
+</span><span class="l">    Log(<i class="s">"  部品        :{}"</i>, parts);
+</span><span class="l">    <i class="k">if</i> (pdbName.empty())
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"  PDB         : 名前が記録されていません"</i>);
+</span><span class="l">        <i class="k">return</i>;
+</span><span class="l">    }
+</span><span class="l">    Log(<i class="s">"  PDB         : {} ({})"</i>, pdbName, std::filesystem::exists(folder / pdbName) ? <i class="s">"あり"</i> : <i class="s">"見つかりません"</i>);
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l">std::vector&lt;std::byte&gt; LoadShader(std::wstring_view fileName)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> std::filesystem::path folder = ShaderFolder();
+</span><span class="l">    <i class="k">const</i> std::filesystem::path path = folder / fileName;
+</span><span class="l">    std::ifstream file(path, std::ios::binary | std::ios::ate);
+</span><span class="l">    <i class="k">if</i> (!file)
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"シェーダーを開けません: "</i> + ToUtf8(path.native()));
+</span><span class="l">    }
+</span><span class="l">    std::vector&lt;std::byte&gt; bytes(<i class="k">static_cast</i>&lt;std::size_t&gt;(file.tellg()));
+</span><span class="l">    file.seekg(<i class="n">0</i>);
+</span><span class="l">    <i class="k">if</i> (!file.read(reinterpret_cast&lt;<i class="k">char</i>*&gt;(bytes.data()), <i class="k">static_cast</i>&lt;std::streamsize&gt;(bytes.size())))
+</span><span class="l">    {
+</span><span class="l">        throw std::runtime_error(<i class="s">"シェーダーを読めません: "</i> + ToUtf8(path.native()));
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    Log(<i class="s">"シェーダー    : {} ({}バイト)"</i>, ToUtf8(fileName), bytes.size());
+</span><span class="l">    InspectContainer(bytes, folder);
+</span><span class="l">    <i class="k">return</i> bytes;
+</span><span class="l">}</span></code></pre></figure>
+<figure class="code" data-src="step2/main.cpp"><figcaption><b>code/ch07/main.cpp</b><span>変更 5行</span><button type="button" class="copy">コピー</button></figcaption><pre tabindex="0"><code><span class="l"><i class="p">#include "CommandContext.h"</i>
+</span><span class="l"><i class="p">#include "CommandQueue.h"</i>
+</span><span class="l"><i class="p">#include "DebugLayer.h"</i>
+</span><span class="l"><i class="p">#include "Device.h"</i>
+</span><span class="l"><i class="p">#include "Error.h"</i>
+</span><span class="l"><i class="p">#include "Log.h"</i>
+</span><span class="l ch"><i class="p">#include "Shader.h"</i>
+</span><span class="l"><i class="p">#include "Text.h"</i>
+</span><span class="l"><i class="p">#include "Window.h"</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;windows.h&gt;</i>
+</span><span class="l"><i class="p">#include &lt;d3d12.h&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="p">#include &lt;algorithm&gt;</i>
+</span><span class="l"><i class="p">#include &lt;array&gt;</i>
+</span><span class="l"><i class="p">#include &lt;chrono&gt;</i>
+</span><span class="l ch"><i class="p">#include &lt;cstddef&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdint&gt;</i>
+</span><span class="l"><i class="p">#include &lt;cstdlib&gt;</i>
+</span><span class="l"><i class="p">#include &lt;exception&gt;</i>
+</span><span class="l"><i class="p">#include &lt;string&gt;</i>
+</span><span class="l ch"><i class="p">#include &lt;vector&gt;</i>
+</span><span class="l">
+</span><span class="l"><i class="k">static_assert</i>(D3D12_SDK_VERSION == <i class="n">621</i>, <i class="s">"Agility SDK 1.621のヘッダーが使われていません"</i>);
+</span><span class="l">
+</span><span class="l"><i class="c">// d3d12.dllは、EXEが公開するこの2つの値を見て、読み込むD3D12Core.dllを決める。</i>
+</span><span class="l"><i class="k">extern</i> <i class="s">"C"</i> __declspec(dllexport) <i class="k">extern</i> <i class="k">const</i> UINT D3D12SDKVersion = D3D12_SDK_VERSION;
+</span><span class="l"><i class="k">extern</i> <i class="s">"C"</i> __declspec(dllexport) <i class="k">extern</i> <i class="k">const</i> <i class="k">char</i>* D3D12SDKPath = <i class="s">".\\D3D12\\"</i>;
+</span><span class="l">
+</span><span class="l"><i class="k">namespace</i>
+</span><span class="l">{
+</span><span class="l">std::string LoadedModulePath(<i class="k">const</i> <i class="k">wchar_t</i>* moduleName)
+</span><span class="l">{
+</span><span class="l">    <i class="k">const</i> HMODULE module = GetModuleHandleW(moduleName);
+</span><span class="l">    <i class="k">if</i> (!module)
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> <i class="s">"(読み込まれていません)"</i>;
+</span><span class="l">    }
+</span><span class="l">    std::array&lt;<i class="k">wchar_t</i>, <i class="n">1024</i>&gt; path{};
+</span><span class="l">    <i class="k">const</i> DWORD length = GetModuleFileNameW(module, path.data(), <i class="k">static_cast</i>&lt;DWORD&gt;(path.size()));
+</span><span class="l">    <i class="k">if</i> (length == <i class="n">0</i> || length == path.size())
+</span><span class="l">    {
+</span><span class="l">        <i class="k">return</i> <i class="s">"(パスを取得できません)"</i>;
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> ToUtf8({path.data(), length});
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">void</i> PrintRuntime()
+</span><span class="l">{
+</span><span class="l">    Log(<i class="s">"_MSC_VER      : {}"</i>, _MSC_VER);
+</span><span class="l">    Log(<i class="s">"_MSVC_LANG    : {}"</i>, _MSVC_LANG);
+</span><span class="l">    Log(<i class="s">"Agility SDK   : 1.{}.x"</i>, D3D12SDKVersion);
+</span><span class="l">
+</span><span class="l">    Log(<i class="s">"d3d12.dll     : {}"</i>, LoadedModulePath(L<i class="s">"d3d12.dll"</i>));
+</span><span class="l">    Log(<i class="s">"D3D12Core.dll : {}"</i>, LoadedModulePath(L<i class="s">"D3D12Core.dll"</i>));
+</span><span class="l">    Log(<i class="s">"デバッグ層    : {}"</i>, UseDebugLayer ? LoadedModulePath(L<i class="s">"D3D12SDKLayers.dll"</i>) : <i class="s">"無効"</i>);
+</span><span class="l">}
+</span><span class="l">
+</span><span class="l"><i class="k">int</i> RunFrames(CommandQueue&amp; queue, CommandContext&amp; commands, Window&amp; window)
+</span><span class="l">{
+</span><span class="l">    <i class="k">using</i> Clock = std::chrono::steady_clock;
+</span><span class="l">    <i class="k">using</i> Seconds = std::chrono::duration&lt;<i class="k">double</i>&gt;;
+</span><span class="l">
+</span><span class="l">    <i class="c">// 描画の代わりに待つ時間。第9章で画面への提示を始めたら、この待ち方は置き換える。</i>
+</span><span class="l">    <i class="k">constexpr</i> DWORD frameWait = <i class="n">16</i>;
+</span><span class="l">
+</span><span class="l">    <i class="k">const</i> Clock::time_point start = Clock::now();
+</span><span class="l">    Clock::time_point previous = start;
+</span><span class="l">    Clock::duration longest{};
+</span><span class="l">    Clock::duration gpuTotal{};
+</span><span class="l">    Clock::duration gpuLongest{};
+</span><span class="l">    std::uint64_t frames = <i class="n">0</i>;
+</span><span class="l">    <i class="k">int</i> width = window.ClientWidth();
+</span><span class="l">    <i class="k">int</i> height = window.ClientHeight();
+</span><span class="l">
+</span><span class="l">    <i class="k">while</i> (window.PumpMessages())
+</span><span class="l">    {
+</span><span class="l">        <i class="k">if</i> (window.IsMinimized())
+</span><span class="l">        {
+</span><span class="l">            window.WaitForMessages(INFINITE);
+</span><span class="l">            previous = Clock::now();
+</span><span class="l">            <i class="k">continue</i>;
+</span><span class="l">        }
+</span><span class="l">
+</span><span class="l">        <i class="k">const</i> Clock::time_point now = Clock::now();
+</span><span class="l">        longest = std::max(longest, now - previous);
+</span><span class="l">        previous = now;
+</span><span class="l">        ++frames;
+</span><span class="l">
+</span><span class="l">        <i class="c">// 記録して、送って、待つ。Waitの中で、デバイスが失われていないかも調べる。</i>
+</span><span class="l">        commands.Begin(); <i class="c">// 第9章から、ここに描画を記録する</i>
+</span><span class="l">        ID3D12CommandList* <i class="k">const</i> list = commands.End();
+</span><span class="l">        <i class="k">const</i> Clock::time_point submitted = Clock::now();
+</span><span class="l">        queue.Wait(queue.Execute(list));
+</span><span class="l">        <i class="k">const</i> Clock::duration roundTrip = Clock::now() - submitted;
+</span><span class="l">        gpuTotal += roundTrip;
+</span><span class="l">        gpuLongest = std::max(gpuLongest, roundTrip);
+</span><span class="l">
+</span><span class="l">        <i class="k">if</i> (width != window.ClientWidth() || height != window.ClientHeight())
+</span><span class="l">        {
+</span><span class="l">            width = window.ClientWidth();
+</span><span class="l">            height = window.ClientHeight();
+</span><span class="l">            Log(<i class="s">"描画領域      : {} x {} (フレーム {})"</i>, width, height, frames);
+</span><span class="l">        }
+</span><span class="l">
+</span><span class="l">        window.WaitForMessages(frameWait);
+</span><span class="l">    }
+</span><span class="l">
+</span><span class="l">    Log(<i class="s">"フレーム数    : {} ({:.1f}秒)"</i>, frames, Seconds(Clock::now() - start).count());
+</span><span class="l">    Log(<i class="s">"最長の間隔    : {:.1f}ミリ秒"</i>, Seconds(longest).count() * <i class="n">1000.0</i>);
+</span><span class="l">    <i class="k">if</i> (frames &gt; <i class="n">0</i>)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"GPUとの往復   : 平均{:.0f}マイクロ秒、最長{:.0f}マイクロ秒"</i>,
+</span><span class="l">            Seconds(gpuTotal).count() * 1e6 / <i class="k">static_cast</i>&lt;<i class="k">double</i>&gt;(frames), Seconds(gpuLongest).count() * 1e6);
+</span><span class="l">    }
+</span><span class="l">    <i class="k">return</i> window.ExitCode();
+</span><span class="l">}
+</span><span class="l">} <i class="c">// namespace</i>
+</span><span class="l">
+</span><span class="l"><i class="k">int</i> main()
+</span><span class="l">{
+</span><span class="l">    try
+</span><span class="l">    {
+</span><span class="l">        <i class="c">// 宣言と逆の順に壊れる。GPUを使うオブジェクトは、Deviceより後に宣言する。</i>
+</span><span class="l">        <i class="k">const</i> Device device;
+</span><span class="l">        PrintRuntime();
+</span><span class="l">
+</span><span class="l">        CommandQueue queue(device, D3D12_COMMAND_LIST_TYPE_DIRECT, L<i class="s">"Main Queue"</i>);
+</span><span class="l">        CommandContext commands(device, D3D12_COMMAND_LIST_TYPE_DIRECT, L<i class="s">"Main List"</i>);
+</span><span class="l">        commands.Begin(); <i class="c">// まだ何も記録しない</i>
+</span><span class="l">        <i class="k">const</i> UINT64 first = queue.Execute(commands.End());
+</span><span class="l">        queue.Wait(first);
+</span><span class="l">        Log(<i class="s">"最初の仕事    : GPUが{}番まで完了"</i>, first);
+</span><span class="l">
+</span><span class="l ch">        <i class="k">const</i> std::vector&lt;std::byte&gt; shader = LoadShader(L<i class="s">"Numbers.cso"</i>); <i class="c">// 第8章でGPUに渡す</i>
+</span><span class="l ch">
+</span><span class="l">        Window window(L<i class="s">"Renderer"</i>, <i class="n">1280</i>, <i class="n">720</i>);
+</span><span class="l">        Log(<i class="s">"DPI認識       : {}"</i>, window.IsPerMonitorV2() ? <i class="s">"PerMonitorV2"</i> : <i class="s">"PerMonitorV2ではない"</i>);
+</span><span class="l">        Log(<i class="s">"DPI           : {} ({}%)"</i>, window.Dpi(), window.Dpi() * <i class="n">100</i> / USER_DEFAULT_SCREEN_DPI);
+</span><span class="l">        Log(<i class="s">"描画領域      : {} x {}"</i>, window.ClientWidth(), window.ClientHeight());
+</span><span class="l">        <i class="k">return</i> RunFrames(queue, commands, window);
+</span><span class="l">    }
+</span><span class="l">    catch (<i class="k">const</i> std::exception&amp; error)
+</span><span class="l">    {
+</span><span class="l">        Log(<i class="s">"{}"</i>, error.what());
+</span><span class="l">        <i class="k">return</i> EXIT_FAILURE;
+</span><span class="l">    }
+</span><span class="l">}</span></code></pre></figure>
+<h4>ファイルの構造</h4>
+<p><code>.cso</code>の中身は、<strong>DXILコンテナー</strong>という入れ物です。DXILのほかに、いくつかの部品が入っています。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f2t"><title id="f2t">先頭から、32バイトの見出し、部品の位置の一覧、部品が並ぶ。部品はそれぞれ、4文字の名前、大きさ、中身からなる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="60" width="150" height="50"/><text x="30" y="82" class="b">見出し</text><text x="30" y="100" class="t">DXBC、大きさ、数</text>
+<rect class="box" x="170" y="60" width="130" height="50"/><text x="180" y="82" class="b">位置の一覧</text><text x="180" y="100" class="t">部品の数だけ</text>
+<rect class="box" x="300" y="60" width="90" height="50"/><text x="312" y="90" class="m">SFI0 …</text>
+<rect class="hot" x="390" y="60" width="90" height="50"/><text x="412" y="90" class="m">ILDN</text>
+<rect class="box" x="480" y="60" width="80" height="50"/><text x="498" y="90" class="m">HASH</text>
+<rect class="hot" x="560" y="60" width="120" height="50"/><text x="598" y="90" class="m">DXIL</text>
+<g class="ar" marker-end="url(#a2)"><path d="M200 60V34H435V58"/><path d="M270 60V20H620V58"/></g>
+<text x="370" y="142" class="t">PDBの名前</text><text x="575" y="142" class="t">命令の本体</text><path class="ar" d="M425 112V126"/><path class="ar" d="M620 112V126"/>
+<text x="20" y="176" class="t">部品 = 名前（4文字） + 大きさ（4バイト） + 中身</text>
+</svg></div><figcaption>図7-2 <code>Numbers.cso</code>のメモリ配置。先頭の4文字は、DXILより前の形式の名前「DXBC」のままです。</figcaption></figure>
+<p>この章で大事な部品は、<code>DXIL</code>と<code>ILDN</code>の2つです。<code>ILDN</code>には、対応するPDBの名前が入っています。 <span class="tag">仕様</span></p>
+<p>動かすだけなら、ファイルを丸ごと読めば足ります。あえて中を調べるのは、「PDBが見つからない」という問題に、起動した時点で気付くためです。クラッシュしてから気付いても、手遅れです。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe"><a class="anchor" href="#observe">4. 観測: 変換の結果をのぞく</a></h2>
+
+<h3 id="observe-dxil"><a class="anchor" href="#observe-dxil">4.1 DXILを読む</a></h3>
+<p>DXCには、DXILを文字で表示する機能があります。<code>code\ch07</code>で実行します。</p>
+<pre class="out"><code>&amp; "$env:USERPROFILE\.nuget\packages\microsoft.direct3d.dxc\1.10.2611.19\build\native\bin\x64\dxc.exe" -dumpbin bin\Release\Shaders\Numbers.cso</code></pre>
+<p>長い出力の中から、命令の部分を抜き出します。行末の説明は省きました。</p>
+<pre class="out"><code>define void @main() {
+  %1 = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, …)
+  %2 = call i32 @dx.op.threadId.i32(i32 93, i32 0)
+  %3 = shl i32 %2, 1
+  %4 = or i32 %3, 1
+  %5 = call %dx.types.Handle @dx.op.annotateHandle(i32 216, …)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %5, i32 %2, i32 0, i32 %4, …)
+  ret void
+}</code></pre>
+<p>全部は読めなくてかまいません。<code>%3</code>と<code>%4</code>に注目してください。</p>
+<ul>
+<li><code>id.x * 2</code>は、<code>shl</code>（左へ1ビットずらす）になりました。</li>
+<li><code>+ 1</code>は、<code>or</code>になりました。2倍した数は必ず偶数なので、最下位のビットを1にするのと同じです。</li>
+</ul>
+<p>DXCは、最適化もしています。そして、どのGPUのことも出てきません。これが「共通の形式」です。</p>
+
+<h3 id="observe-pdb"><a class="anchor" href="#observe-pdb">4.2 PDBの中身</a></h3>
+<p>同じコマンドで、<code>.pdb</code>も表示できます。筆者が調べると、次のものが入っていました。</p>
+<ul>
+<li>命令ごとの、元のソースの行と列（<code>; line:8 col:5</code>）</li>
+<li>HLSLのソースの全文</li>
+<li><strong>ソースファイルの絶対パス</strong></li>
+</ul>
+<div class="warn"><p><strong>PDBは、アプリと一緒に配らないでください。</strong>ソースの全文と、ユーザー名を含みうるパスが入っています。捨てずに、手元に保管します。運用の仕方は第47章で扱います。</p></div>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td><code>Numbers.cso</code>の大きさ（Debug／Release）</td><td>3,204／3,128バイト</td><td><input aria-label="csoの大きさ" data-save="size"></td></tr>
+<tr><td>PDBの大きさ（Release）</td><td>6,144バイト</td><td><input aria-label="PDBの大きさ" data-save="pdbsize"></td></tr>
+<tr><td>DXCの版（<code>dxc.exe --version</code>）</td><td>1.10.2611.19</td><td><input aria-label="DXCの版" data-save="dxc"></td></tr>
+</table></div>
+
+<h3 id="observe-name"><a class="anchor" href="#observe-name">4.3 PDBの名前</a></h3>
+<p>PDBの名前は、中身から計算したハッシュです。シェーダーを変えれば、名前も変わります。古いPDBは消えずに残り、上書きされません。</p>
+<p>面倒に見えますが、利点があります。過去のビルドで起きたクラッシュでも、名前で正しいPDBを探せるのです。PIXも、この名前で探すことを勧めています。</p>
+
+<h2 id="break"><a class="anchor" href="#break">5. わざと壊す実験</a></h2>
+<p>以下は、筆者が実際に試した結果です。GPUは使いません。終わったら元に戻してください。</p>
+
+<h3 id="break-hlsl"><a class="anchor" href="#break-hlsl">5.1 HLSLを間違える</a></h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>エラー（番号とプロジェクト名は省略）</th></tr>
+<tr><td>末尾の<code>;</code>を消す</td><td><code>Numbers.hlsl(8,32): expected ';' after expression</code></td></tr>
+<tr><td><code>Outptu</code>と打ち間違える</td><td><code>Numbers.hlsl(8,5): use of undeclared identifier 'Outptu'; did you mean 'Output'?</code></td></tr>
+<tr><td><code>uint2 value = id;</code>と書く</td><td><code>Numbers.hlsl(8,11): implicit truncation of vector type [-Werror,-Wconversion]</code></td></tr>
+<tr><td><code>numthreads(64, 64, 1)</code>にする</td><td><code>Numbers.hlsl(5,2): Group size of 4096 (64 * 64 * 1) is outside of valid range [1..1024] …</code></td></tr>
+</table></div>
+<p>どれも、C++のエラーと同じようにビルドを止めてくれます。3つ目は、本来は警告です。3つの値を2つの入れ物に入れ、1つが黙って捨てられます。<code>-WX</code>のおかげで、見逃さずに済みました。</p>
+
+<h3 id="break-file"><a class="anchor" href="#break-file">5.2 ファイルを壊す</a></h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>アプリの表示</th></tr>
+<tr><td><code>Numbers.cso</code>を消す</td><td><code>シェーダーを開けません: …\Shaders\Numbers.cso</code></td></tr>
+<tr><td>先頭の1,000バイトだけ残す</td><td><code>コンパイル済みのシェーダーではないか、壊れています</code></td></tr>
+<tr><td>PDBを消す</td><td><code>PDB         : 34d1953970d2dfea00da127cbdc53433.pdb (見つかりません)</code></td></tr>
+</table></div>
+<p>PDBがなくても、アプリは動き続けます。動作には必要ないためです。</p>
+
+<h3 id="break-hash"><a class="anchor" href="#break-hash">5.3 1ビットだけ変える</a></h3>
+<p>大きさを変えずに、DXILの1ビットだけを反転させました。本書の検査は通り抜けます。そこで、第8章で使う<code>CreateComputePipelineState</code>に渡してみました。</p>
+<pre class="out"><code>[D3D12 エラー ID=322] ID3D12Device::CreateComputeShader: Compute Shader is corrupt or in an unrecognized format.</code></pre>
+<p>結果は0x80070057で、失敗です。ランタイムがハッシュを計算し直し、記録された値と比べているからです（6.2節）。</p>
+
+<h2 id="deep"><a class="anchor" href="#deep">6. 深掘り</a></h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 2回目の変換は、いつ起きるのか</summary>
+<p>ドライバーは、<strong>パイプラインステートオブジェクト（PSO）</strong>を作るときに、DXILを専用の命令へ変換します。 <span class="tag">NVIDIA公開情報</span> PSOは第8章で説明します。</p>
+<p>筆者は、毎回違う内容のシェーダーを作り、PSOの作成時間をReleaseで測りました。3回の範囲です（うち1回は、ほかのビルドと並行しました）。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>シェーダー</th><th>初めて</th><th>同じアプリで2回目</th><th>アプリを起動し直した後</th></tr>
+<tr><td>短い（この章のものとほぼ同じ）</td><td>3.2〜9.8ミリ秒</td><td>0.22〜0.26ミリ秒</td><td>0.30〜0.38ミリ秒</td></tr>
+<tr><td>長い（数学関数を多数展開）</td><td><strong>328〜384ミリ秒</strong></td><td>0.40〜0.47ミリ秒</td><td>0.54〜0.60ミリ秒</td></tr>
+</table></div>
+<p>長いシェーダーでは、初回だけ桁違いに時間がかかりました。60fpsの1フレームは約16.7ミリ秒です。遊んでいる最中にこれが起きれば、画面が止まって見えます。</p>
+<p>起動し直しても速いのは、変換の結果がディスクに残るためと考えられます。 <span class="tag">測定からの推測</span> NVIDIAの資料にも、ドライバーが管理するディスクキャッシュが登場します。Microsoftによれば、こうしたキャッシュは、ドライバーを更新すると使えなくなります。</p>
+<div class="note"><p>開発中のPCでは、2回目以降の速い結果ばかりを見がちです。利用者が最初に体験するのは、いちばん左の列です。対策は第42章で扱います。</p></div>
+</details>
+
+<details class="deep"><summary>6.2 検証とハッシュ</summary>
+<p>DXILは、LLVMの形式なら何でもよいわけではありません。DXCは、出力が決まりを守っているかを<strong>バリデーター（validator）</strong>で調べ、合格したものにハッシュを書き込みます。ランタイムは、同じ計算をして比べます。 <span class="tag">仕様</span></p>
+<p>これは、壊れたデータを見つける仕組みです。Microsoftは、セキュリティのための機能ではないと明言しています。悪意のある改ざんは防げません。</p>
+</details>
+
+<details class="deep"><summary>6.3 GPUの世代とシェーダーモデル</summary>
+<p>DXILは共通ですが、使えるシェーダーモデルの上限は、GPUとドライバーで決まります。第3章の<code>Shader Model</code>の行で確かめられます。</p>
+<div class="scroll"><table>
+<tr><th>世代</th><th>最大のシェーダーモデル</th></tr>
+<tr><td>Ampere（RTX 3080 Ti、ドライバー621.47）</td><td>6.9 <span class="tag">測定</span></td></tr>
+<tr><td>Turing、Ada、Blackwell</td><td><span class="tag no">未確認</span></td></tr>
+</table></div>
+<p>基準の6.6に対応していれば、第49章までのシェーダーは同じDXILで動かせる見込みです。それより新しい機能は、使う章で対応を確認します。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>実行時に<code>dxcompiler.dll</code>でコンパイルする</td><td>アプリを動かしたまま、シェーダーを直せる</td><td>間違いが実行するまで分からない。約22MBのDLLも配ることになる</td></tr>
+<tr><td>バイト列をC++のヘッダーに埋め込む</td><td>ファイルを読まなくて済む</td><td>シェーダーを変えるたびに、C++のビルドも必要になる</td></tr>
+<tr><td>PDBをDXILの中に入れたままにする（<code>-Qembed_debug</code>）</td><td>ファイルが1つで済む</td><td>配るファイルにソースが入ってしまう</td></tr>
+<tr><td>小さいPDBを作る（<code>-Zs</code>）</td><td>容量が減る</td><td>PIXでのシェーダーのデバッグが、そのままではできない</td></tr>
+<tr><td>従来のコンパイラー（FXC）</td><td>古い資料が多い</td><td>シェーダーモデル5.1まで。NVIDIAは、余分な変換で作成時間が増えると説明している</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist"><a class="anchor" href="#checklist">7. 完了チェックリスト</a></h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>Shaders</code>フォルダーに<code>.cso</code>と<code>.pdb</code>がある</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>PDBの行に「あり」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>DXILを表示し、<code>shl</code>と<code>or</code>を見つけた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>変換が2段階に分かれている理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>PDBを配ってはいけない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble"><a class="anchor" href="#trouble">8. トラブルシューティング</a></h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>NU1010で止まる</td><td>DXCの版が<code>Directory.Packages.props</code>にない</td><td>3.1節の1行があるかを見る</td></tr>
+<tr><td><code>fxc.exe" が無効です</code>（MSB6004）</td><td>シェーダーモデルが5.1以下になっている</td><td><code>ShaderModel</code>が6.6かを見る</td></tr>
+<tr><td><code>no output provided for debug</code>の警告</td><td>PDBの出力先がDXCに渡っていない</td><td><code>AdditionalOptions</code>の<code>-Fd</code>を見る。Visual Studioの「プログラム データベース」の欄に書いても、筆者の環境ではDXCに渡りませんでした</td></tr>
+<tr><td>シェーダーを開けない</td><td>出力先が違う</td><td><code>ObjectFileOutput</code>と、エラーに出たパスを比べる</td></tr>
+<tr><td>PDBが「見つかりません」</td><td>PDBだけを消した、または<code>.cso</code>だけをコピーした</td><td>表示された名前のファイルを探す。なければリビルドする</td></tr>
+<tr><td>ID=322のエラー</td><td><code>.cso</code>が壊れている</td><td>リビルドして、読み込んだバイト数とファイルの大きさを比べる</td></tr>
+<tr><td>PDBがいくつもある</td><td>シェーダーを変えるたびに増える</td><td>異常ではない。アプリが表示した名前が、今のもの</td></tr>
+</table></div>
+
+<h2 id="summary"><a class="anchor" href="#summary">9. まとめ</a></h2>
+<ul>
+<li>HLSLは、DXCがDXILに変え、ドライバーがGPU専用の命令に変えます。</li>
+<li>1回目はビルド時、2回目は利用者のPCで起きます。</li>
+<li>PDBはReleaseでも作り、手元に残します。配布はしません。</li>
+<li>2回目の変換は、初回だけ長くかかることがあります。</li>
+</ul>
+
+<h3 id="next"><a class="anchor" href="#next">次章への接続</a></h3>
+<p>荷物を運ぶ道と、GPUのプログラムがそろいました。次の第8章では、いよいよシェーダーをGPUで動かします。書いた値を、第6章のリードバックでCPUに持ち帰ります。</p>
+
+<h3 id="references"><a class="anchor" href="#references">参照元</a></h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst">DirectX Intermediate Language</a>（DXCの文書）: DXILの設計</li>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/SourceLevelDebuggingHLSL.rst">Source Level Debugging with HLSL</a>（DXCの文書）: <code>-Zi</code>、<code>-Fd</code>、<code>ILDN</code></li>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/ReleaseNotes.md">DXCのリリースノート</a>、<a href="https://www.nuget.org/packages/Microsoft.Direct3D.DXC">Microsoft.Direct3D.DXC</a>（NuGet）: 版</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-part1">Compiling shaders</a>（Microsoft Learn）: Visual Studioでのコンパイルと拡張子</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/HLSL_ShaderModel6_6.html">HLSL Shader Model 6.6</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/pix/using-automatic-shader-pdb-resolution-in-pix/">Using automatic shader PDB resolution in PIX</a>（PIX on Windows）: PDBの名前と小さいPDB</li>
+<li><a href="https://devblogs.microsoft.com/directx/open-sourcing-dxil-validator-hash/">Open Sourcing DXIL Validator Hash</a>、<a href="https://devblogs.microsoft.com/directx/introducing-advanced-shader-delivery/">Introducing Advanced Shader Delivery</a>（DirectX Developer Blog）: 検証、ドライバーの変換とキャッシュ</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-pipeline-state-objects/">Advanced API Performance: Pipeline State Objects</a>（NVIDIA Developer）: 変換が起きる時期、FXCの欠点</li>
+</ul>
+
+<nav class="pager" aria-label="前後の章"><a href="ch06.html">← 第6章 メモリ階層</a><a href="ch08.html">第8章 最初のコンピュート →</a></nav>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll(".copy")) {
+  button.addEventListener("click", async () => {
+    const code = button.closest("figure").querySelector("code");
+    // 表示中の文字列をそのまま使う。変更行の印はCSSなので混ざらない。
+    const text = code.textContent + "\n";
+    let done = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      done = document.execCommand("copy");
+      area.remove();
+    }
+    button.textContent = done ? "コピーしました" : "コピーできません";
+    setTimeout(() => (button.textContent = "コピー"), 1600);
+  });
+}
+// 記入欄とチェックリストを、このブラウザーの中にだけ保存する。
+for (const field of document.querySelectorAll("[data-save]")) {
+  const key = location.pathname.split("/").pop() + ":" + field.dataset.save;
+  const box = field.type === "checkbox";
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) box ? (field.checked = saved === "1") : (field.value = saved);
+    field.addEventListener("input", () => localStorage.setItem(key, box ? (field.checked ? "1" : "0") : field.value));
+  } catch {}
+}
+if (matchMedia("(max-width: 62rem)").matches) document.getElementById("toc").open = false;
+
+</script>
+</body>
+</html>

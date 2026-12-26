@@ -1,0 +1,251 @@
+<header>
+<h1>第13章 頂点とルート定数</h1>
+<p class="lead">図形の形をバッファーに置き、動きを小さな値で送ります。絵の「変わらない部分」と「毎回変わる部分」を分けて渡す方法を学びます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>四隅の色が違う正方形が、画面の中央の周りを4秒で1周します。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f0t"><title id="f0t">暗い青の背景で、正方形が円を描いて動く</title>
+<defs><marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff"/></marker></defs>
+<rect x="170" y="10" width="360" height="203" fill="#194073"/><circle cx="350" cy="111" r="51" fill="none" stroke="#fff" stroke-dasharray="4 4"/>
+<rect x="376" y="86" width="50" height="50" fill="#d9b64a"/><path d="M401 78A51 51 0 0 0 372 65" fill="none" stroke="#fff" stroke-width="2" marker-end="url(#a0)"/>
+</svg></div><figcaption>図13-1 完成図（正方形の色は省略）。</figcaption></figure>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch06.html">第6章</a>（VRAMへの転送）と、<a href="ch12.html">第12章</a>（最初の三角形）。コードは第12章の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。描いた絵は読み戻して確かめました。完成コードは、GPU-Based Validationを有効にしても0件でした</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXでの見え方（4.2節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 変わらないものと、変わるもの</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第12章の三角形は、形がシェーダーに書き込まれていました。別の形を描くには、シェーダーを作り直すことになります。動かすこともできません。</p>
+<p>描くためのデータは、変わり方で2つに分けられます。</p>
+<div class="scroll"><table>
+<tr><th>データ</th><th>大きさ</th><th>変わり方</th><th>渡し方</th></tr>
+<tr><td>頂点</td><td>大きい（数万個にもなる）</td><td>ほとんど変わらない</td><td>頂点バッファー（VRAMに1度だけ置く）</td></tr>
+<tr><td>位置や大きさ</td><td>数十バイト</td><td>描くたびに変わる</td><td>ルート定数（命令と一緒に送る）</td></tr>
+</table></div>
+
+<h3 id="vb">2.2 頂点バッファーと入力レイアウト</h3>
+<p><strong>頂点バッファー（vertex buffer）</strong>は、頂点を並べたバッファーです。GPUから見れば、ただのバイト列です。そこで、読み方を2か所で教えます。</p>
+<ul>
+<li><strong>頂点バッファービュー</strong>: どこから、全部で何バイト、1頂点は何バイトか。1頂点分の間隔を<strong>ストライド（stride）</strong>と呼びます。</li>
+<li><strong>入力レイアウト（input layout）</strong>: 1頂点の中の、何バイト目に何があるか。PSOに入れます。</li>
+</ul>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f1t"><title id="f1t">1頂点は20バイト。先頭8バイトが位置、続く12バイトが色。これが頂点の数だけ並ぶ</title>
+<g><rect class="hot" x="20" y="50" width="88" height="40"/><rect class="box" x="108" y="50" width="132" height="40"/><rect class="hot" x="240" y="50" width="88" height="40"/><rect class="box" x="328" y="50" width="132" height="40"/><rect class="hot" x="460" y="50" width="88" height="40"/><rect class="box" x="548" y="50" width="132" height="40"/></g>
+<g><text x="34" y="75" class="t">位置 x, y</text><text x="136" y="75" class="t">色 r, g, b</text><text x="254" y="75" class="t">位置 x, y</text><text x="356" y="75" class="t">色 r, g, b</text><text x="474" y="75" class="t">位置 x, y</text><text x="576" y="75" class="t">色 r, g, b</text></g>
+<text x="20" y="38" class="b">頂点0</text><text x="240" y="38" class="b">頂点1</text><text x="460" y="38" class="b">頂点2</text>
+<text x="16" y="112" class="m">+0</text><text x="104" y="112" class="m">+8</text><text x="232" y="112" class="m">+20</text><text x="452" y="112" class="m">+40</text>
+<path class="ar" d="M20 130H240"/><path class="ar" d="M20 124V136M240 124V136"/><text x="58" y="154" class="t">ストライド = 20バイト</text>
+<text x="300" y="154" class="t">「POSITIONは+0、COLORは+8」が入力レイアウト</text>
+</svg></div><figcaption>図13-2 頂点バッファーのメモリ配置。</figcaption></figure>
+
+<h3 id="rootconst">2.3 ルート定数</h3>
+<p>毎回変わる小さな値のために、バッファーを用意するのは大げさです。<strong>ルート定数（root constants）</strong>なら、値をコマンドリストに直接書き込めます。</p>
+<p>便利なのは、上書きの心配がないことです。値は命令と一緒に、フレームごとの枠（第11章）に記録されます。GPUが前のフレームを読んでいる間に、CPUが次の値を書いても混ざりません。</p>
+<p>ただし、置き場所は狭く、ルートシグネチャ全体で32ビットの値64個分までです。 <span class="tag">仕様</span> 大きなデータは、第16章の定数バッファーで渡します。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>頂点バッファー</th><th>ルート定数</th></tr>
+<tr><td>API</td><td>場所と読み方を約束する</td><td>値をその場で写し取る</td></tr>
+<tr><td>ランタイムとドライバー</td><td>入力レイアウトをPSOに焼き込む</td><td>値を命令の中に書く</td></tr>
+<tr><td>GPU</td><td>頂点を取りに行き、シェーダーの入力に並べる</td><td>シェーダーが、間接参照なしで読む <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>観測</td><td>PIXで、頂点の表を見る</td><td>PIXで、ルート引数の値を見る</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch12</code>を<code>code\ch13</code>へ複製して始めます。描くものが三角形ではなくなるので、名前を変えます。<code>Triangle.h</code>、<code>Triangle.cpp</code>、<code>Shaders\Triangle.hlsli</code>、<code>TriangleVS.hlsl</code>、<code>TrianglePS.hlsl</code>の5個を削除してください。</p>
+<p>次の30個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない30個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Text.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 頂点をバッファーから読む</h3>
+<!--code step1/Shaders/Shape.hlsli-->
+<!--code step1/Shaders/ShapeVS.hlsl-->
+<!--code step1/Shaders/ShapePS.hlsl-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Shape.h-->
+<!--code step1/Shape.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>実行すると、画面いっぱいに四隅の色が混ざった四角形が出ます。NDCの-1から1までを使っているからです。</p>
+<h4>設計と値の理由</h4>
+<ul>
+<li><strong>VRAMに置く</strong>: 頂点はフレームごとに何度も読まれます。第6章で見たとおり、GPUから最も速く読める場所に置きます。</li>
+<li><strong>転送の後にバリアがない</strong>: コピーと描画は別の送信です。送信の境目で、書いた値が見えるようになります（第10章）。</li>
+<li><strong><code>offsetof</code>を使う</strong>: 8のような数字を手で書くと、構造体を変えたときにずれます。</li>
+<li><strong>同じ角を2回書く</strong>: 正方形の角は4つですが、三角形2つなので6頂点です。重複をなくす方法は、第22章のインデックスバッファーで説明します。</li>
+</ul>
+
+<h3 id="step2">3.2 ステップ2: ルート定数で動かす</h3>
+<!--code step2/Shaders/ShapeVS.hlsl-->
+<!--code step2/Shape.h-->
+<!--code step2/Shape.cpp-->
+<!--code step2/main.cpp-->
+<h4>時間で動かす</h4>
+<p>「1フレームに何度進む」とは書かず、経過した秒数から位置を計算しました。画面が60Hzでも144Hzでも、同じ4秒で1周します。</p>
+<h4>縦横比を掛ける</h4>
+<p>NDCは、横も縦も-1から1です。画面は横長なので、同じ数でも横のほうが長くなります。横に720/1280を掛けると、正方形に見えます。この計算は、第16章で行列にまとめます。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-pixels">4.1 大きさを確かめる</h3>
+<p>正方形の1辺は、NDCで0.5、画素では180になるはずです。筆者が読み戻した絵では、背景以外の画素が32,400個ありました。180×180と一致します。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>正方形が4秒で1周する</td><td>0秒と0.5秒の絵で、位置が違うことだけ確認</td><td><input aria-label="4秒で1周する" data-save="lap"></td></tr>
+<tr><td>デバッグ警告</td><td>0件</td><td><input aria-label="デバッグ警告" data-save="warn"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.2 PIXで値を見る</h3>
+<p>この手順は、筆者がまだ確かめていません。 <span class="tag no">未確認</span></p>
+<ol>
+<li>1フレームを捕まえ、<code>DrawInstanced</code>を選ぶ。</li>
+<li>頂点バッファーの中身が、6行の位置と色として読めるかを見る。</li>
+<li>ルート引数に、4つの値があるかを見る。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>頂点の表</td><td><input aria-label="頂点の表" data-save="verts"></td></tr>
+<tr><td>ルート定数の4つの値</td><td><input aria-label="ルート定数の値" data-save="consts"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>筆者がDebugで試した結果です。C++とHLSLは、互いの構造体を知りません。食い違いを見つけるのは、あなたの仕事です。</p>
+
+<h3 id="break-silent">5.1 警告が出ない食い違い</h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>画面</th><th>デバッグ警告</th></tr>
+<tr><td>色の位置を<code>offsetof(Vertex, color)</code>から0にする</td><td>形は正しいが、色が違う</td><td><strong>0件</strong></td></tr>
+<tr><td>HLSLの<code>scale</code>と<code>offset</code>を入れ替える</td><td>何も出ない</td><td><strong>0件</strong></td></tr>
+<tr><td><code>SetGraphicsRoot32BitConstants</code>を消す</td><td>何も出ない</td><td><strong>0件</strong></td></tr>
+<tr><td><code>IASetVertexBuffers</code>を消す</td><td>何も出ない</td><td><strong>0件</strong></td></tr>
+</table></div>
+
+<h3 id="break-warn">5.2 警告が出るもの</h3>
+<p>ストライドを16にした場合と、バッファーの大きさを3頂点分にした場合です。</p>
+<pre class="out"><code>[D3D12 警告 ID=209] ID3D12CommandList::DrawInstanced: Input vertex slot 0 has stride 16 which is less than the minimum stride logically expected from the current Input Layout (20 bytes). …
+[D3D12 警告 ID=210] ID3D12CommandList::DrawInstanced: Vertex Buffer at the input vertex slot 0 is not big enough for what the Draw*() call expects to traverse. This is OK, as reading off the end of the Buffer is defined to return 0. …</code></pre>
+<p>頂点バッファーの外を読むと0になる、と決まっています。だからGPUは止まりません。ただし、三角形の一部が原点に集まった、奇妙な絵になります。</p>
+
+<h3 id="break-pso">5.3 PSOが作れないもの</h3>
+<p>入力レイアウトから<code>COLOR</code>を抜いた場合と、ルートシグネチャの<code>ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT</code>を忘れた場合です。どちらも0x80070057で失敗します。</p>
+<pre class="out"><code>[D3D12 エラー ID=65] ID3D12Device::CreateInputLayout: The provided input signature expects to read an element with SemanticName/Index: 'COLOR'/0, but the declaration doesn't provide a matching name.
+[D3D12 エラー ID=683] ID3D12Device::CreateGraphicsPipelineState: Graphics pipeline state object uses input-assembler, but the root signature does not have the D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT flag set</code></pre>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 頂点を取り出す2つの方法</summary>
+<p>頂点は、別の方法でも読めます。頂点シェーダーが<code>SV_VertexID</code>を使い、普通のバッファーを自分で読む方法です。<strong>バーテックスプリング（vertex pulling）</strong>と呼ばれます。</p>
+<p>筆者は、画面の外に置いた600万頂点を5回描き、送信から完了までを測りました。Releaseで、12回のうち最も速い値です。形式は、この章と同じ20バイトです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>時間</th><th>1秒あたりの頂点</th></tr>
+<tr><td>入力の組み立て（この章）</td><td>1.47ミリ秒</td><td>約205億個</td></tr>
+<tr><td>シェーダーで読む</td><td>1.46ミリ秒</td><td>約205億個</td></tr>
+</table></div>
+<p>差は見えませんでした。ただし、「頂点の取得が同じ速さ」とまでは言えません。三角形に直すと毎秒約68億個で、三角形を組み立てる段階のほうが先に上限に達した可能性があります。 <span class="tag">測定からの推測</span> 少なくともこの条件では、どちらを選んでも損はありません。</p>
+<p>シェーダーで読む方法は、どのバッファーを読むかを描画の途中で選べます。第49章のバインドレスと、第50章のGPU駆動描画で活きます。それまでは、読み方の間違いを検査してもらえる入力レイアウトを使います。</p>
+</details>
+
+<details class="deep"><summary>6.2 ルート引数のコスト</summary>
+<p>ルートシグネチャに置けるものは3種類です。場所の消費と、シェーダーが値に届くまでの間接参照の数が違います。 <span class="tag">仕様</span></p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>消費（32ビットの個数）</th><th>間接参照</th><th>向くもの</th></tr>
+<tr><td>ルート定数</td><td>値1つにつき1</td><td>0回</td><td>描くたびに変わる数個の値</td></tr>
+<tr><td>ルートディスクリプタ</td><td>2</td><td>1回</td><td>数百バイトの定数、構造化バッファー</td></tr>
+<tr><td>ディスクリプタテーブル</td><td>1</td><td>2回</td><td>テクスチャなど、多数のリソース（第19章）</td></tr>
+</table></div>
+<p>合計の上限は64個です。GPUによっては、多すぎると一部が遅いメモリにあふれます。 <span class="tag">仕様</span> 一方NVIDIAは、自社のGPUでは64個を使い切ってよく、描くたびに変わる値にはルート定数が最も速い、と説明しています。 <span class="tag">NVIDIA公開情報</span></p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>頂点をアップロードヒープに置いたまま描く</td><td>転送が要らない</td><td>描くたびに、GPUがPCI Expressを越えて読む。毎フレーム作り直す頂点には有効</td></tr>
+<tr><td>位置だけを別のバッファーに分ける</td><td>位置しか要らない描画（影など）で、読む量が減る</td><td>今は描画が1種類。影を扱う第25章で考える</td></tr>
+<tr><td>CPUで頂点を動かし、毎フレーム送る</td><td>シェーダーが単純</td><td>頂点が増えるほど、CPUの仕事と転送が増える</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>正方形が、正方形のまま円を描いて動いた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>ストライドと入力レイアウトの役目を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>頂点とルート定数を、使い分けられる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>形は正しいが、色がおかしい</td><td>入力レイアウトの位置か形式の間違い</td><td><code>offsetof</code>と<code>Format</code>を、<code>Vertex</code>と比べる</td></tr>
+<tr><td>何も出ない。警告もない</td><td>定数の順番の食い違い、または設定し忘れ</td><td>C++とHLSLの<code>ShapeConstants</code>を並べて比べる</td></tr>
+<tr><td>図形が崩れて、飛び散る</td><td>ストライドの間違い</td><td>ID=209を探す</td></tr>
+<tr><td>長方形になる、楕円に動く</td><td>縦横比を掛けていない</td><td><code>aspect</code>の計算を見る</td></tr>
+<tr><td>ID=709のエラー</td><td>定数の個数が、ルートシグネチャと違う</td><td><code>ConstantCount</code>を両方で使っているかを見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>変わらない頂点はVRAMに、変わる小さな値はルート定数に置きます。</li>
+<li>入力レイアウトが、バイト列とシェーダーの名前を結び付けます。</li>
+<li>C++とHLSLの構造体の食い違いは、警告が出ないことがあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ウィンドウを広げると、絵が引き伸ばされます。第14章では、大きさの変更に正しく対応します。さらに、第11章で増えた遅延を減らします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-iasetvertexbuffers">IASetVertexBuffers</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_input_element_desc">D3D12_INPUT_ELEMENT_DESC</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-setgraphicsroot32bitconstants">SetGraphicsRoot32BitConstants</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-constants-directly-in-the-root-signature">Using constants directly in the root signature</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-limits">Root Signature Limits</a>（Microsoft Learn）: 上限と間接参照の数</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-descriptors/">Advanced API Performance: Descriptors</a>（NVIDIA Developer）: ルート定数の速さ</li>
+</ul>

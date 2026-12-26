@@ -1,0 +1,313 @@
+<header>
+<h1>第7章 シェーダーのコンパイル</h1>
+<p class="lead">GPUで動くプログラムを書き、GPUに渡せる形へ変換します。人が読む文字から機械の命令まで、変換は2回あります。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>ビルドすると、<code>Shaders</code>フォルダーにDXILとPDBができます。アプリはそれを読み込み、中身の一覧を表示します。</p>
+<pre class="out"><code>シェーダー    : Numbers.cso (3204バイト)
+  部品        : SFI0(8) ISG1(8) OSG1(8) PSV0(112) STAT(1456) ILDN(44) HASH(20) DXIL(1420)
+  PDB         : 34d1953970d2dfea00da127cbdc53433.pdb (あり)</code></pre>
+<p>筆者の環境での、Debugビルドの実際の出力です。第6章から増えた行を抜き出しました。</p>
+<p>まだGPUでは動かしません。動かすのは次の第8章です。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch04.html">第4章</a>（ログ、エラーの扱い）。コードは<a href="ch06.html">第6章</a>の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease。共有ファイルを変えたので、第1章と第6章の完成コードも、Debugでビルドし直しました</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>第7章の全対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXがPDBを見つけること。シェーダーをGPUに渡す第8章以降で確かめます</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 2段階の変換</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>C++のプログラムは、x64という共通の命令に変換します。IntelのCPUでもAMDのCPUでも、同じEXEが動きます。</p>
+<p>GPUには、そのような共通の命令がありません。命令はメーカーや世代ごとに違い、将来のGPUの命令は、今は分かりません。それでも、一度作ったアプリは動き続けてほしいのです。</p>
+<p>そこでD3D12は、変換を2段階に分けました。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 270" role="img" aria-labelledby="f1t"><title id="f1t">開発者のPCでは、HLSLをDXCがDXILに変換し、PDBも出力する。利用者のPCでは、アプリがDXILをドライバーに渡し、ドライバーがGPU専用の命令に変換する</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="24" class="b">開発者のPC（ビルド時）</text><text x="400" y="24" class="b">利用者のPC（実行時）</text>
+<path class="dash" d="M382 10V256"/>
+<rect class="box" x="20" y="60" width="90" height="56" rx="5"/><text x="34" y="84" class="b">HLSL</text><text x="34" y="104" class="t">人が書く</text>
+<rect class="hot" x="146" y="60" width="80" height="56" rx="5"/><text x="166" y="94" class="b">DXC</text>
+<rect class="box" x="262" y="60" width="104" height="56" rx="5"/><text x="276" y="84" class="b">DXIL</text><text x="276" y="104" class="t">共通の形式</text>
+<rect class="box" x="146" y="176" width="220" height="56" rx="5"/><text x="160" y="200" class="b">PDB</text><text x="160" y="220" class="t">元のソースと行番号。手元に残す</text>
+<rect class="hot" x="420" y="60" width="110" height="56" rx="5"/><text x="434" y="84" class="b">ドライバー</text><text x="434" y="104" class="t">2回目の変換</text>
+<rect class="box" x="570" y="60" width="114" height="56" rx="5"/><text x="584" y="84" class="b">専用の命令</text><text x="584" y="104" class="t">GPUが実行</text>
+<rect class="box" x="420" y="176" width="264" height="56" rx="5"/><text x="434" y="200" class="b">ドライバーのキャッシュ</text><text x="434" y="220" class="t">次からは変換を省く</text>
+<g class="ar" marker-end="url(#a1)"><path d="M110 88H144"/><path d="M226 88H260"/><path d="M186 116V174"/><path d="M366 88H418"/><path d="M530 88H568"/><path d="M627 116V174"/></g>
+</svg></div><figcaption>図7-1 シェーダーがGPUの命令になるまで。アプリと一緒に配るのは、DXILです。</figcaption></figure>
+
+<h3 id="terms">2.2 登場するもの</h3>
+<ul>
+<li><strong>シェーダー（shader）</strong>: GPUで動くプログラムです。</li>
+<li><strong>HLSL（High-Level Shader Language）</strong>: シェーダーを書く言語です。C++によく似ています。</li>
+<li><strong>DXC（DirectX Shader Compiler）</strong>: HLSLをDXILに変換するコンパイラーです。</li>
+<li><strong>DXIL（DirectX Intermediate Language）</strong>: どのGPUにも依存しない、中間の命令です。LLVM 3.7というコンパイラー基盤の形式をもとにしています。 <span class="tag">仕様</span></li>
+<li><strong>PDB（program database）</strong>: 命令と、元のソースの行を結び付けるデバッグ情報です。</li>
+</ul>
+
+<h3 id="hlsl">2.3 はじめてのHLSL</h3>
+<p>この章のシェーダーは、バッファーに1, 3, 5, …と奇数を書き込みます。</p>
+<pre class="out"><code>RWStructuredBuffer&lt;uint&gt; Output : register(u0);
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    Output[id.x] = id.x * 2 + 1;
+}</code></pre>
+<div class="scroll"><table>
+<tr><th>書き方</th><th>意味</th></tr>
+<tr><td><code>main</code></td><td>入り口の関数。ループがないのに、多数の値を書けます。GPUが、この関数を並べて何度も動かすからです</td></tr>
+<tr><td><code>uint3</code></td><td><code>uint</code>が3つ並んだ型。<code>.x</code>、<code>.y</code>、<code>.z</code>で取り出します</td></tr>
+<tr><td><code>: SV_DispatchThreadID</code></td><td>「何番目の実行か」をGPUに入れてもらう印。コロンの後ろの名前を、<strong>セマンティクス（semantics）</strong>と呼びます</td></tr>
+<tr><td><code>[numthreads(64, 1, 1)]</code></td><td>64個を1組にする指定。第8章で説明します</td></tr>
+<tr><td><code>RWStructuredBuffer</code>、<code>register(u0)</code></td><td>書き込めるバッファーと、その番号。アプリとの結び付け方は、第8章で説明します</td></tr>
+</table></div>
+
+<h3 id="model">2.4 シェーダーモデル</h3>
+<p><strong>シェーダーモデル（shader model）</strong>は、使える機能の版です。コンパイルのときに、シェーダーの種類と組み合わせて指定します。</p>
+<p><code>cs_6_6</code>なら、コンピュートシェーダー（compute shader）の6.6です。計算だけを行う種類で、第8章で動かします。</p>
+<p>本書は6.6を基準にします。第49章で使う、バッファーやテクスチャを番号で直接選ぶ機能が、6.6で加わったためです。デバイスが6.6に対応することは、第3章で確認済みです。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>シェーダーに起きること</th></tr>
+<tr><td>API</td><td>アプリは、DXILを含むバイト列を渡す。シェーダーモデルに対応したGPUであることが条件</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ランタイムが、壊れていないかをハッシュで調べる <span class="tag">仕様</span>。ドライバーが、GPU専用の命令に変換する</td></tr>
+<tr><td>GPU</td><td>専用の命令を読んで実行する。命令の中身は公開されていない</td></tr>
+<tr><td>観測</td><td>PDBがあれば、PIXでHLSLのソースを見られる。変換の時間は、CPU側で測れる（6.1節）</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch06</code>を<code>code\ch07</code>へ複製して始めます。第6章の<code>MemoryTest.h</code>と<code>MemoryTest.cpp</code>は役目を終えたので、削除してください。</p>
+<p>次の20個は、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない20個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: ビルドでコンパイルする</h3>
+<p>まず、DXCの版を固定します。<code>code</code>の直下にある、全章共通のファイルに1行足します。</p>
+<!--code /Directory.Packages.props-->
+<p>DXCはWindows SDKにも入っています。それでもNuGetから取るのは、誰のPCでも同じ版で、同じ結果にするためです。</p>
+<p>次に、<code>Shaders</code>フォルダーを作り、シェーダーを追加します。</p>
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/main.cpp-->
+<p>ビルドすると、<code>bin\Debug\Shaders</code>に2つのファイルができます。<code>Numbers.cso</code>と、長い名前の<code>.pdb</code>です。<code>.cso</code>は、コンパイル済みシェーダーに使う慣例の拡張子です。</p>
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>DXCのオプション</th><th>理由</th></tr>
+<tr><td><code>ShaderModel</code>、<code>ShaderType</code></td><td><code>-T cs_6_6</code></td><td>本書の基準。種類はファイルごとに指定します</td></tr>
+<tr><td><code>TreatWarningAsError</code></td><td><code>-WX</code></td><td>C++と同じく、警告を見逃さないため</td></tr>
+<tr><td><code>EnableDebuggingInformation</code></td><td><code>-Zi</code></td><td>デバッグ情報を作ります。クラッシュ解析に備えて、Releaseでも残します</td></tr>
+<tr><td><code>-Fd "…\"</code></td><td>同じ</td><td>PDBを別ファイルにします。末尾を<code>\</code>にすると、中身から計算した名前が付きます</td></tr>
+<tr><td><code>-Zpr</code></td><td>同じ</td><td>行列を行優先で並べます。本書の規約です。行列は第15、16章で扱います</td></tr>
+<tr><td><code>SkipLibraryCopy</code></td><td>なし</td><td>DXC本体のDLLを、アプリの隣にコピーしません。実行時には使わないためです</td></tr>
+</table></div>
+<p>最適化は、Visual Studioの既定に従います。Debugでは<code>-Od</code>（最適化なし）、Releaseでは最適化ありです。</p>
+<div class="note"><p><code>-Fd</code>の後ろの<code>\\"</code>は、書き間違いではありません。<code>\"</code>と1つだけ書くと「文字としての引用符」と解釈され、後ろのオプションまで巻き込まれます。</p></div>
+
+<h3 id="step2">3.2 ステップ2: アプリで読み込む</h3>
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/Shader.h-->
+<!--code step2/Shader.cpp-->
+<!--code step2/main.cpp-->
+<h4>ファイルの構造</h4>
+<p><code>.cso</code>の中身は、<strong>DXILコンテナー</strong>という入れ物です。DXILのほかに、いくつかの部品が入っています。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f2t"><title id="f2t">先頭から、32バイトの見出し、部品の位置の一覧、部品が並ぶ。部品はそれぞれ、4文字の名前、大きさ、中身からなる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="60" width="150" height="50"/><text x="30" y="82" class="b">見出し</text><text x="30" y="100" class="t">DXBC、大きさ、数</text>
+<rect class="box" x="170" y="60" width="130" height="50"/><text x="180" y="82" class="b">位置の一覧</text><text x="180" y="100" class="t">部品の数だけ</text>
+<rect class="box" x="300" y="60" width="90" height="50"/><text x="312" y="90" class="m">SFI0 …</text>
+<rect class="hot" x="390" y="60" width="90" height="50"/><text x="412" y="90" class="m">ILDN</text>
+<rect class="box" x="480" y="60" width="80" height="50"/><text x="498" y="90" class="m">HASH</text>
+<rect class="hot" x="560" y="60" width="120" height="50"/><text x="598" y="90" class="m">DXIL</text>
+<g class="ar" marker-end="url(#a2)"><path d="M200 60V34H435V58"/><path d="M270 60V20H620V58"/></g>
+<text x="370" y="142" class="t">PDBの名前</text><text x="575" y="142" class="t">命令の本体</text><path class="ar" d="M425 112V126"/><path class="ar" d="M620 112V126"/>
+<text x="20" y="176" class="t">部品 = 名前（4文字） + 大きさ（4バイト） + 中身</text>
+</svg></div><figcaption>図7-2 <code>Numbers.cso</code>のメモリ配置。先頭の4文字は、DXILより前の形式の名前「DXBC」のままです。</figcaption></figure>
+<p>この章で大事な部品は、<code>DXIL</code>と<code>ILDN</code>の2つです。<code>ILDN</code>には、対応するPDBの名前が入っています。 <span class="tag">仕様</span></p>
+<p>動かすだけなら、ファイルを丸ごと読めば足ります。あえて中を調べるのは、「PDBが見つからない」という問題に、起動した時点で気付くためです。クラッシュしてから気付いても、手遅れです。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測: 変換の結果をのぞく</h2>
+
+<h3 id="observe-dxil">4.1 DXILを読む</h3>
+<p>DXCには、DXILを文字で表示する機能があります。<code>code\ch07</code>で実行します。</p>
+<pre class="out"><code>&amp; "$env:USERPROFILE\.nuget\packages\microsoft.direct3d.dxc\1.10.2611.19\build\native\bin\x64\dxc.exe" -dumpbin bin\Release\Shaders\Numbers.cso</code></pre>
+<p>長い出力の中から、命令の部分を抜き出します。行末の説明は省きました。</p>
+<pre class="out"><code>define void @main() {
+  %1 = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, …)
+  %2 = call i32 @dx.op.threadId.i32(i32 93, i32 0)
+  %3 = shl i32 %2, 1
+  %4 = or i32 %3, 1
+  %5 = call %dx.types.Handle @dx.op.annotateHandle(i32 216, …)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %5, i32 %2, i32 0, i32 %4, …)
+  ret void
+}</code></pre>
+<p>全部は読めなくてかまいません。<code>%3</code>と<code>%4</code>に注目してください。</p>
+<ul>
+<li><code>id.x * 2</code>は、<code>shl</code>（左へ1ビットずらす）になりました。</li>
+<li><code>+ 1</code>は、<code>or</code>になりました。2倍した数は必ず偶数なので、最下位のビットを1にするのと同じです。</li>
+</ul>
+<p>DXCは、最適化もしています。そして、どのGPUのことも出てきません。これが「共通の形式」です。</p>
+
+<h3 id="observe-pdb">4.2 PDBの中身</h3>
+<p>同じコマンドで、<code>.pdb</code>も表示できます。筆者が調べると、次のものが入っていました。</p>
+<ul>
+<li>命令ごとの、元のソースの行と列（<code>; line:8 col:5</code>）</li>
+<li>HLSLのソースの全文</li>
+<li><strong>ソースファイルの絶対パス</strong></li>
+</ul>
+<div class="warn"><p><strong>PDBは、アプリと一緒に配らないでください。</strong>ソースの全文と、ユーザー名を含みうるパスが入っています。捨てずに、手元に保管します。運用の仕方は第47章で扱います。</p></div>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td><code>Numbers.cso</code>の大きさ（Debug／Release）</td><td>3,204／3,128バイト</td><td><input aria-label="csoの大きさ" data-save="size"></td></tr>
+<tr><td>PDBの大きさ（Release）</td><td>6,144バイト</td><td><input aria-label="PDBの大きさ" data-save="pdbsize"></td></tr>
+<tr><td>DXCの版（<code>dxc.exe --version</code>）</td><td>1.10.2611.19</td><td><input aria-label="DXCの版" data-save="dxc"></td></tr>
+</table></div>
+
+<h3 id="observe-name">4.3 PDBの名前</h3>
+<p>PDBの名前は、中身から計算したハッシュです。シェーダーを変えれば、名前も変わります。古いPDBは消えずに残り、上書きされません。</p>
+<p>面倒に見えますが、利点があります。過去のビルドで起きたクラッシュでも、名前で正しいPDBを探せるのです。PIXも、この名前で探すことを勧めています。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者が実際に試した結果です。GPUは使いません。終わったら元に戻してください。</p>
+
+<h3 id="break-hlsl">5.1 HLSLを間違える</h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>エラー（番号とプロジェクト名は省略）</th></tr>
+<tr><td>末尾の<code>;</code>を消す</td><td><code>Numbers.hlsl(8,32): expected ';' after expression</code></td></tr>
+<tr><td><code>Outptu</code>と打ち間違える</td><td><code>Numbers.hlsl(8,5): use of undeclared identifier 'Outptu'; did you mean 'Output'?</code></td></tr>
+<tr><td><code>uint2 value = id;</code>と書く</td><td><code>Numbers.hlsl(8,11): implicit truncation of vector type [-Werror,-Wconversion]</code></td></tr>
+<tr><td><code>numthreads(64, 64, 1)</code>にする</td><td><code>Numbers.hlsl(5,2): Group size of 4096 (64 * 64 * 1) is outside of valid range [1..1024] …</code></td></tr>
+</table></div>
+<p>どれも、C++のエラーと同じようにビルドを止めてくれます。3つ目は、本来は警告です。3つの値を2つの入れ物に入れ、1つが黙って捨てられます。<code>-WX</code>のおかげで、見逃さずに済みました。</p>
+
+<h3 id="break-file">5.2 ファイルを壊す</h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>アプリの表示</th></tr>
+<tr><td><code>Numbers.cso</code>を消す</td><td><code>シェーダーを開けません: …\Shaders\Numbers.cso</code></td></tr>
+<tr><td>先頭の1,000バイトだけ残す</td><td><code>コンパイル済みのシェーダーではないか、壊れています</code></td></tr>
+<tr><td>PDBを消す</td><td><code>PDB         : 34d1953970d2dfea00da127cbdc53433.pdb (見つかりません)</code></td></tr>
+</table></div>
+<p>PDBがなくても、アプリは動き続けます。動作には必要ないためです。</p>
+
+<h3 id="break-hash">5.3 1ビットだけ変える</h3>
+<p>大きさを変えずに、DXILの1ビットだけを反転させました。本書の検査は通り抜けます。そこで、第8章で使う<code>CreateComputePipelineState</code>に渡してみました。</p>
+<pre class="out"><code>[D3D12 エラー ID=322] ID3D12Device::CreateComputeShader: Compute Shader is corrupt or in an unrecognized format.</code></pre>
+<p>結果は0x80070057で、失敗です。ランタイムがハッシュを計算し直し、記録された値と比べているからです（6.2節）。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 2回目の変換は、いつ起きるのか</summary>
+<p>ドライバーは、<strong>パイプラインステートオブジェクト（PSO）</strong>を作るときに、DXILを専用の命令へ変換します。 <span class="tag">NVIDIA公開情報</span> PSOは第8章で説明します。</p>
+<p>筆者は、毎回違う内容のシェーダーを作り、PSOの作成時間をReleaseで測りました。3回の範囲です（うち1回は、ほかのビルドと並行しました）。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>シェーダー</th><th>初めて</th><th>同じアプリで2回目</th><th>アプリを起動し直した後</th></tr>
+<tr><td>短い（この章のものとほぼ同じ）</td><td>3.2〜9.8ミリ秒</td><td>0.22〜0.26ミリ秒</td><td>0.30〜0.38ミリ秒</td></tr>
+<tr><td>長い（数学関数を多数展開）</td><td><strong>328〜384ミリ秒</strong></td><td>0.40〜0.47ミリ秒</td><td>0.54〜0.60ミリ秒</td></tr>
+</table></div>
+<p>長いシェーダーでは、初回だけ桁違いに時間がかかりました。60fpsの1フレームは約16.7ミリ秒です。遊んでいる最中にこれが起きれば、画面が止まって見えます。</p>
+<p>起動し直しても速いのは、変換の結果がディスクに残るためと考えられます。 <span class="tag">測定からの推測</span> NVIDIAの資料にも、ドライバーが管理するディスクキャッシュが登場します。Microsoftによれば、こうしたキャッシュは、ドライバーを更新すると使えなくなります。</p>
+<div class="note"><p>開発中のPCでは、2回目以降の速い結果ばかりを見がちです。利用者が最初に体験するのは、いちばん左の列です。対策は第42章で扱います。</p></div>
+</details>
+
+<details class="deep"><summary>6.2 検証とハッシュ</summary>
+<p>DXILは、LLVMの形式なら何でもよいわけではありません。DXCは、出力が決まりを守っているかを<strong>バリデーター（validator）</strong>で調べ、合格したものにハッシュを書き込みます。ランタイムは、同じ計算をして比べます。 <span class="tag">仕様</span></p>
+<p>これは、壊れたデータを見つける仕組みです。Microsoftは、セキュリティのための機能ではないと明言しています。悪意のある改ざんは防げません。</p>
+</details>
+
+<details class="deep"><summary>6.3 GPUの世代とシェーダーモデル</summary>
+<p>DXILは共通ですが、使えるシェーダーモデルの上限は、GPUとドライバーで決まります。第3章の<code>Shader Model</code>の行で確かめられます。</p>
+<div class="scroll"><table>
+<tr><th>世代</th><th>最大のシェーダーモデル</th></tr>
+<tr><td>Ampere（RTX 3080 Ti、ドライバー621.47）</td><td>6.9 <span class="tag">測定</span></td></tr>
+<tr><td>Turing、Ada、Blackwell</td><td><span class="tag no">未確認</span></td></tr>
+</table></div>
+<p>基準の6.6に対応していれば、第49章までのシェーダーは同じDXILで動かせる見込みです。それより新しい機能は、使う章で対応を確認します。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>実行時に<code>dxcompiler.dll</code>でコンパイルする</td><td>アプリを動かしたまま、シェーダーを直せる</td><td>間違いが実行するまで分からない。約22MBのDLLも配ることになる</td></tr>
+<tr><td>バイト列をC++のヘッダーに埋め込む</td><td>ファイルを読まなくて済む</td><td>シェーダーを変えるたびに、C++のビルドも必要になる</td></tr>
+<tr><td>PDBをDXILの中に入れたままにする（<code>-Qembed_debug</code>）</td><td>ファイルが1つで済む</td><td>配るファイルにソースが入ってしまう</td></tr>
+<tr><td>小さいPDBを作る（<code>-Zs</code>）</td><td>容量が減る</td><td>PIXでのシェーダーのデバッグが、そのままではできない</td></tr>
+<tr><td>従来のコンパイラー（FXC）</td><td>古い資料が多い</td><td>シェーダーモデル5.1まで。NVIDIAは、余分な変換で作成時間が増えると説明している</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>Shaders</code>フォルダーに<code>.cso</code>と<code>.pdb</code>がある</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>PDBの行に「あり」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>DXILを表示し、<code>shl</code>と<code>or</code>を見つけた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>変換が2段階に分かれている理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>PDBを配ってはいけない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>NU1010で止まる</td><td>DXCの版が<code>Directory.Packages.props</code>にない</td><td>3.1節の1行があるかを見る</td></tr>
+<tr><td><code>fxc.exe" が無効です</code>（MSB6004）</td><td>シェーダーモデルが5.1以下になっている</td><td><code>ShaderModel</code>が6.6かを見る</td></tr>
+<tr><td><code>no output provided for debug</code>の警告</td><td>PDBの出力先がDXCに渡っていない</td><td><code>AdditionalOptions</code>の<code>-Fd</code>を見る。Visual Studioの「プログラム データベース」の欄に書いても、筆者の環境ではDXCに渡りませんでした</td></tr>
+<tr><td>シェーダーを開けない</td><td>出力先が違う</td><td><code>ObjectFileOutput</code>と、エラーに出たパスを比べる</td></tr>
+<tr><td>PDBが「見つかりません」</td><td>PDBだけを消した、または<code>.cso</code>だけをコピーした</td><td>表示された名前のファイルを探す。なければリビルドする</td></tr>
+<tr><td>ID=322のエラー</td><td><code>.cso</code>が壊れている</td><td>リビルドして、読み込んだバイト数とファイルの大きさを比べる</td></tr>
+<tr><td>PDBがいくつもある</td><td>シェーダーを変えるたびに増える</td><td>異常ではない。アプリが表示した名前が、今のもの</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>HLSLは、DXCがDXILに変え、ドライバーがGPU専用の命令に変えます。</li>
+<li>1回目はビルド時、2回目は利用者のPCで起きます。</li>
+<li>PDBはReleaseでも作り、手元に残します。配布はしません。</li>
+<li>2回目の変換は、初回だけ長くかかることがあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>荷物を運ぶ道と、GPUのプログラムがそろいました。次の第8章では、いよいよシェーダーをGPUで動かします。書いた値を、第6章のリードバックでCPUに持ち帰ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst">DirectX Intermediate Language</a>（DXCの文書）: DXILの設計</li>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/SourceLevelDebuggingHLSL.rst">Source Level Debugging with HLSL</a>（DXCの文書）: <code>-Zi</code>、<code>-Fd</code>、<code>ILDN</code></li>
+<li><a href="https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/ReleaseNotes.md">DXCのリリースノート</a>、<a href="https://www.nuget.org/packages/Microsoft.Direct3D.DXC">Microsoft.Direct3D.DXC</a>（NuGet）: 版</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-part1">Compiling shaders</a>（Microsoft Learn）: Visual Studioでのコンパイルと拡張子</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/HLSL_ShaderModel6_6.html">HLSL Shader Model 6.6</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/pix/using-automatic-shader-pdb-resolution-in-pix/">Using automatic shader PDB resolution in PIX</a>（PIX on Windows）: PDBの名前と小さいPDB</li>
+<li><a href="https://devblogs.microsoft.com/directx/open-sourcing-dxil-validator-hash/">Open Sourcing DXIL Validator Hash</a>、<a href="https://devblogs.microsoft.com/directx/introducing-advanced-shader-delivery/">Introducing Advanced Shader Delivery</a>（DirectX Developer Blog）: 検証、ドライバーの変換とキャッシュ</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-pipeline-state-objects/">Advanced API Performance: Pipeline State Objects</a>（NVIDIA Developer）: 変換が起きる時期、FXCの欠点</li>
+</ul>

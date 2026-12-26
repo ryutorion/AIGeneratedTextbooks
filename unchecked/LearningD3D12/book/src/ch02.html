@@ -1,0 +1,451 @@
+<header>
+<h1>第2章 ウィンドウ</h1>
+<p class="lead">絵を出す場所を作り、アプリを動かし続け、きれいに終わらせます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>この章を終えると、描画領域が1280×720の黒いウィンドウが開きます。閉じるボタンを押すと、アプリは終了コード0で終わります。</p>
+<p>コンソールには、第1章の6行に続けて次の表示が出ます。</p>
+<pre class="out"><code>DPI認識       : PerMonitorV2
+DPI           : 96 (100%)
+描画領域      : 1280 x 720
+フレーム数    : 257 (6.1秒)
+最長の間隔    : 32.2ミリ秒</code></pre>
+<p>これは筆者の環境での実際の出力です。下の2行は、ウィンドウを閉じたときに出ます。数値は動かすたびに変わります。</p>
+<p>ウィンドウが黒いのは、まだGPUで何も描いていないからです。この章で作るのは、描く場所と、描き続けるための繰り返しです。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch01.html">第1章 開発環境</a>。その完成コードに変更を加えていきます。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜4と完成コードの、DebugとRelease。すべて実行し、ウィンドウを閉じて終了コード0になることも確かめました</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>なし。デバッグレイヤーを第3章で有効にするまで、この段階には達しません</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>拡大率が100%以外のモニターでの表示、手でウィンドウを動かす操作、Visual Studioとタスクマネージャーの画面</td></tr>
+</table></div>
+<p>根拠の印（<span class="tag">仕様</span><span class="tag">NVIDIA公開情報</span><span class="tag">測定</span>）の意味は、第1章と同じです。</p>
+
+<h2 id="concept">2. 概念: ウィンドウは「呼ばれる」プログラム</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第1章のアプリは、上から下へ1回実行されて終わりました。レンダラーは違います。利用者が閉じるまで、絵を出し続けます。</p>
+<p>すると、2つの仕事を両立させる必要が生まれます。</p>
+<ul>
+<li><strong>Windowsに応える</strong>: 移動、サイズ変更、キー入力、終了。いつ来るかは分かりません。</li>
+<li><strong>描き続ける</strong>: 何も起きなくても、次の絵を作り続けます。</li>
+</ul>
+<p>片方だけに気を取られると、もう片方が止まります。両立の仕組みが、この章の中心であるメッセージループです。</p>
+
+<h3 id="message">2.2 メッセージとキュー</h3>
+<p>Windowsは、起きたことを<strong>メッセージ（message）</strong>という小さなデータで伝えます。種類を表す番号と、<code>wParam</code>、<code>lParam</code>という2つの付加情報からなります。</p>
+<p>受け取るのは、アプリが用意する<strong>ウィンドウプロシージャ（window procedure）</strong>という関数です。アプリがWindowsを呼ぶだけでなく、Windowsもアプリを呼びます。</p>
+<p>届き方は2通りあります。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 330" role="img" aria-labelledby="f1t"><title id="f1t">メッセージの2つの経路。ポストされたものはキューを経てループが取り出し、センドされたものは直接ウィンドウプロシージャに届く</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="40" width="170" height="250" rx="5"/><text x="36" y="66" class="b">Windows</text><text x="36" y="112">キー、マウス</text><text x="36" y="134">描き直しの要求</text><text x="36" y="238">破棄の通知</text><text x="36" y="260">サイズの変更</text>
+<path class="dash" d="M244 20V312"/><text x="256" y="30" class="t">ここから右はアプリのスレッド</text>
+<rect class="box" x="260" y="86" width="160" height="60" rx="5"/><text x="276" y="111" class="b">メッセージキュー</text><text x="276" y="133" class="t">スレッドごとに1つ</text>
+<rect class="hot" x="500" y="86" width="180" height="60" rx="5"/><text x="516" y="111" class="b">メッセージループ</text><text x="516" y="133" class="t">取り出して配る</text>
+<rect class="hot" x="500" y="218" width="180" height="60" rx="5"/><text x="516" y="243" class="b">ウィンドウ</text><text x="516" y="264" class="b">プロシージャ</text>
+<g class="ar" marker-end="url(#a1)"><path d="M190 116H258"/><path d="M420 116H498"/><path d="M590 146V216"/><path d="M190 248H498"/></g>
+<text x="196" y="104" class="t">ポスト</text><text x="428" y="104" class="t">取り出す</text><text x="602" y="186" class="t">配る</text><text x="290" y="238" class="t">センド（キューを通らない）</text>
+</svg></div><figcaption>図2-1 メッセージの2つの経路。どちらも、最後はウィンドウプロシージャに届きます。</figcaption></figure>
+<ul>
+<li><strong>ポスト（post）</strong>されたメッセージは、キューに並びます。アプリが取り出すまで処理されません。</li>
+<li><strong>センド（send）</strong>されたメッセージは、キューを通らず、ウィンドウプロシージャに直接届きます。</li>
+</ul>
+<p>キューは、ウィンドウごとではなくスレッドごとにあります。ウィンドウ宛ての入力は、<strong>そのウィンドウを作ったスレッド</strong>のキューに入ります。取り出すのも、同じスレッドの仕事です。 <span class="tag">仕様</span></p>
+<p>取り出しを数秒間やめると、Windowsは「応答なし」と判断し、代わりの偽のウィンドウ（ゴーストウィンドウ）に差し替えます。 <span class="tag">仕様</span></p>
+
+<h3 id="loop">2.3 2種類の取り出し方</h3>
+<div class="scroll"><table>
+<tr><th>関数</th><th>キューが空のとき</th><th>向いているアプリ</th></tr>
+<tr><td><code>GetMessageW</code></td><td>届くまで眠る</td><td>入力があったときだけ動けばよいもの。エディターなど</td></tr>
+<tr><td><code>PeekMessageW</code></td><td>すぐに戻る</td><td>入力がなくても動き続けるもの。ゲームやレンダラー</td></tr>
+</table></div>
+<p>本書では、まず<code>GetMessageW</code>で正しく終わるウィンドウを作ります。その後、<code>PeekMessageW</code>に切り替えます。</p>
+<p>切り替えた後の1回の繰り返しを、<strong>フレーム（frame）</strong>と呼びます。1フレームで1枚の絵を作ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">CPUの行では、メッセージ処理、フレームの仕事、待機が繰り返される。GPUの行に仕事はない</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="14" y="76">CPU</text><text x="14" y="156">GPU</text>
+<text x="70" y="30" class="b">フレーム1</text><text x="376" y="30" class="b">フレーム2</text><path class="dash" d="M368 16V180"/>
+<rect class="hot" x="70" y="46" width="84" height="52" rx="5"/><text x="80" y="68" class="t">メッセージ</text><text x="80" y="87" class="t">をすべて処理</text>
+<rect class="box" x="160" y="46" width="74" height="52" rx="5"/><text x="170" y="77" class="t">絵を作る</text>
+<rect x="240" y="46" width="122" height="52" rx="5" class="dash"/><text x="276" y="77" class="t">眠って待つ</text>
+<rect class="hot" x="376" y="46" width="84" height="52" rx="5"/><text x="386" y="68" class="t">メッセージ</text><text x="386" y="87" class="t">をすべて処理</text>
+<rect class="box" x="466" y="46" width="74" height="52" rx="5"/><text x="476" y="77" class="t">絵を作る</text>
+<rect x="546" y="46" width="122" height="52" rx="5" class="dash"/><text x="582" y="77" class="t">眠って待つ</text>
+<path class="dash" d="M70 151H680"/><text x="150" y="142" class="t">仕事なし。最初の仕事は第5章で送ります</text>
+<path class="ar" marker-end="url(#a2)" d="M70 194H680"/><text x="640" y="214" class="t">時間</text>
+</svg></div><figcaption>図2-2 この章で完成する繰り返し。「絵を作る」は、まだ中身がありません。幅は実際の時間の比ではありません。</figcaption></figure>
+
+<h3 id="quit">2.4 終了は3段階で進む</h3>
+<p>閉じるボタンを押しても、アプリはすぐには終わりません。3つのメッセージが順に届きます。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 350" role="img" aria-labelledby="f3t"><title id="f3t">閉じるボタンからWM_CLOSE、DestroyWindow、WM_DESTROY、PostQuitMessage、WM_QUIT、ループ終了の順に進む</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="30" y="16" width="250" height="44" rx="5"/><text x="46" y="44">閉じるボタン、Alt+F4</text>
+<rect class="hot" x="30" y="92" width="250" height="44" rx="5"/><text x="46" y="120" class="m">WM_CLOSE</text><text x="300" y="110" class="t">「閉じてよいか」。既定の処理が</text><text x="300" y="129" class="t">DestroyWindowを呼ぶ</text>
+<rect class="hot" x="30" y="168" width="250" height="44" rx="5"/><text x="46" y="196" class="m">WM_DESTROY</text><text x="300" y="186" class="t">「ウィンドウを破棄している」。</text><text x="300" y="205" class="t">自分でPostQuitMessageを呼ぶ</text>
+<rect class="hot" x="30" y="244" width="250" height="44" rx="5"/><text x="46" y="272" class="m">WM_QUIT</text><text x="300" y="262" class="t">「ループを抜けよ」。ウィンドウ宛てではないので、</text><text x="300" y="281" class="t">ウィンドウプロシージャには届かない</text>
+<text x="46" y="340" class="b">ループを抜け、mainから戻る</text>
+<g class="ar" marker-end="url(#a3)"><path d="M155 60V90"/><path d="M155 136V166"/><path d="M155 212V242"/><path d="M155 288V320"/></g>
+</svg></div><figcaption>図2-3 終了の流れ。ウィンドウの破棄と、アプリの終了は別の出来事です。</figcaption></figure>
+<p><strong>ウィンドウが消えることと、アプリが終わることは別です。</strong>2つをつなぐのは、アプリの作者が書く<code>PostQuitMessage</code>です。忘れるとどうなるかは、5.1節で確かめます。</p>
+
+<h3 id="dpi">2.5 DPIと物理ピクセル</h3>
+<p>4Kのノートパソコンで文字を等倍で表示すると、小さすぎて読めません。そこでWindowsには、150%や200%という拡大率の設定があります。この拡大率は<strong>DPI（dots per inch）</strong>という数値で表され、96が100%、144が150%です。</p>
+<p>問題は、だれが拡大するかです。アプリは、自分のDPIへの対応をWindowsに宣言します。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 300" role="img" aria-labelledby="f4t"><title id="f4t">DPI非対応のアプリは小さく描いた絵をWindowsが拡大する。対応アプリは最初から大きく描く</title>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="26" class="b">宣言しないアプリ</text><text x="20" y="176" class="b">Per-Monitor V2を宣言したアプリ</text>
+<rect class="box" x="20" y="44" width="150" height="84" rx="4"/><text x="36" y="82">1280×720</text><text x="36" y="104" class="t">アプリが描く</text>
+<path class="ar" marker-end="url(#a4)" d="M170 86H318"/><text x="182" y="76" class="t">Windowsが拡大</text>
+<rect class="bad" x="320" y="34" width="190" height="106" rx="4"/><text x="336" y="82">1920×1080で表示</text><text x="336" y="104" class="t">1画素が引き伸ばされる</text><text x="526" y="92" class="t">ぼやける</text>
+<rect class="hot" x="20" y="188" width="190" height="106" rx="4"/><text x="36" y="236">1920×1080</text><text x="36" y="258" class="t">アプリが描く</text>
+<path class="ar" marker-end="url(#a4)" d="M210 241H318"/><text x="226" y="231" class="t">そのまま</text>
+<rect class="hot" x="320" y="188" width="190" height="106" rx="4"/><text x="336" y="236">1920×1080で表示</text><text x="526" y="246" class="t">くっきりする</text>
+</svg></div><figcaption>図2-4 拡大率150%のモニターで、同じ大きさに見せる2つの方法。</figcaption></figure>
+<p>宣言しないアプリには、WindowsがDPIは96だと伝えます。アプリが小さく描いた絵を、Windowsが後から引き伸ばします。 <span class="tag">仕様</span></p>
+<p>レンダラーにとって、これは困ります。1画素単位で正しく描いたつもりの絵が、最後にぼやけるからです。画素数を1つ間違えたのか、引き伸ばされたのかも区別できません。</p>
+<p>そこで本書は、<strong>Per-Monitor V2</strong>を宣言します。モニターごとの本当のDPIを受け取り、Windowsによる引き伸ばしを受けない方式です。ウィンドウが別のDPIのモニターへ移ると、<code>WM_DPICHANGED</code>が届きます。 <span class="tag">仕様</span></p>
+
+<h3 id="layers">2.6 4つの層で整理する</h3>
+<p>この章で相手にするのはD3D12ではなく、Windowsのウィンドウ管理です。2層目を読み替えて整理します。</p>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>ウィンドウクラスを登録し、「このウィンドウ宛てのメッセージは、この関数で受ける」と約束する</td></tr>
+<tr><td>Windows</td><td>出来事をメッセージに変え、作成したスレッドへ届ける。応答がなければゴーストに差し替える</td></tr>
+<tr><td>GPU</td><td>アプリからの仕事は発生しない</td></tr>
+<tr><td>観測</td><td>フレーム数、フレームの間隔、終了コードを表示して確かめる</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch01</code>を<code>code\ch02</code>へ複製して始めます。<code>bin</code>と<code>obj</code>は複製しなくて構いません。コードの色付きの行は、前のステップからの変更です。ステップ1では、第1章の完成コードからの変更を示します。</p>
+<p>ビルドと実行の手順は、第1章と同じです。Developer PowerShellを使います。</p>
+<pre class="out"><code>msbuild Renderer.slnx -restore -p:Configuration=Debug -p:Platform=x64
+.\bin\Debug\Renderer.exe</code></pre>
+
+<h3 id="step1">3.1 ステップ1: 失敗を伝える部品を作る</h3>
+<p>第1章では、<code>HRESULT</code>の検査が1か所だけでした。これからは何十か所にもなります。先に部品にまとめます。</p>
+<p>ソリューションは第1章と同じです。</p>
+<!--code step1/Renderer.slnx-->
+<p>プロジェクトには、新しいヘッダーを1つ足します。</p>
+<!--code step1/Renderer.vcxproj-->
+<p><code>Error.h</code>を新しく作ります。</p>
+<!--code step1/Error.h-->
+<p>ポイントは3つです。</p>
+<ul>
+<li><strong>呼び出した場所が分かる</strong>: 既定の引数に書いた<code>std::source_location::current()</code>は、<em>呼び出し側</em>の位置を返します。マクロを使わずに、ファイル名と行番号を残せます。</li>
+<li><strong>2種類の失敗を同じ形で出す</strong>: Win32のAPIの多くは、<code>HRESULT</code>を返しません。失敗の理由は<code>GetLastError</code>で取ります。その番号を<code>HRESULT_FROM_WIN32</code>で変換し、表示をそろえます。</li>
+<li><strong>理由はすぐに取る</strong>: <code>GetLastError</code>の値は、次のAPI呼び出しで上書きされることがあります。失敗を見つけたら、最初に<code>ThrowLastError</code>を呼びます。 <span class="tag">仕様</span></li>
+</ul>
+<p>例外を使うのは、初期化の途中のどこで失敗しても、作ったものがデストラクターで片付くからです。戻り値で伝える案との比較は、6.5節にあります。</p>
+<p><code>main.cpp</code>は、第1章の処理を<code>PrintRuntime</code>に移し、例外を<code>main</code>で受けます。</p>
+<!--code step1/main.cpp-->
+<p>実行すると、第1章と同じ6行が表示されます。見た目を変えずに中を整理できたことを、ここで確かめます。</p>
+
+<h3 id="step2">3.2 ステップ2: 開いて、正しく終わる</h3>
+<p><code>Window</code>クラスを作ります。プロジェクトに2つのファイルを足します。</p>
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/Window.h-->
+<!--code step2/Window.cpp-->
+<!--code step2/main.cpp-->
+<h4>ウィンドウクラスの値</h4>
+<p>ウィンドウを作る前に、共通の性質を<strong>ウィンドウクラス（window class）</strong>として登録します。C++のクラスとは無関係です。</p>
+<div class="scroll"><table>
+<tr><th>メンバー</th><th>値</th><th>理由</th></tr>
+<tr><td><code>cbSize</code></td><td><code>sizeof(WNDCLASSEXW)</code></td><td>構造体の版をWindowsに伝えるための決まりです</td></tr>
+<tr><td><code>style</code></td><td><code>CS_HREDRAW | CS_VREDRAW</code></td><td>幅か高さが変わったら、全体を描き直す対象にします</td></tr>
+<tr><td><code>hCursor</code></td><td><code>IDC_ARROW</code></td><td>ウィンドウの上での、カーソルの形を決めます</td></tr>
+<tr><td><code>hbrBackground</code></td><td><code>BLACK_BRUSH</code></td><td>D3D12で描き始めるまでの仮の背景です。塗るのはWindowsです</td></tr>
+</table></div>
+<p><code>CreateWindowExW</code>の位置に<code>CW_USEDEFAULT</code>を渡すと、Windowsが場所を選びます。<code>WS_OVERLAPPEDWINDOW</code>は、タイトルバー、枠、最小化ボタンなどを備えた普通のウィンドウです。</p>
+<h4>C++のオブジェクトと結び付ける</h4>
+<p>ウィンドウプロシージャは、Windowsから呼ばれる普通の関数です。<code>this</code>は渡ってきません。どの<code>Window</code>宛てかを、自分で調べる必要があります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f5t"><title id="f5t">Windowsが管理するウィンドウのGWLP_USERDATAがWindowオブジェクトのアドレスを持ち、Windowオブジェクトのhwnd_がウィンドウを指す</title>
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="30" y="26" class="t">Windowsが管理するメモリ</text><text x="410" y="26" class="t">アプリのメモリ（mainのスタック）</text><path class="dash" d="M350 14V206"/>
+<rect class="box" x="30" y="40" width="260" height="156" rx="5"/><text x="46" y="66" class="b">ウィンドウ</text><text x="46" y="98" class="t">位置、大きさ、スタイル</text>
+<rect class="hot" x="46" y="136" width="228" height="42" rx="4"/><text x="60" y="162" class="m">GWLP_USERDATA</text>
+<rect class="box" x="410" y="40" width="260" height="156" rx="5"/><text x="426" y="66" class="b">Windowオブジェクト</text>
+<rect class="hot" x="426" y="82" width="228" height="42" rx="4"/><text x="440" y="108" class="m">hwnd_</text>
+<path class="ar" marker-end="url(#a5)" d="M426 103H292"/><path class="ar" marker-end="url(#a5)" d="M274 157H408"/><text x="300" y="94" class="t">ハンドル</text><text x="296" y="148" class="t">アドレス</text>
+</svg></div><figcaption>図2-5 互いに相手を指す2つの値。Windowオブジェクトが別の場所へ移ると、左から右への矢印が切れます。</figcaption></figure>
+<p>手順は次のとおりです。 <span class="tag">仕様</span></p>
+<ol>
+<li><code>CreateWindowExW</code>の最後の引数に<code>this</code>を渡します。</li>
+<li>作成の途中で届く<code>WM_NCCREATE</code>から、それを取り出します。</li>
+<li><code>GWLP_USERDATA</code>という、アプリが自由に使える場所に保存します。</li>
+</ol>
+<p><code>Window</code>の複製と移動を禁止したのは、アドレスが変わると困るからです。</p>
+<p>筆者が記録したところ、最初に届いたのは<code>WM_NCCREATE</code>ではなく、<code>WM_GETMINMAXINFO</code>でした。 <span class="tag">測定</span> この時点では、保存した値がまだありません。<code>nullptr</code>の検査が必要なのは、このためです。</p>
+<h4>終了の処理</h4>
+<p><code>WM_CLOSE</code>は扱っていません。既定の処理（<code>DefWindowProcW</code>）が<code>DestroyWindow</code>を呼ぶので、それで足ります。</p>
+<p><code>WM_NCDESTROY</code>では、互いの矢印を両方とも切ります。その後で<code>Window</code>のデストラクターが動いても、破棄済みのウィンドウに触れません。</p>
+<p><code>main</code>の戻り値は、<code>WM_QUIT</code>の<code>wParam</code>です。これは<code>PostQuitMessage</code>に渡した値です。</p>
+<h4>GetMessageWの戻り値</h4>
+<p>型は<code>BOOL</code>ですが、返る値は3通りあります。0は<code>WM_QUIT</code>、-1は失敗、それ以外はメッセージです。<code>while (GetMessageW(...))</code>と書くと、失敗を成功と誤ります。 <span class="tag">仕様</span></p>
+<p>実行すると、黒いウィンドウが開きます。閉じるボタンで終わらせ、終了コードを見てください。</p>
+<pre class="out"><code>$LASTEXITCODE</code></pre>
+<p>0なら成功です。</p>
+
+<h3 id="step3">3.3 ステップ3: DPIと描画領域の大きさ</h3>
+<p>ステップ2には、2つの不正確さがあります。DPIを宣言していないことと、1280×720が<strong>枠を含む</strong>大きさであることです。</p>
+<p>枠の内側を<strong>クライアント領域（client area）</strong>と呼びます。絵を描けるのはここだけなので、大きさはクライアント領域で指定したいところです。</p>
+<p>まず、DPIへの対応をマニフェスト（manifest）で宣言します。EXEに埋め込まれ、起動時にWindowsが読む設定です。</p>
+<!--code step3/app.manifest-->
+<p>関数（<code>SetProcessDpiAwarenessContext</code>）でも宣言できますが、Microsoftはマニフェストを勧めています。関数の場合、ウィンドウを1つでも作った後では間に合いません。 <span class="tag">仕様</span></p>
+<!--code step3/Renderer.vcxproj-->
+<!--code step3/Window.h-->
+<!--code step3/Window.cpp-->
+<!--code step3/main.cpp-->
+<h4>作ってから大きさを決める</h4>
+<p>枠の太さはDPIで変わります。ところが、どのモニターに開くかは、Windowsが決めるまで分かりません。モニターごとにDPIが違えば、先に計算できないのです。</p>
+<p>そこで、次の順にしました。非表示なので、途中の大きさは見えません。</p>
+<ol>
+<li>非表示のまま作る（<code>WS_VISIBLE</code>を付けない）</li>
+<li><code>GetDpiForWindow</code>で、そのウィンドウのDPIを調べる</li>
+<li><code>AdjustWindowRectExForDpi</code>で、枠を足した大きさを計算する</li>
+<li><code>SetWindowPos</code>で大きさを変え、<code>ShowWindow</code>で見せる</li>
+</ol>
+<p><code>AdjustWindowRectExForDpi</code>の第3引数はメニューの有無、第4引数は拡張スタイルです。どちらも、<code>CreateWindowExW</code>に渡した値と合わせます。</p>
+<h4>WM_SIZE</h4>
+<p>クライアント領域の大きさが変わると届きます。最小化でも届きますが、そのときの大きさは使いません。大きさが0の描画先は作れないためです。描画先をサイズ変更に追従させる処理は、第14章で説明します。</p>
+<h4>WM_DPICHANGED</h4>
+<p><code>lParam</code>は、Windowsが勧める新しい位置と大きさを指します。その値で<code>SetWindowPos</code>を呼べば、別のモニターに移しても見た目の大きさが保たれます。 <span class="tag">仕様</span></p>
+<p>その結果、<strong>画素数は変わります</strong>。1280×720のウィンドウを150%のモニターへ移すと、約1920×1080になります。描く画素は2.25倍です。性能を比べるときは、描画領域の表示が同じことを必ず確かめてください。</p>
+<p>筆者のモニターは2台とも100%です。そこで、筆者は自分のウィンドウに<code>WM_DPICHANGED</code>を送る一時的なコードで、処理が動くことを確かめました。DPIは144に、大きさは指示した値に変わりました。 <span class="tag">測定</span> 本物のモニターでの動作は<span class="tag no">未確認</span>です。</p>
+
+<h3 id="step4">3.4 ステップ4: 描き続けるループにする</h3>
+<p>最後に、入力がなくてもフレームが進むようにします。<code>RunMessageLoop</code>を2つの関数に分け、繰り返しは<code>main.cpp</code>側に置きます。フレームの中身は、これから章ごとに増えていくからです。</p>
+<p><code>Renderer.vcxproj</code>、<code>Error.h</code>、<code>app.manifest</code>は変わりません。</p>
+<!--code step4/Window.h-->
+<!--code step4/Window.cpp-->
+<!--code step4/main.cpp-->
+<h4>1フレームの前にキューを空にする</h4>
+<p><code>PumpMessages</code>は、<code>while</code>でキューが空になるまで処理します。1フレームに1件ずつでは、マウスを速く動かしたときに処理が追い付かず、入力が遅れて見えるおそれがあります。</p>
+<p>第2引数の<code>nullptr</code>は、「このスレッドのすべてのウィンドウ」の意味です。<code>hwnd_</code>を渡してはいけません。<code>WM_QUIT</code>はウィンドウ宛てではないうえ、破棄した後の<code>hwnd_</code>は無効だからです。</p>
+<h4>眠って待つ</h4>
+<p>まだ描くものがないので、1フレームは一瞬で終わります。待たずに回すと、CPUの1コアを使い切ります（5.5節）。</p>
+<p><code>MsgWaitForMultipleObjectsEx</code>は、時間が過ぎるか、メッセージが届くまで眠ります。<code>Sleep</code>と違い、入力があればすぐに起きます。</p>
+<p>引数の<code>MWMO_INPUTAVAILABLE</code>は、「すでに見たが、まだ取り出していない入力」でも起きる指定です。付けないと、残ったメッセージがあるのに眠り続けることがあります。 <span class="tag">仕様</span></p>
+<p>16ミリ秒は、毎秒60フレームの間隔（約16.7ミリ秒）に近い値として選びました。正確な間隔ではありません。第9章で画面への提示を始めたら、画面の更新に合わせて待つ方法に置き換えます。</p>
+<h4>最小化のときは止まる</h4>
+<p>見えないウィンドウのために描くのは無駄です。最小化されていたら、時間を<code>INFINITE</code>にして、次のメッセージまで眠ります。止まっていた時間を「最長の間隔」に含めないよう、<code>previous</code>も更新します。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測: ループの様子を見る</h2>
+
+<h3 id="observe-basic">4.1 何もしないとき</h3>
+<p>起動して5秒ほど待ち、閉じます。フレームの間隔が、頼んだ16ミリ秒より長いことに気付くはずです。筆者の環境では、最長で約32ミリ秒でした。 <span class="tag">測定</span></p>
+<p>Windowsの待ち時間には、タイマーの刻み（分解能）があります。待ち時間はその刻みに左右され、16ミリ秒ちょうどでは起きません。ゲームのフレームを単純な待ち時間で刻めない理由の1つです。</p>
+<p>メッセージが届くと早く目が覚めるので、フレーム数は増えます。何もしないと、筆者の環境では毎秒約42フレームでした。途中で400件のメッセージを送ると、8.2秒で650フレームになりました。毎秒42フレームなら約340のはずです。 <span class="tag">測定</span> マウスをウィンドウの上で動かしても、同じことが起きます。</p>
+
+<h3 id="observe-move">4.2 ウィンドウを動かしているとき</h3>
+<p>もう一度起動し、タイトルバーを2秒ほどつかんで動かしてから、閉じます。</p>
+<p>筆者は、移動モードに2秒間入れる操作をプログラムから行いました。結果は次のとおりです。 <span class="tag">測定</span></p>
+<pre class="out"><code>フレーム数    : 113 (4.0秒)
+最長の間隔    : 2013.5ミリ秒</code></pre>
+<p><strong>移動している間、フレームは1つも進んでいません。</strong>それでもウィンドウは滑らかに動きます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 230" role="img" aria-labelledby="f6t"><title id="f6t">移動中はDispatchMessageWの中でWindowsの別のループが回り、アプリのフレームが止まる</title>
+<defs><marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="14" y="44" class="t">アプリの</text><text x="14" y="62" class="t">ループ</text><text x="14" y="134" class="t">Windowsの</text><text x="14" y="152" class="t">ループ</text>
+<g class="box"><rect x="100" y="30" width="24" height="42" rx="3"/><rect x="132" y="30" width="24" height="42" rx="3"/><rect x="164" y="30" width="24" height="42" rx="3"/><rect x="580" y="30" width="24" height="42" rx="3"/><rect x="612" y="30" width="24" height="42" rx="3"/><rect x="644" y="30" width="24" height="42" rx="3"/></g>
+<rect class="bad" x="196" y="30" width="376" height="42" rx="3"/><text x="212" y="57" class="t">DispatchMessageWから戻らない（約2秒）</text>
+<rect class="hot" x="216" y="120" width="336" height="42" rx="3"/><text x="232" y="147" class="t">DefWindowProcWの中で移動を処理し続ける</text>
+<path class="ar" marker-end="url(#a6)" d="M206 72V141H214"/><path class="ar" marker-end="url(#a6)" d="M552 141H562V74"/>
+<path class="ar" marker-end="url(#a6)" d="M100 196H680"/><text x="640" y="218" class="t">時間</text>
+</svg></div><figcaption>図2-6 移動中のCPUの時間。すべて同じスレッドの上で起きています。</figcaption></figure>
+<p>原因は<code>DefWindowProcW</code>です。移動やサイズ変更が始まると、この関数の中で別のメッセージループ（モーダルループ）が回り、操作が終わるまで戻りません。 <span class="tag">仕様</span></p>
+<p>本書は、この停止を受け入れます。理由とほかの選択肢は、6.1節で比べます。</p>
+
+<h3 id="observe-user">4.3 あなたの環境で確かめる</h3>
+<p><span class="tag no">未確認</span> 次の項目は、手の操作や別のモニターが必要です。入力した内容は、このブラウザーの中にだけ保存されます。</p>
+<div class="scroll"><table>
+<tr><th>操作</th><th>期待すること</th><th>あなたの結果</th></tr>
+<tr><td>タイトルバーをつかんで2秒動かす</td><td>「最長の間隔」が、動かした時間に近い</td><td><input aria-label="移動したときの最長の間隔" data-save="move"></td></tr>
+<tr><td>枠をつかんで大きさを変える</td><td>手を離した後に、「描画領域」が1行出る</td><td><input aria-label="サイズ変更の結果" data-save="resize"></td></tr>
+<tr><td>最小化し、タスクマネージャーを見る</td><td><code>Renderer.exe</code>のCPUが0%に近い</td><td><input aria-label="最小化中のCPU" data-save="min"></td></tr>
+<tr><td>モニターの拡大率を150%にして起動する</td><td>DPIが144、描画領域は1280 x 720のまま</td><td><input aria-label="150パーセントでの表示" data-save="dpi"></td></tr>
+<tr><td>拡大率の違うモニターへ移す</td><td>描画領域の画素数が変わり、見た目の大きさは変わらない</td><td><input aria-label="別のDPIへ移した結果" data-save="dpi-move"></td></tr>
+<tr><td>Visual StudioでF5を押す</td><td>ウィンドウが開き、閉じると終了コード0</td><td><input aria-label="Visual Studioでの実行" data-save="f5"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.4 PIXとNsightはまだ使わない</h3>
+<p>第1章と同じ理由です。このアプリは、GPUに仕事を送っていません。PIXは第5章から使います。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下はすべて、筆者が実際に試した結果です。特に断らない限り、ステップ4の完成形を変えます。実験が終わったら元に戻してください。</p>
+
+<h3 id="break-quit">5.1 PostQuitMessageを消す: 見えないまま動き続ける</h3>
+<p><code>WM_DESTROY</code>の<code>PostQuitMessage(0);</code>を消し、ウィンドウを閉じます。</p>
+<p>ウィンドウは消えましたが、4秒待ってもプロセスは終わりませんでした。ループは、もう来ない<code>WM_QUIT</code>を待っています。</p>
+<p>症状は、忘れたころに現れます。コードを変えて次のビルドをすると、失敗しました。実行中のEXEは上書きできないからです。</p>
+<pre class="out"><code>LINK : fatal error LNK1168: cannot open …\Renderer.exe for writing (error code: 32)</code></pre>
+<p>コンソールでCtrl+Cを押すか、タスクマネージャーで終わらせてください。</p>
+
+<h3 id="break-paint">5.2 WM_PAINTを握りつぶす: 応答するのに進まない</h3>
+<p><code>HandleMessage</code>に、次の2行を足します。</p>
+<pre class="out"><code>    case WM_PAINT:
+        return 0;</code></pre>
+<pre class="out"><code>フレーム数    : 0 (6.1秒)
+最長の間隔    : 0.0ミリ秒</code></pre>
+<p>6秒間で、フレームは<strong>1つも</strong>進みませんでした。それでも「応答なし」にはならず、閉じるボタンも効きます。CPUは、5.0秒のうち4.7秒を使っていました。</p>
+<p><code>WM_PAINT</code>は、「描き直しが必要な領域」がある限り、何度でも届きます。領域を消す（有効にする）のは受け取った側の責任で、既定の処理はそれをしています。消さずに戻ると、キューがいつまでも空にならず、<code>PumpMessages</code>から戻れません。</p>
+<div class="warn"><p><strong>自分でメッセージを扱ったら、既定の処理がしていた仕事も引き受けることになります。</strong>何をしていたか分からないメッセージは、<code>DefWindowProcW</code>に渡してください。</p></div>
+
+<h3 id="break-hang">5.3 ループを止める: 応答なし</h3>
+<p><code>RunFrames</code>の<code>window.WaitForMessages(frameWait);</code>の前に、次の行を足します。</p>
+<pre class="out"><code>        if (frames == 60) { Sleep(12000); }</code></pre>
+<p>止まっている間に、ウィンドウをクリックします。筆者の環境では、ループが止まってから約5.0秒後に、Windowsが「応答なし」と判定しました。 <span class="tag">測定</span></p>
+<p>Microsoftの文書では、判定までの時間は5秒とされ、変わる可能性も書かれています。 <span class="tag">仕様</span> デバッガーから実行しているときは、ゴーストウィンドウに差し替わりません。<strong>F5ではなく、EXEを直接実行</strong>して試してください。</p>
+<p>この実験は、将来の予行演習です。大きなファイルを読み込んだり、GPUの完了を長く待ったりすると、同じことが起きます。</p>
+
+<h3 id="break-create">5.4 作成に失敗させる: 2通りの倒れ方</h3>
+<p>まず、<code>CreateWindowExW</code>の<code>ClassName</code>を、<code>L"NoSuchClass"</code>に変えます。</p>
+<pre class="out"><code>…\Window.cpp(33): CreateWindowExW HRESULT=0x8007057F</code></pre>
+<p>ステップ1で作った部品が、場所と値を示しました。下4桁の<code>057F</code>は10進数で1407です。<code>winerror.h</code>では<code>ERROR_CANNOT_FIND_WND_CLASS</code>、つまり「ウィンドウクラスが見つからない」という意味です。</p>
+<p>次に、名前を元に戻し、最後の引数の<code>this</code>を<code>nullptr</code>に変えます。</p>
+<p>今度は、エラーの表示がありません。終了コードは<code>0xC000041D</code>でした。<code>ntstatus.h</code>では<code>STATUS_FATAL_USER_CALLBACK_EXCEPTION</code>です。ウィンドウプロシージャの中で<code>nullptr</code>に書き込み、そこでプロセスが終わりました。</p>
+<p>この終了コードを見たら、Windowsから呼ばれる関数の中を疑ってください。</p>
+
+<h3 id="break-wait">5.5 待つのをやめる: 1コアを使い切る</h3>
+<p><code>frameWait</code>を0に変えます。Releaseで比べた結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>待ち時間</th><th>6.1秒間のフレーム数</th><th>5.0秒間に使ったCPU時間</th></tr>
+<tr><td>16ミリ秒</td><td>257</td><td>0ミリ秒（計測の刻みより短い）</td></tr>
+<tr><td>0ミリ秒</td><td>5,961,063</td><td>4,219ミリ秒</td></tr>
+</table></div>
+<p>毎秒約100万フレームですが、意味はありません。モニターが1秒間に表示できる枚数は限られています。残りは電力と熱になります。</p>
+
+<h3 id="break-dpi">5.6 マニフェストを外す</h3>
+<p><code>Renderer.vcxproj</code>から<code>Manifest</code>の行を消します。</p>
+<pre class="out"><code>DPI認識       : PerMonitorV2ではない
+DPI           : 96 (100%)
+描画領域      : 1280 x 720</code></pre>
+<p>筆者のモニターは100%なので、見た目は変わりません。違いは1行目だけです。だからこそ、DPIの不具合は開発者のPCでは見つかりにくいのです。</p>
+<p>拡大率が150%のモニターなら、DPIは96と表示されたまま、絵がぼやけるはずです。 <span class="tag no">未確認</span></p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 ゲームループの設計比較</summary>
+<p>本書のループは、1つのスレッドで「メッセージを処理し、1フレーム進め、待つ」を繰り返します。ほかの設計と比べます。</p>
+<div class="scroll"><table>
+<tr><th>設計</th><th>利点</th><th>欠点</th></tr>
+<tr><td><code>GetMessageW</code>だけで待つ</td><td>待っている間、CPUをほぼ使わない</td><td>入力がないと、次のフレームに進まない</td></tr>
+<tr><td><code>WM_PAINT</code>や<code>WM_TIMER</code>で描く</td><td>移動中も届くので、描画が止まらない</td><td>どちらも、ほかのメッセージがないときに後回しで届く。間隔が入力の量に左右される</td></tr>
+<tr><td><strong><code>PeekMessageW</code>で回す（採用）</strong></td><td>1フレームの流れが上から下へ読める。同期が要らない</td><td>移動やサイズ変更の間、止まる</td></tr>
+<tr><td>採用案に、移動中だけのタイマーを足す</td><td>少ない変更で、停止を減らせる</td><td>フレームを進める場所が2つになる。ウィンドウプロシージャの中から描くことになる</td></tr>
+<tr><td>描画を別のスレッドに分ける</td><td>移動中も止まらない。重いフレームでも、ウィンドウが応答を保つ</td><td>大きさなどの受け渡しに同期が要る。デッドロックの危険が増える</td></tr>
+</table></div>
+<p>本書が採用案を選んだ理由は、<strong>学ぶ対象をGPUに絞れる</strong>からです。第11章では、CPUとGPUの同期を扱います。そこへCPUのスレッド同期まで重ねると、不具合の原因が2倍に増えます。</p>
+<p>代わりに、移動中は絵が止まります。学習用のレンダラーでは困りませんが、製品なら問題になりえます。</p>
+<h4>描画スレッドを分けるときの罠</h4>
+<p>製品で描画スレッドを分けるなら、次の形のデッドロックを知っておく必要があります。Microsoftの文書は、全画面のスワップチェーンを使う場合について警告しています。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 210" role="img" aria-labelledby="f7t"><title id="f7t">描画スレッドは提示の中でウィンドウのスレッドの応答を待ち、ウィンドウのスレッドは描画スレッドの完了を待つ</title>
+<defs><marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bad" x="20" y="60" width="240" height="90" rx="5"/><text x="36" y="86" class="b">ウィンドウのスレッド</text><text x="36" y="112" class="t">描画の完了を待っている</text><text x="36" y="133" class="t">メッセージを処理しない</text>
+<rect class="bad" x="440" y="60" width="240" height="90" rx="5"/><text x="456" y="86" class="b">描画スレッド</text><text x="456" y="112" class="t">提示の中でSendMessageが</text><text x="456" y="133" class="t">呼ばれ、返事を待っている</text>
+<path class="ar" marker-end="url(#a7)" d="M260 86H438"/><path class="ar" marker-end="url(#a7)" d="M440 126H262"/>
+<text x="296" y="76" class="t">終わるのを待つ</text><text x="296" y="146" class="t">返事を待つ</text>
+</svg></div><figcaption>図2-7 互いに待ち合い、どちらも進めません。</figcaption></figure>
+<p>避け方は、ウィンドウのスレッドを描画スレッドのために待たせないことです。ウィンドウを持つスレッドで何かを待つなら、メッセージでも起きる<code>MsgWaitForMultipleObjectsEx</code>を使います。 <span class="tag">仕様</span></p>
+<p>移動中の停止は、サイズ変更を扱う第14章でもう一度取り上げます。</p>
+</details>
+
+<details class="deep"><summary>6.2 どこで待つかが、遅延を決める</summary>
+<p>1フレームの中で待つ場所は、入力が画面に出るまでの遅れ（遅延）を左右します。</p>
+<ul>
+<li><strong>絵を作った後に待つ</strong>: 作った時点の入力が、待っている間に古くなります。</li>
+<li><strong>絵を作る前に待つ</strong>: 待ち終わってから入力を読むので、新しい入力で絵を作れます。</li>
+</ul>
+<p>この章のループでは、待った直後に<code>PumpMessages</code>が動きます。繰り返しの中で見れば「作る前に待つ」形です。第9章以降も、この順序を保ちます。</p>
+<p>画面への提示では、<strong>スワップチェーン（swap chain）</strong>という仕組みを使います。詳しくは第9章で説明します。Microsoftの文書は、提示の関数の中で待たされると遅延が増えるとし、次のフレームを受け付けられるまで先に待つ方法を示しています。 <span class="tag">仕様</span></p>
+<p>NVIDIAも、最大のフレーム遅延を明示的に設定し、OS任せで予想外の場所で待たされるのを避けるよう勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+<p>待つ対象は変わりますが、「待つ、入力を読む、作る」という形は同じです。提示の制御は第14章で説明します。</p>
+</details>
+
+<details class="deep"><summary>6.3 ウィンドウプロシージャから例外を出さない</summary>
+<p><code>WindowProc</code>と<code>HandleMessage</code>には、<code>noexcept</code>を付けました。飾りではありません。</p>
+<p>ウィンドウプロシージャを呼ぶのはWindowsです。そこから例外を投げると、C++で書かれていないWindowsのコードを通り抜けることになります。64ビットのWindowsでの扱いは環境によって違い、例外が抑え込まれて先へ進む場合もあります。 <span class="tag">仕様</span></p>
+<p><code>noexcept</code>があれば、例外が漏れそうになった時点でプログラムが止まります。壊れたまま動き続けるより、原因に近い場所で止まるほうが調べやすくなります。</p>
+<p>そのため、<code>WM_DPICHANGED</code>の中の<code>SetWindowPos</code>では、失敗しても例外を投げません。失敗しても、ウィンドウの大きさが勧められた値にならないだけです。</p>
+<p>コンストラクターで例外を投げた場合は、<code>Window</code>のデストラクターは動きません。作りかけのウィンドウは、プロセスの終了とともにWindowsが片付けます。<code>main</code>が例外を受けたら終了するという約束が、この単純な作りを支えています。</p>
+</details>
+
+<details class="deep"><summary>6.4 GPUの世代による差</summary>
+<p>この章の内容に、Turing、Ampere、Ada、Blackwellによる違いはありません。アプリからGPUに仕事を送っていないからです。</p>
+<p>ただし、画面には黒いウィンドウが見えています。これは、すべてのウィンドウを重ねて1枚の画面にする、Windowsのデスクトップの仕組みが表示しています。自分のアプリの絵がどうそこへ渡るかは、第9章で説明します。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>GLFWやSDLを使う</td><td>短く書け、他のOSでも動く</td><td>停止やDPIの仕組みが隠れる。本書は補助ライブラリを使わない方針</td></tr>
+<tr><td><code>Window</code>をグローバル変数にする</td><td><code>GWLP_USERDATA</code>が要らない</td><td>作る順序と壊す順序を制御しにくい。GPUの後始末では順序が重要になる</td></tr>
+<tr><td>論理的な大きさで指定する</td><td>どの拡大率でも、同じ大きさに見える</td><td>PCごとに画素数が変わり、性能を比べられない。物理ピクセルでは、高DPIの画面で小さく見えるのが欠点</td></tr>
+<tr><td>失敗を戻り値（<code>std::expected</code>など）で伝える</td><td>失敗する関数が、型を見れば分かる</td><td>初期化のほぼ全行に分岐が付き、D3D12の説明が埋もれる</td></tr>
+<tr><td><code>WM_CLOSE</code>で破棄せず、ループだけを抜ける</td><td>GPUの後始末が終わるまで、ウィンドウを残せる</td><td>既定の流れと違うので、説明が増える。必要になれば第9章で見直す</td></tr>
+<tr><td>SubSystemを<code>Windows</code>にする</td><td>コンソールが出ない</td><td>ログの置き場所を別に作る必要がある。本書では、ログを見ることが多い</td></tr>
+</table></div>
+<p>最後の行には注意点があります。<strong>コンソールのほうを閉じる</strong>と、<code>WM_CLOSE</code>は経由しません。既定では、Windowsがプロセスを直接終わらせます。 <span class="tag">仕様</span> 終了時の表示も後始末も動かないので、ウィンドウ側を閉じてください。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>黒いウィンドウが開き、閉じると終了コードが0になった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>「DPI認識」に<code>PerMonitorV2</code>と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>ウィンドウを動かし、「最長の間隔」が伸びるのを見た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>ポストとセンドの違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>ウィンドウの破棄とアプリの終了が、別のものである理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>移動中にフレームが止まる理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>ウィンドウを閉じても、プロセスが残る</td><td><code>PostQuitMessage</code>が呼ばれていない</td><td><code>WM_DESTROY</code>の処理にブレークポイントを置く</td></tr>
+<tr><td>ビルドがLNK1168で止まる</td><td>前の実行がまだ動いている</td><td>タスクマネージャーで<code>Renderer.exe</code>を探す</td></tr>
+<tr><td>応答はするが、フレーム数が0のまま</td><td><code>WM_PAINT</code>を処理したのに、領域を有効にしていない</td><td>自分で扱っているメッセージを<code>DefWindowProcW</code>に戻してみる</td></tr>
+<tr><td>「応答なし」になる</td><td>フレームの中で長く止まっている</td><td>デバッガーで「すべて中断」し、呼び出し履歴を見る <span class="tag no">未確認</span></td></tr>
+<tr><td>HRESULT=0x8007057F</td><td>登録したクラス名と、作成で渡した名前が違う</td><td>2か所で同じ<code>ClassName</code>を使っているかを見る</td></tr>
+<tr><td>終了コードが0xC000041D</td><td>ウィンドウプロシージャの中で落ちた</td><td><code>this</code>を渡しているか、<code>nullptr</code>を検査しているかを見る</td></tr>
+<tr><td>描画領域が1280×720より小さい</td><td>枠を足していない。またはモニターに収まらない</td><td><code>AdjustWindowRectExForDpi</code>に渡したスタイルを見る <span class="tag no">未確認</span></td></tr>
+<tr><td>「PerMonitorV2ではない」と出る</td><td>マニフェストが埋め込まれていない</td><td><code>Renderer.vcxproj</code>の<code>Manifest</code>の行を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>Windowsは、出来事をメッセージで伝えます。取り出すのは、ウィンドウを作ったスレッドの仕事です。</li>
+<li>終了は<code>WM_CLOSE</code>、<code>WM_DESTROY</code>、<code>WM_QUIT</code>の順に進みます。破棄と終了をつなぐのは<code>PostQuitMessage</code>です。</li>
+<li>フレームごとに、キューを空にしてから次の仕事へ進みます。移動とサイズ変更の間は止まります。</li>
+<li>Per-Monitor V2を宣言すると、1画素が1画素のまま表示されます。大きさは物理ピクセルで扱います。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>絵を出す場所と、繰り返しの骨組みができました。次の第3章では、GPUを使う窓口であるデバイスを作ります。あわせて、間違いを教えてくれるデバッグレイヤーを有効にします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/winmsg/about-messages-and-message-queues">About Messages and Message Queues</a>（Microsoft Learn）: キュー、ポストとセンド、ゴーストウィンドウ</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagew">GetMessageW</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew">PeekMessageW</a>（Microsoft Learn）: 戻り値と<code>WM_PAINT</code>の扱い</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex">MsgWaitForMultipleObjectsEx</a>（Microsoft Learn）: <code>MWMO_INPUTAVAILABLE</code></li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/learnwin32/closing-the-window">Closing the Window</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-quit">WM_QUIT</a>（Microsoft Learn）: 終了の流れ</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/learnwin32/managing-application-state-">Managing Application State</a>（Microsoft Learn）: <code>GWLP_USERDATA</code>の使い方</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror">GetLastError</a>（Microsoft Learn）: 失敗の理由をすぐに取る必要</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/gdi/wm-paint">WM_PAINT</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-entersizemove">WM_ENTERSIZEMOVE</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-size">WM_SIZE</a>（Microsoft Learn）: 領域の有効化、モーダルループ、大きさ</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-ishungappwindow">IsHungAppWindow</a>（Microsoft Learn）: 応答なしの判定時間</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process">Setting the default DPI awareness for a process</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows">High DPI Desktop Application Development</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged">WM_DPICHANGED</a>（Microsoft Learn）: DPI</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-adjustwindowrectexfordpi">AdjustWindowRectExForDpi</a>（Microsoft Learn）: 枠を含む大きさの計算</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-wndproc">WNDPROC</a>（Microsoft Learn）: 例外の扱い</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod">timeBeginPeriod</a>（Microsoft Learn）: タイマーの分解能</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi">DXGI overview</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/procthread/creating-windows-in-threads">Creating Windows in Threads</a>（Microsoft Learn）: 複数スレッドのデッドロック</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains">Reduce latency with DXGI 1.3 swap chains</a>（Microsoft Learn）: 待つ場所と遅延</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/">Advanced API Performance: Swap Chains</a>（NVIDIA）: フレーム遅延の推奨</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/console/handlerroutine">HandlerRoutine</a>（Microsoft Learn）: コンソールを閉じたときの動作</li>
+</ul>

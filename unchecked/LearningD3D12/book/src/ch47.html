@@ -1,0 +1,500 @@
+<header>
+<h1>第47章 クラッシュ解析の運用</h1>
+<p class="lead">利用者のPCで起きた停止を、調べられる形で集めます。個人の情報を取り除き、ビルドごとの記号ファイルを保管し、たまったダンプを原因ごとに自動で分けます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>クラッシュの後、<code>.dxdmp</code>と、個人の情報を隠したログが、1つのフォルダーに残ります。</li>
+<li>ビルドごとにEXE、PDB、シェーダーを保管し、番号で探せます。</li>
+<li>自作の<code>Triage.exe</code>で、フォルダーの中のダンプを種類ごとに数えられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch46.html">第46章</a>。PIX 2610.28以降のインストールが、ビルドにも必要です。分類ツールがPIX APIのヘッダーを使うためです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト97個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>0キーで失わせた後の次の起動で、詳しい記録に切り替わること。<code>Triage store</code>の保管。<code>Triage sort</code>でPIX APIを読み込み、壊れたファイルを「読めない」に分けること。デバッグレイヤーとGPU-Based Validationの警告は0件</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>この章のRendererが作った<code>.dxdmp</code>の分類</strong>。本物のファイルでの確認は、第4章の前に確認用プログラムで作った1つだけです（4.4節）。シェーダーの名前と目印が出ることは、第45章と第46章の演習でできたファイルで確かめてください</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 集めて、分ける</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>自分のPCなら、ダンプを1つ開けば済みます。利用者が1万人いると、次の問題が出ます。</p>
+<ul>
+<li>どのビルドかが分からないと、シェーダーのPDBを選べない。</li>
+<li>100個のダンプを1つずつ開く時間はない。まず、多い原因から直したい。</li>
+<li>ダンプやログには、利用者の情報が混ざっている。</li>
+</ul>
+
+<h3 id="flow">2.2 全体の流れ</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 180" role="img" aria-labelledby="f1t"><title id="f1t">回収から修正まで</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="35" y="40" class="t">利用者のPC</text>
+<text x="54" y="58" class="t">記録</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="hot" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="196" y="40" class="t">隠す</text>
+<text x="184" y="58" class="t">まとめる</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="326" y="40" class="t">利用者が</text>
+<text x="338" y="58" class="t">確認</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="480" y="40" class="t">送る</text>
+<text x="450" y="58" class="t">（この章の外）</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="hot" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="604" y="40" class="t">種類ごとに</text>
+<text x="616" y="58" class="t">数える</text>
+<path class="ar" marker-end="url(#a1)" d="M634 74V90H66V104"/>
+<rect class="box" x="8" y="106" width="116" height="60" rx="5"/>
+<text x="36" y="132" class="t">多い物から</text>
+<text x="38" y="150" class="t">PIXで開く</text>
+</svg></div><figcaption>図47-1 色の付いた2つを、この章で作ります。送信の部分は、作りません。</figcaption></figure>
+
+<h3 id="privacy">2.3 プライバシーは、最初に決める</h3>
+<p>後から消すのは難しいので、集める前に決めます。</p>
+<div class="scroll"><table>
+<tr><th>決めること</th><th>本書の答え</th></tr>
+<tr><td>何を集めるか</td><td>ダンプ、隠した後のログ、アプリの状態</td></tr>
+<tr><td>何を隠すか</td><td>利用者のフォルダー、利用者の名前、PCの名前</td></tr>
+<tr><td>いつ送るか</td><td>自動では送らない。利用者が中身を見て決める</td></tr>
+<tr><td>いつ消すか</td><td>PCの中では、新しい5個だけを残す</td></tr>
+</table></div>
+<p>ダンプには、隠せない物も入ります。GPUの名前、ドライバーの版、CPU、メモリの量、EXEの場所などです。PIXの「File Details」に、一覧があります。<strong>ダンプの中身は書き換えられない</strong>ので、「ダンプも送ってよいか」を利用者に尋ねる必要があります。</p>
+<p>法律や、配布する店の決まりは、国や時期で変わります。公開する前に、必ず専門家か、公式の案内で確かめてください。</p>
+
+<h3 id="symbols">2.4 記号ファイルを、番号で探す</h3>
+<div class="scroll"><table>
+<tr><th>ファイル</th><th>使う場面</th><th>配るか</th></tr>
+<tr><td><code>Renderer.exe</code></td><td>CPU側の解析</td><td>配る</td></tr>
+<tr><td><code>Renderer.pdb</code></td><td>同上</td><td>配らない</td></tr>
+<tr><td><code>.cso</code></td><td>ISAをDXILに戻す</td><td>配る</td></tr>
+<tr><td>シェーダーの<code>.pdb</code></td><td>HLSLに戻す</td><td>配らない</td></tr>
+</table></div>
+<p>同じソースでも、ビルドし直すと別の物になります。<strong>配った物そのもの</strong>を保管します。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td><code>RetainDumpFile</code>、終了のコールバックが渡すファイルの場所</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ダンプを<code>%LOCALAPPDATA%\CrashDumps</code>に作る</td></tr>
+<tr><td>GPU</td><td>この章で、新しい働きはない</td></tr>
+<tr><td>観測</td><td>PIX API。画面と同じ情報を、プログラムから読む</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch46</code>を<code>code\ch47</code>へ複製して始めます。次の208個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない208個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 残す場所と、隠す処理</h3>
+<!--code step1/PrivateText.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<h4>ログの置き場所</h4>
+<p>第4章で後回しにした問題です。インストール先は、書き込めないことがあります。Releaseでは、<code>%LOCALAPPDATA%\LearningD3D12</code>に置きます。Debugでは、今までどおりEXEの隣です。</p>
+<p>利用者は、クラッシュした後に、もう一度起動しがちです。すると、大事なログが上書きされます。前回の物を、<code>Renderer.previous.log</code>として1つ残します。</p>
+<h4>次の起動だけ、詳しく記録する</h4>
+<p>Releaseでパンくずを使うかどうかも、第4章からの宿題でした。<a href="ch43.html">第43章</a>の測定では、本書の場面での負荷は小さいと分かりました。しかし、大きな場面では分かりません。</p>
+<p>そこで、<strong>普段は使わず、前回が正しく終わらなかったときだけ使う</strong>ことにします。同じ問題は、同じ利用者のPCで、もう一度起きることが多いからです。</p>
+<p>起動の印のファイルを作り、正しく終わるときに消します。次の起動で印が残っていれば、前回は途中で終わっています。GPU以外の理由で落ちた場合も含みます。</p>
+<h4>隠す順番</h4>
+<p>長い文字から置き換えます。先に利用者の名前だけを置き換えると、フォルダーの場所が、半分だけ残ってしまうからです。3文字より短い名前は、関係ない言葉まで壊すので、置き換えません。</p>
+
+<h3 id="step2">3.2 ステップ2: ビルドを保管する</h3>
+<!--code step2/CrashContext.h-->
+<!--code step2/CrashContext.cpp-->
+<!--code step2/Tests/CrashContextTests.cpp-->
+<!--code step2/Triage/SymbolStore.h-->
+<!--code step2/Triage/SymbolStore.cpp-->
+<!--code step2/Triage/main.cpp-->
+<!--code step2/Triage/Triage.vcxproj-->
+<!--code step2/Renderer.slnx-->
+<p><code>Triage</code>は、開発者だけが使う別のプログラムです。</p>
+<p>EXEの番号は、第44章でダンプに入れた物と同じです。ファイルからも同じ番号を計算して、フォルダーの名前にします。途中で失敗した物を完成品と間違えないように、<code>writing</code>という名前で作り、最後に変えます。</p>
+<p>大きな開発では、Microsoftのシンボルサーバーの形にするのが普通です。考え方は同じで、番号をフォルダーの名前にします。</p>
+
+<h3 id="step3">3.3 ステップ3: 種類ごとに数える</h3>
+<!--code step3/CrashBucket.h-->
+<!--code step3/CrashBucket.cpp-->
+<!--code step3/Tests/CrashBucketTests.cpp-->
+<!--code step3/Triage/PixLibrary.h-->
+<!--code step3/Triage/PixLibrary.cpp-->
+<!--code step3/Triage/DumpReader.h-->
+<!--code step3/Triage/DumpReader.cpp-->
+<!--code step3/Triage/main.cpp-->
+<!--code step3/Triage/Triage.vcxproj-->
+<!--code step3/Tests/Tests.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<h4>PIX APIの読み込み</h4>
+<p><code>pixapi.dll</code>は、インストールされているPIXのフォルダーから読みます。コピーして配ることはしません。<code>pixapi.dll</code>は、動き始めてからほかのDLLを名前だけで読みます。場所を指定して1つ目だけを読んでも、次のDLLが見つからず、<code>0x8007007E</code>で失敗しました。 <span class="tag">測定</span> そこで<code>SetDllDirectoryW</code>を使い、PIXのフォルダーを探す場所に加えます。設定は、このプロセスだけに働きます。</p>
+<p>版の番号は数として比べます。文字のまま比べると、<code>2612.9</code>が<code>2612.15</code>より新しいことになるからです。</p>
+<h4>分類の鍵</h4>
+<div class="scroll"><table>
+<tr><th>部分</th><th>例</th><th>出どころ</th></tr>
+<tr><td>エラーコード</td><td>7</td><td>ランタイム</td></tr>
+<tr><td>PIXの種類</td><td>ハングやページフォルトの名前</td><td>PIXの解析</td></tr>
+<tr><td>シェーダー</td><td><code>DrillWalk</code></td><td>ウェーブのハッシュを、保管した<code>.cso</code>で名前に戻す</td></tr>
+<tr><td>目印</td><td><code>演習: 節をたどる</code></td><td>DREDの記録</td></tr>
+</table></div>
+<p>4つをつないだ文字が同じなら、同じ種類と数えます。どう選んだかは、6.1節で説明します。</p>
+<h4>1つの失敗で止めない</h4>
+<p>ダンプは、利用者のPCから来るファイルです。壊れていることもあります。アプリ独自の情報が、知らない形のこともあります。その場合は、EXEの番号だけを空にして続けます。読めなかった物も「読めない」という種類として数え、残りを続けます。</p>
+<div class="warn"><p>外から受け取ったファイルは、信用できない入力です。サーバーで自動的に読む場合は、ほかの仕事から切り離した環境で動かしてください。</p></div>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-mark">4.1 次の起動が変わることを見る</h3>
+<p><strong>GPUは止まりません。</strong> ReleaseのEXEを起動し、0キーでデバイスを失わせます。もう一度起動すると、次の行が出ます。</p>
+<p><code>前回の終了    : 正しく終わっていません。今回は、詳しく記録します</code></p>
+<p>「DRED」が有効、「ダンプの設定」が<code>no+markers</code>に変わります。普通に閉じると、その次からは元に戻ります。 <span class="tag">測定</span> 確認できた: <input aria-label="はい・いいえ" data-save="i1"></p>
+
+<h3 id="observe-store">4.2 ビルドを保管する</h3>
+<p>配る前に、次を実行します。保管場所は、自由に決めてください。</p>
+<p><code>Triage\bin\Release\Triage.exe store bin\Release ..\..\symbols</code></p>
+<p>「保管しました」の後のフォルダーの名前が、Rendererの起動時の「EXEの番号」と同じことを確かめます。番号: <input aria-label="番号" data-save="i2"> シェーダーの数: <input aria-label="数" data-save="i3"></p>
+
+<h3 id="observe-hide">4.3 隠し忘れを探す</h3>
+<p>Releaseのログを開き、自分の名前とPCの名前で検索します。ファイルそのものは、隠していません。<code>Outbox</code>の<code>log.txt</code>は、隠した後の物です。第45章の演習をこの章のコードで行うと、できます。</p>
+<div class="scroll"><table>
+<tr><th>確認</th><th>結果</th></tr>
+<tr><td><code>log.txt</code>に、名前が残っていないか</td><td><input aria-label="はい・いいえ" data-save="i4"></td></tr>
+<tr><td>ほかに、知られたくない文字があったか</td><td><input aria-label="内容" data-save="i5"></td></tr>
+</table></div>
+
+<h3 id="observe-sort">4.4 自分のダンプを分ける</h3>
+<p>第45章と第46章でできた<code>.dxdmp</code>を、1つのフォルダーに集めます。</p>
+<p><code>Triage\bin\Release\Triage.exe sort 集めたフォルダー ..\..\symbols</code></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>種類の数</td><td><input aria-label="数" data-save="i6"></td></tr>
+<tr><td>最も多い種類の鍵</td><td><input aria-label="鍵" data-save="i7"></td></tr>
+<tr><td>演習1と2が、別の種類になったか</td><td><input aria-label="はい・いいえ" data-save="i8"></td></tr>
+</table></div>
+<p>筆者の環境で、確認用プログラムが作った<code>.dxdmp</code>を1つ分けると、次の鍵になりました。 <span class="tag">測定</span></p>
+<p><code>7|GPU Timeout|不明|不明</code></p>
+<p>シェーダーのハッシュは、すべて0でした。ドライバーのデータを集めない設定（<code>NO</code>）で作ったためと考えられます。 <span class="tag">測定からの推測</span> 目印は、DREDを使っていないので、ありません。この2つが埋まるかどうかが、あなたの結果の見どころです。</p>
+<p>第45章の時点のEXEは保管していないので、シェーダーはハッシュで出ます。名前で出すには、この章のEXEで演習を行ってから分けます。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>どれも、GPUを止めません。</p>
+
+<h3 id="break-bad">5.1 壊れたファイルを混ぜる</h3>
+<p>文字だけを書いたテキストファイルを<code>bad.dxdmp</code>という名前で置き、<code>Triage sort</code>を動かします。「読めない」に1件入り、ほかの処理は続きます。筆者の環境では、<code>OpenDxDumpFileDocument HRESULT=0x8ABC0062</code>となりました。 <span class="tag">測定</span> PIX自身も、途中で長い記録を画面に書きます。大事なのは、最後の「種類」から後です。</p>
+
+<h3 id="break-key">5.2 鍵から数字を消さない</h3>
+<p><code>RemoveChangingNumbers</code>を、受け取った文字をそのまま返すように変えて、テストを動かします。<code>SameCauseGetsSameKey</code>が失敗します。実際の運用なら、同じ原因が何十もの種類に分かれます。</p>
+
+<h3 id="break-rebuild">5.3 保管せずにビルドし直す</h3>
+<p>保管する前に、もう一度ビルドしてから<code>store</code>します。フォルダーの名前が変わり、先に配ったEXEの番号は、もうどこにもありません。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 分類の鍵の選び方</summary>
+<p>鍵が細かすぎると、同じ原因が分かれます。粗すぎると、別の原因が混ざります。</p>
+<div class="scroll"><table>
+<tr><th>候補</th><th>判断</th><th>理由</th></tr>
+<tr><td>シェーダーのハッシュ</td><td>名前に直す</td><td>ビルドのたびに変わる。修正の前後を比べられない</td></tr>
+<tr><td>止まった命令の番地</td><td>入れない</td><td>ドライバーや世代で変わる</td></tr>
+<tr><td>目印の中の数字</td><td>#にする</td><td>「負荷 4 ms」と「負荷 12 ms」は同じ場所</td></tr>
+<tr><td>ドライバーの版</td><td>入れない</td><td>後で、鍵の中を版ごとに数え直せる</td></tr>
+<tr><td>GPUの世代</td><td>入れない</td><td>同上。1つの世代だけに多ければ、手がかりになる</td></tr>
+</table></div>
+<p><strong>鍵に入れるのは「直す場所」を表す物、入れないのは「起きた環境」を表す物</strong>、という基準です。環境は、鍵で分けた後の集計に使います。</p>
+<p>第45章の演習2では、止まるのは<code>DrillWalk</code>でも、原因は<code>DrillLink</code>でした。鍵は、原因を表しているとは限りません。1つの種類に、2つの原因が混ざることもあります。多い種類は、2〜3個を開いて、同じ原因かを確かめます。</p>
+</details>
+
+<details class="deep"><summary>6.2 件数だけで、順番を決めない</summary>
+<div class="scroll"><table>
+<tr><th>見る数</th><th>分かること</th></tr>
+<tr><td>起きた回数</td><td>多い利用者1人の影響が大きい</td></tr>
+<tr><td>起きた利用者の数</td><td>広がり</td></tr>
+<tr><td>起動した回数に対する割合</td><td>利用者が増えたのか、悪くなったのか</td></tr>
+<tr><td>初めて現れた版</td><td>どの変更が原因か</td></tr>
+</table></div>
+<p>回数だけを見ると、100回起動した1人の問題が、10人の問題より上に来ます。</p>
+<p>利用者を数えるには、区別するための番号が要ります。それも個人に関わる情報になりえます。長く使わず、定期的に変える方法があります。</p>
+</details>
+
+<details class="deep"><summary>6.3 修正したと、どう確かめるか</summary>
+<p>めったに起きない問題は、「手元で起きなくなった」では確かめられません。1万回の起動で10回起きていた問題なら、修正した版が1,000回起動されても、起きるのは平均1回です。0回でも、直ったとは言えません。</p>
+<p>目安として、平均で3回は起きるはずの数だけ動かして0回なら、「95%くらいの確からしさで、減った」と言えます。この例では、3,000回です。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>自動で送る</td><td>多く集まる</td><td>許可を得る画面、サーバー、消す仕組みが要る。本書の範囲を超える</td></tr>
+<tr><td><code>DxDmp.exe</code>を呼び、JSONを読む</td><td>PIX APIのコードが要らない</td><td>ハッシュから名前への対応や、鍵の設計を学ぶため、APIを使った。少人数なら、こちらが簡単</td></tr>
+<tr><td>AIに、すべてのダンプを読ませる</td><td>説明の文章が得られる</td><td>PIXには、そのための部品も付属する。数える作業は、同じ答えが毎回出る方法が向いている</td></tr>
+<tr><td>Windows Error Reportingだけを使う</td><td>自分のサーバーが要らない</td><td>アプリ独自の情報や、鍵の決め方を選びにくい</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが97個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>0キーの次の起動で、詳しい記録に切り替わった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>ビルドを保管し、番号が一致した</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>壊れたファイルがあっても、分類が続いた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>自分のダンプを、種類ごとに分けられた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>集める情報と、隠す情報を、自分の言葉で説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「PIX 2610.28以降をインストールしてください」</td><td>PIXがないか、古い</td><td><code>Program Files\Microsoft PIX</code>の中の、<code>include</code>フォルダー</td></tr>
+<tr><td>いつも「正しく終わっていません」と出る</td><td>2つ同時に起動したか、毎回途中で終わっている</td><td><code>session.running</code>がいつ消えるか</td></tr>
+<tr><td>シェーダーが、ハッシュのまま出る</td><td>ビルドを保管していない</td><td>ダンプの「EXE」の番号と、保管場所のフォルダー</td></tr>
+<tr><td>「ログ : 作れません」</td><td>別のRendererが、同じログを開いている</td><td>タスク マネージャー</td></tr>
+<tr><td><code>PixCreateFactory</code>が<code>0x8007007E</code>で失敗する</td><td>PIXのほかのDLLが見つからない</td><td><code>SetDllDirectoryW</code>の行</td></tr>
+<tr><td>目印が「不明」</td><td>そのダンプは、DREDなしで記録された</td><td>第45章の<code>dred</code>の引数</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>集める物、隠す物、消す時期を先に決めます。送るのは、利用者が決めます。</li>
+<li>配った物そのものを、番号の名前で保管します。</li>
+<li>分類の鍵には、直す場所を表す物だけを入れます。環境は、後から数えます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ここまでの道具は、どのGPUでも使えます。第48章では、NVIDIA専用のNsight Aftermathを加え、3つの手法を比べて使い分けます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/analyze-dump-files-programmatically">Analyze DirectX Dump Files programmatically</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/generate-dump-files">Generate DirectX Dump Files</a>（Microsoft Learn）: 保存先</li>
+<li>PIX 2612.15の<code>include</code>フォルダーにある、PIX APIのヘッダーの説明</li>
+</ul>

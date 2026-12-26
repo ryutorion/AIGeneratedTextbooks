@@ -1,0 +1,269 @@
+<header>
+<h1>第12章 最初の三角形</h1>
+<p class="lead">GPUに、初めて図形を描かせます。頂点から画素までの道筋をたどり、三角形がどのユニットを通って色になるのかを見ます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>青い画面の中央に、赤、緑、青がなめらかに混ざった三角形が出ます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 230" role="img" aria-labelledby="f0t"><title id="f0t">暗い青の背景の中央に、上が赤、右下が緑、左下が青の三角形</title>
+<defs><linearGradient id="g1" x1="0" y1="1" x2="1" y2="1"><stop offset="0" stop-color="#0000ff"/><stop offset="1" stop-color="#00ff00"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#ff0000" stop-opacity="0"/></linearGradient></defs>
+<rect x="170" y="10" width="360" height="203" fill="#194073"/><path d="M350 61L440 162H260Z" fill="url(#g1)"/><path d="M350 61L440 162H260Z" fill="url(#g2)"/>
+</svg></div><figcaption>図12-1 完成図（色の混ざり方は近似）。</figcaption></figure>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch08.html">第8章</a>（ルートシグネチャとPSO）と、<a href="ch11.html">第11章</a>（フレームの多重化）。コードは第11章の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。描いた絵は読み戻して確かめました。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXでの見え方（4.2節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 頂点から画素まで</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>三角形は、3つの点だけで決まります。一方、画面は約92万個の画素の集まりです。</p>
+<p>「この3点の内側にある画素はどれか」を調べ、「その画素は何色か」を決める。これを高速にこなすために、GPUには専用の流れ作業があります。<strong>グラフィックスパイプライン（graphics pipeline）</strong>です。</p>
+
+<h3 id="stages">2.2 流れ作業の5段階</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 170" role="img" aria-labelledby="f1t"><title id="f1t">入力の組み立て、頂点シェーダー、ラスタライザー、ピクセルシェーダー、出力の結合の順に進む。シェーダーの2つが、自分で書く部分</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="40" width="112" height="56" rx="5"/><text x="18" y="64" class="t">入力の組み立て</text><text x="18" y="84" class="m">IA</text>
+<rect class="hot" x="148" y="40" width="112" height="56" rx="5"/><text x="156" y="64" class="t">頂点シェーダー</text><text x="156" y="84" class="m">VS</text>
+<rect class="box" x="288" y="40" width="112" height="56" rx="5"/><text x="296" y="64" class="t">ラスタライザー</text><text x="296" y="84" class="m">RS</text>
+<rect class="hot" x="428" y="40" width="122" height="56" rx="5"/><text x="433" y="64" class="t">ピクセルシェーダー</text><text x="436" y="84" class="m">PS</text>
+<rect class="box" x="578" y="40" width="112" height="56" rx="5"/><text x="590" y="64" class="t">出力の結合</text><text x="590" y="84" class="m">OM</text>
+<g class="ar" marker-end="url(#a1)"><path d="M120 68H146"/><path d="M260 68H286"/><path d="M400 68H426"/><path d="M550 68H576"/></g>
+<text x="18" y="126" class="t">3つずつ組にする</text><text x="164" y="126" class="t">3回動く</text><text x="290" y="126" class="t">覆う画素を探す</text><text x="430" y="126" class="t">約11万回動く</text><text x="582" y="126" class="t">描画先に書く</text>
+</svg></div><figcaption>図12-2 色の付いた2つが、自分でプログラムを書く部分。ほかは、設定で動きを決めます。</figcaption></figure>
+<ul>
+<li><strong>頂点シェーダー（vertex shader）</strong>: 頂点ごとに動き、画面のどこに置くかを決めます。</li>
+<li><strong>ラスタライザー（rasterizer）</strong>: 三角形が覆う画素を見つけます。頂点の値を、内側へなめらかに混ぜます。この混ぜ合わせを<strong>補間（interpolation）</strong>と呼びます。</li>
+<li><strong>ピクセルシェーダー（pixel shader）</strong>: 画素ごとに動き、色を決めます。</li>
+</ul>
+
+<h3 id="ndc">2.3 頂点シェーダーが出す座標</h3>
+<p>頂点シェーダーは、画素の番号ではなく、画面の大きさによらない座標を出します。<strong>正規化デバイス座標（NDC、normalized device coordinates）</strong>です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 230" role="img" aria-labelledby="f2t"><title id="f2t">左: NDCは中央が原点で上が正。右: 画素の座標は左上が原点で下が正。ビューポートが変換する</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="40" y="40" width="240" height="140"/><path class="dash" d="M160 40V180M40 110H280"/><path class="hot" d="M160 75L220 145H100Z"/>
+<text x="16" y="34" class="t">(-1, 1)</text><text x="252" y="34" class="t">(1, 1)</text><text x="16" y="200" class="t">(-1, -1)</text><text x="164" y="106" class="t">(0, 0)</text><text x="130" y="222" class="b">NDC</text>
+<path class="ar" marker-end="url(#a2)" d="M300 110H396"/><text x="302" y="100" class="t">ビューポート</text>
+<rect class="box" x="420" y="40" width="240" height="140"/><path class="hot" d="M540 75L600 145H480Z"/>
+<text x="404" y="34" class="t">(0, 0)</text><text x="592" y="200" class="t">(1280, 720)</text><text x="508" y="222" class="b">画素の座標</text>
+</svg></div><figcaption>図12-3 NDCでは上が正、画素の座標では下が正です。</figcaption></figure>
+<p>変換するのが<strong>ビューポート（viewport）</strong>です。さらに<strong>シザー矩形（scissor rectangle）</strong>で、書いてよい画素の範囲を切り抜きます。</p>
+<p>出力は<code>float4</code>で、4つ目の値<code>w</code>は1にしています。GPUは、残りの3つを<code>w</code>で割ってからNDCとして使います。遠近感を作る仕掛けで、第16章で説明します。</p>
+
+<h3 id="gpso">2.4 グラフィックスPSO</h3>
+<p>第8章のPSOには、シェーダーを1つ入れました。描画では、2つのシェーダーに加えて、間にある段階の設定もまとめて固めます。</p>
+<p>理由は同じです。描画の瞬間に組み合わせを初めて知ると、ドライバーはその場でGPUの命令を作り直すことになります。先にすべて渡しておけば、描画中は切り替えるだけです。</p>
+<p>ビューポート、シザー矩形、描画先は、PSOに入りません。画面の大きさが変わるたびに作り直さずに済むよう、命令として指定します。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th><code>DrawInstanced(3, 1, 0, 0)</code>で起きること</th></tr>
+<tr><td>API</td><td>「今の設定で、頂点3つを処理せよ」と記録する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>設定の食い違いを調べ（Debug）、GPUの命令に変換して書く</td></tr>
+<tr><td>GPU</td><td>SMが頂点を3つ処理する。ラスターエンジンが画素を探す。SMが画素ごとに色を決め、ROPが書く</td></tr>
+<tr><td>観測</td><td>PIXのPipeline表示で、段階ごとの入力と出力を見る</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch11</code>を<code>code\ch12</code>へ複製して始めます。次の30個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない30個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Text.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: シェーダーとPSOを用意する</h3>
+<p>まだ描きません。シェーダーを2つ書き、PSOが作れることまでを確かめます。</p>
+<!--code step1/Shaders/Triangle.hlsli-->
+<!--code step1/Shaders/TriangleVS.hlsl-->
+<!--code step1/Shaders/TrianglePS.hlsl-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Triangle.h-->
+<!--code step1/Triangle.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p><code>TriangleVS.cso</code>と<code>TrianglePS.cso</code>の行が出れば成功です。</p>
+<h4>シェーダーの読み方</h4>
+<p><code>:</code>の後ろの名前を、<strong>セマンティクス（semantics）</strong>と呼びます。値の意味を表す札です。<code>SV_</code>で始まるものは、GPUが特別に扱います。<code>COLOR</code>のような自由な名前は、頂点シェーダーの出力とピクセルシェーダーの入力を結び付けます。</p>
+<p>頂点の位置をシェーダーに直接書いたのは、仮の形です。番号<code>SV_VertexID</code>だけで描けるので、最初の1枚に向きます。アプリから頂点を渡す方法は、第13章で説明します。</p>
+<h4>PSOの値を選んだ理由</h4>
+<div class="scroll"><table>
+<tr><th>設定</th><th>理由</th></tr>
+<tr><td><code>SampleMask = UINT_MAX</code></td><td>書き込みを許すビットの並び。構造体の初期値0では、何も書かれない</td></tr>
+<tr><td><code>RenderTargetWriteMask = ALL</code></td><td>赤、緑、青、不透明度のすべてを書く。これも初期値は0</td></tr>
+<tr><td><code>CullMode = BACK</code></td><td>閉じた立体の裏側は見えないので、描かずに済ませる。以後の章でもこのまま使う</td></tr>
+<tr><td><code>RTVFormats</code></td><td>描画先の形式。PSOと実際の描画先で一致させる</td></tr>
+<tr><td><code>DepthEnable = FALSE</code></td><td>重なりを判定する深度バッファーが、まだない。第17章で加える</td></tr>
+<tr><td><code>SampleDesc.Count = 1</code></td><td>1画素につき1点だけ調べる</td></tr>
+</table></div>
+
+<h3 id="step2">3.2 ステップ2: 描く</h3>
+<!--code step2/Triangle.h-->
+<!--code step2/Triangle.cpp-->
+<!--code step2/SwapChain.h-->
+<!--code step2/SwapChain.cpp-->
+<!--code step2/main.cpp-->
+<p>ビューポートには、ウィンドウではなくバックバッファーの大きさを使います。描く相手は、バックバッファーだからです。ウィンドウを広げると、今は絵が引き伸ばされます。第14章で直します。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-pixels">4.1 画素の数を確かめる</h3>
+<p>三角形の底辺は、NDCで1、画素では640です。高さはNDCで1、画素では360です。面積は640×360÷2で、115,200になります。</p>
+<p>筆者は、ピクセルシェーダーの戻り値を<code>float4(1, 1, 1, 1)</code>に変え、描いた絵を読み戻して白い画素を数えました。結果は<strong>115,200個</strong>で、計算とぴったり一致しました。 <span class="tag">測定</span></p>
+<p>画面の中央の色は、赤127、緑64、青64でした。中央は高さの半分なので、赤が1/2、残りを緑と青が1/4ずつ分け合います。補間が、頂点からの近さに応じて混ぜている証拠です。</p>
+
+<h3 id="observe-pix">4.2 PIXで段階ごとに見る</h3>
+<p>この手順は、筆者がまだ確かめていません。 <span class="tag no">未確認</span></p>
+<ol>
+<li>1フレームを捕まえ、<code>DrawInstanced</code>を選ぶ。</li>
+<li>頂点シェーダーの出力に、3つの位置と色が並ぶかを見る。</li>
+<li>描画先を開き、画素を1つ選んで、値を見る。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>三角形が見える</td><td>読み戻した絵で確認</td><td><input aria-label="三角形が見える" data-save="tri"></td></tr>
+<tr><td>頂点シェーダーの出力</td><td>未確認</td><td><input aria-label="頂点シェーダーの出力" data-save="vs"></td></tr>
+<tr><td>中央の画素の色</td><td>127、64、64</td><td><input aria-label="中央の画素の色" data-save="center"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>グラフィックスで最もよくある失敗は、「何も出ない」です。原因ごとに、手掛かりがあるかどうかを見ておきましょう。筆者がDebugで試した結果です。</p>
+
+<h3 id="break-silent">5.1 警告も出ずに消える3つ</h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>画面</th><th>デバッグ警告</th></tr>
+<tr><td>頂点の2番目と3番目を入れ替える</td><td>三角形が消える</td><td><strong>0件</strong></td></tr>
+<tr><td><code>RSSetViewports</code>を消す</td><td>三角形が消える</td><td><strong>0件</strong></td></tr>
+<tr><td><code>OMSetRenderTargets</code>を消す</td><td>三角形が消える</td><td><strong>0件</strong></td></tr>
+</table></div>
+<p>1つ目は、反時計回りになり、裏向きとして捨てられました。どれも「そういう描き方」として正しいので、デバッグレイヤーは文句を言いません。</p>
+
+<h3 id="break-warn">5.2 警告で分かるもの</h3>
+<p>シザー矩形を忘れた場合です。D3D12では、シザーは常に有効です。</p>
+<pre class="out"><code>[D3D12 警告 ID=695] ID3D12CommandList::DrawInstanced: Viewport: 0 is non-empty while the corresponding scissor rectangle is empty.  Nothing will be written to the render target when this viewport is selected.  In D3D12, scissor testing is always enabled.</code></pre>
+<p><code>SampleMask</code>を書き忘れた場合です。PSOを作るときに分かります。</p>
+<pre class="out"><code>[D3D12 警告 ID=1352] ID3D12Device::CreateGraphicsPipelineState: Sample Mask is 0, preventing blend operations for all samples.</code></pre>
+
+<h3 id="break-luck">5.3 エラーなのに、描けてしまうもの</h3>
+<p>PSOの形式を<code>B8G8R8A8_UNORM</code>に変えると、次のエラーが出ます。</p>
+<pre class="out"><code>[D3D12 エラー ID=613] ID3D12CommandList::DrawInstanced: The render target format in slot 0 does not match that specified by the current pipeline state. (pipeline state = B8G8R8A8_UNORM, render target format = R8G8B8A8_UNORM, …)</code></pre>
+<p>それでも筆者の環境では、正しい色の三角形が出ました。<code>IASetPrimitiveTopology</code>を消した場合も、ID=219のエラーが出るのに描けました。<strong>見た目が正しいことは、正しさの証拠になりません。</strong>別のドライバーでは壊れるかもしれません。</p>
+
+<h3 id="break-link">5.4 名前がつながらない</h3>
+<p>ピクセルシェーダー側だけ、<code>COLOR</code>を<code>COLOUR</code>にした場合です。PSOの作成が0x80070057で失敗します。</p>
+<pre class="out"><code>[D3D12 エラー ID=666] ID3D12Device::CreateGraphicsPipelineState: Vertex Shader - Pixel Shader linkage error: Signatures between stages are incompatible. The input stage requires Semantic / Index(COLOUR, 0) as input, but it is not provided by the output stage.</code></pre>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 どの画素を「内側」とするか</summary>
+<p>画素の<strong>中心</strong>が三角形の内側にあれば、その画素を塗ります。中心が辺の真上に来たときは、上の辺か左の辺なら塗ります。<strong>左上規則（top-left rule）</strong>です。 <span class="tag">仕様</span></p>
+<p>細かい規則に見えますが、重要な役目があります。辺を共有する2つの三角形で、境目の画素がちょうど1回だけ塗られるのです。隙間も、二重塗りもできません。半透明の絵を重ねるとき、二重塗りは線として見えてしまいます。</p>
+</details>
+
+<details class="deep"><summary>6.2 三角形が通る、GPUのユニット</summary>
+<p>NVIDIAのGPUは、<strong>GPC（Graphics Processing Cluster）</strong>という大きなかたまりが並んでできています。GPCの中に、シェーダーを動かすSMと、ラスターエンジンがあります。 <span class="tag">NVIDIA公開情報</span></p>
+<ol>
+<li>SMが、頂点シェーダーを動かす。</li>
+<li>画面は小さな区画に分けられ、各GPCが担当を持つ。三角形は、重なる区画のGPCへ配られる。</li>
+<li>ラスターエンジンが、担当の区画で画素を探す。</li>
+<li>SMが、2×2画素の組を単位に、ピクセルシェーダーを動かす。</li>
+<li><strong>ROP（render output unit）</strong>が、混ぜ合わせをして描画先に書く。APIの順序も、ここで守られる。</li>
+</ol>
+<p>大きな三角形は、多くのGPCで手分けできます。1画素より小さい三角形が大量にあると、画素ごとの仕事より、三角形ごとの手間が目立ちます。2×2の組が無駄になる話は、第20章で説明します。</p>
+<h4>世代による違い</h4>
+<div class="scroll"><table>
+<tr><th>世代</th><th>ROPの置き場所</th><th>最大構成の例</th></tr>
+<tr><td>Turing</td><td>メモリコントローラーとL2キャッシュの側</td><td>TU102: 96個</td></tr>
+<tr><td>Ampere（GA10x）</td><td>GPCの中（1つのGPCに16個）</td><td>GA102: GPC 7個、112個</td></tr>
+<tr><td>Ada、Blackwell</td><td>要確認</td><td>要確認</td></tr>
+</table></div>
+<p>これは最大構成の数です。製品では、一部が無効なことがあります。</p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>最初から頂点バッファーを使う</td><td>実際の使い方に近い</td><td>一度に覚えることが増える。何も出ないとき、原因の候補も増える</td></tr>
+<tr><td>裏向きも描く（<code>CULL_MODE_NONE</code>）</td><td>向きを間違えても見える</td><td>閉じた立体で、見えない面の画素まで計算する。原因を調べるときの一時的な手段としては有効</td></tr>
+<tr><td>PSOを、部品ごとの新しい形式（パイプラインステートストリーム）で作る</td><td>メッシュシェーダーなど、新しい段階を指定できる</td><td>今の用途では、構造体のほうが読みやすい。必要になる第51章で使う</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>三角形が出た。上が赤、右下が緑、左下が青だった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>パイプラインの5段階を、順に言える</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>NDCとビューポートの関係を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>三角形が消える原因を、3つ以上言える</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>背景だけが出る。警告もない</td><td>裏向き、ビューポートなし、描画先なし</td><td><code>CullMode</code>を一時的に<code>NONE</code>にする。次に、3つの設定命令を確かめる</td></tr>
+<tr><td>背景だけが出る。警告がある</td><td>シザー矩形か<code>SampleMask</code>の忘れ</td><td>ID=695、ID=1352を探す</td></tr>
+<tr><td>PSOの作成が0x80070057で失敗する</td><td>シェーダー同士のつながりか、設定の間違い</td><td>直前のデバッグレイヤーのメッセージを読む</td></tr>
+<tr><td>「シェーダーを開けません」</td><td>シェーダーがプロジェクトに入っていないか、種類の指定がない</td><td><code>Renderer.vcxproj</code>の<code>FxCompile</code>を見る</td></tr>
+<tr><td>三角形が上下逆</td><td>NDCの上下を、画素の座標と混同した</td><td>図12-3を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>頂点シェーダーが場所を決め、ラスタライザーが画素を探し、ピクセルシェーダーが色を決めます。</li>
+<li>頂点の値は、内側へなめらかに補間されます。</li>
+<li>段階の設定は、PSOにまとめて先に固めます。</li>
+<li>何も出ない原因には、警告が出ないものがあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>三角形の形は、シェーダーに書き込んだままです。第13章では、頂点をバッファーに置いて渡し、小さな値を毎フレーム送って図形を動かします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_graphics_pipeline_state_desc">D3D12_GRAPHICS_PIPELINE_STATE_DESC</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasterizer_desc">D3D12_RASTERIZER_DESC</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-drawinstanced">DrawInstanced</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-omsetrendertargets">OMSetRenderTargets</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-rssetviewports">RSSetViewports</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-semantics">Semantics</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-rules">Rasterization Rules</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/content/life-triangle-nvidias-logical-pipeline">Life of a triangle</a>（NVIDIA Developer）: 三角形が通るユニット</li>
+<li><a href="https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf">NVIDIA Ampere GA102 GPU Architecture</a>（NVIDIA）: GPCとROPの構成</li>
+</ul>

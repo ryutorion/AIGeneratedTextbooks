@@ -1,0 +1,372 @@
+<header>
+<h1>第6章 メモリ階層</h1>
+<p class="lead">CPUの値をVRAMへ送り、また連れ戻します。メモリの場所が変わると、速さは何千倍も変わります。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>GPUでコピーした値を、CPUで読みます。さらに、メモリの場所ごとの速さを自分のPCで測ります。</p>
+<pre class="out"><code>DEFAULT       : VRAM +256 MiB、メインメモリ +0 MiB
+UPLOAD        : VRAM +0 MiB、メインメモリ +256 MiB
+READBACK      : VRAM +0 MiB、メインメモリ +256 MiB
+GPU_UPLOAD    : VRAM +256 MiB、メインメモリ +0 MiB
+GPUの往復     : 1024個の値が一致 (先頭 1、末尾 1024)
+CPUが書く UPLOAD     :    18.54 GB/s
+CPUが読む UPLOAD     :     0.38 GB/s
+CPUが書く READBACK   :    18.50 GB/s
+CPUが読む READBACK   :    39.57 GB/s
+CPUが書く GPU_UPLOAD :    10.74 GB/s
+CPUが読む GPU_UPLOAD :     0.06 GB/s
+GPUコピー UPLOAD  -&gt; VRAM     :    24.58 GB/s
+GPUコピー VRAM    -&gt; VRAM     :   381.03 GB/s
+GPUコピー VRAM    -&gt; READBACK :    26.19 GB/s</code></pre>
+<p>筆者の環境での、Releaseビルドの実際の出力です。第5章から増えた行を抜き出しました。いちばん速い行と遅い行には、約6,000倍の差があります。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch05.html">第5章</a>（キュー、コマンドリスト、フェンス）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>同じ対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>GPUアップロードヒープに対応しないPCでの動作。Ampere以外の世代での速さ</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 2つのメモリと、細い橋</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>グラフィックスカードには、GPU専用のメモリが載っています。<strong>VRAM（video memory）</strong>です。一方、CPUが使うのはマザーボードの<strong>メインメモリ（system memory）</strong>です。</p>
+<p>2つは<strong>PCI Express（PCIe）</strong>という通路でつながっています。この通路は、VRAMよりずっと細いのです。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 270" role="img" aria-labelledby="f1t"><title id="f1t">CPUとメインメモリ、GPUとVRAMがあり、間をPCIeがつなぐ。UPLOADとREADBACKはメインメモリに、DEFAULTとGPU_UPLOADはVRAMにある</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="24" width="250" height="50" rx="5"/><text x="36" y="54" class="b">CPU</text>
+<rect class="box" x="430" y="24" width="250" height="50" rx="5"/><text x="446" y="54" class="b">GPU</text>
+<rect class="box" x="20" y="130" width="250" height="120" rx="5"/><text x="36" y="154" class="b">メインメモリ</text>
+<rect class="hot" x="36" y="168" width="104" height="64" rx="4"/><text x="46" y="194" class="m">UPLOAD</text><text x="46" y="216" class="t">行きの荷物</text>
+<rect class="hot" x="150" y="168" width="106" height="64" rx="4"/><text x="158" y="194" class="m">READBACK</text><text x="158" y="216" class="t">帰りの荷物</text>
+<rect class="box" x="430" y="130" width="250" height="120" rx="5"/><text x="446" y="154" class="b">VRAM</text>
+<rect class="hot" x="446" y="168" width="104" height="64" rx="4"/><text x="456" y="194" class="m">DEFAULT</text><text x="456" y="216" class="t">GPUの本拠地</text>
+<rect class="box" x="560" y="168" width="106" height="64" rx="4"/><text x="566" y="194" class="m">GPU_UPLOAD</text><text x="566" y="216" class="t">CPUも書ける</text>
+<g class="ar" marker-start="url(#a1)" marker-end="url(#a1)"><path d="M145 76V128"/><path d="M555 76V128"/><path d="M272 100H428"/></g>
+<text x="318" y="90" class="b">PCIe</text><text x="286" y="122" class="t">実測 約25 GB/s</text><text x="566" y="106" class="t">コピーで約380 GB/s</text>
+</svg></div><figcaption>図6-1 メモリの配置と、4種類のヒープ。数値は筆者のPCでの測定です。</figcaption></figure>
+<p>GPUが何度も使うデータは、VRAMに置くべきです。ところがVRAMは普通、CPUから直接は見えません。そこで、<strong>いったんメインメモリに置き、GPUにコピーさせます</strong>。</p>
+
+<h3 id="heaps">2.2 ヒープの種類</h3>
+<p>D3D12では、メモリのかたまりを<strong>ヒープ（heap）</strong>と呼びます。作るときに、種類で用途を伝えます。</p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>場所 <span class="tag">仕様</span></th><th>CPUから</th><th>用途</th></tr>
+<tr><td><code>DEFAULT</code></td><td>VRAM</td><td>見えない</td><td>GPUが使うほとんどのデータ</td></tr>
+<tr><td><code>UPLOAD</code></td><td>メインメモリ</td><td>書く専用と考える</td><td>CPUからGPUへ</td></tr>
+<tr><td><code>READBACK</code></td><td>メインメモリ</td><td>読む</td><td>GPUからCPUへ</td></tr>
+<tr><td><code>GPU_UPLOAD</code></td><td>VRAM</td><td>書く専用と考える</td><td>CPUからVRAMへ直接。対応するPCだけ（6.2節）</td></tr>
+</table></div>
+<p>場所は、VRAMが独立したGPUの場合です。</p>
+<p>ヒープの上に置くデータの入れ物が、<strong>リソース（resource）</strong>です。リソースには、バイト列の<strong>バッファー（buffer）</strong>と、画像の<strong>テクスチャ（texture）</strong>があります。この章ではバッファーだけを使います。テクスチャは第19章で扱います。</p>
+
+<h3 id="flow">2.3 往復の手順</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">時間の流れ。CPUがUPLOADに書き、GPUがVRAMへコピーし、次にREADBACKへコピーする。それぞれの完了を待ってから、CPUが読む</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="12" y="58">CPU</text><text x="12" y="146">GPU</text>
+<rect class="hot" x="70" y="30" width="100" height="46" rx="5"/><text x="80" y="50" class="t">UPLOADに</text><text x="80" y="67" class="t">書く</text>
+<rect class="box" x="180" y="30" width="150" height="46" rx="5"/><text x="192" y="58" class="t">送って待つ</text>
+<rect class="box" x="350" y="30" width="180" height="46" rx="5"/><text x="362" y="58" class="t">送って待つ</text>
+<rect class="hot" x="560" y="30" width="126" height="46" rx="5"/><text x="570" y="50" class="t">READBACKを</text><text x="570" y="67" class="t">読む</text>
+<rect class="hot" x="206" y="118" width="124" height="46" rx="5"/><text x="214" y="138" class="t">UPLOAD→VRAM</text><text x="214" y="155" class="t">コピー</text>
+<rect class="hot" x="376" y="118" width="154" height="46" rx="5"/><text x="384" y="138" class="t">VRAM→READBACK</text><text x="384" y="155" class="t">コピー</text>
+<g class="ar" marker-end="url(#a2)"><path d="M192 76V140H204"/><path d="M330 140H340V76"/><path d="M362 76V140H374"/><path d="M530 140H546V76"/><path d="M70 192H686"/></g><text x="646" y="212" class="t">時間</text>
+</svg></div><figcaption>図6-2 値の往復。CPUとGPUが同じメモリに触れる時期が、フェンスで分けられています。</figcaption></figure>
+<p>コピーを2回に分けて送るのには、理由があります。2つ目のコピーは、1つ目が書いた値を読みます。GPUは命令を重ねて進めるので、何も指定しなければ、同じ送信の中では順序が保証されません（第5章の6.3節）。</p>
+<p>一方、送信が完了すれば、書いた値はほかの仕事から見えるようになります。 <span class="tag">仕様</span> だから分けて送れば安全です。1回にまとめる道具は<strong>バリア</strong>で、第10章で説明します。まとめて壊れる様子は、5.3節で見ます。</p>
+
+<h3 id="cache">2.4 書き込み結合とライトバック</h3>
+<p><code>UPLOAD</code>と<code>READBACK</code>は、どちらもメインメモリにあります。違うのは、CPUの<strong>キャッシュ（cache）</strong>の使い方です。キャッシュは、CPUのそばにある小さくて速いメモリです。</p>
+<div class="scroll"><table>
+<tr><th>方式 <span class="tag">仕様</span></th><th>使うヒープ</th><th>書く</th><th>読む</th></tr>
+<tr><td><strong>書き込み結合（write-combined）</strong></td><td><code>UPLOAD</code>、<code>GPU_UPLOAD</code></td><td>キャッシュに残さず、まとめて送り出す</td><td>毎回メモリまで取りに行く</td></tr>
+<tr><td><strong>ライトバック（write-back）</strong></td><td><code>READBACK</code></td><td>通常のメモリと同じ</td><td>キャッシュが効く</td></tr>
+</table></div>
+<p>書き込み結合のメモリをCPUで読んでも、エラーにはなりません。ただ、とても遅くなります。うっかり読むと気付きにくいので、注意が必要です。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>バッファーを作り、コピーするとき</th></tr>
+<tr><td>API</td><td>ヒープの種類と大きさを指定する。GPUが終えるまで、触らない、壊さないと約束する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>種類を、メモリの場所とCPUのキャッシュ方式に変換する <span class="tag">仕様</span>。OSが、アプリごとの使用量に予算を割り当てる</td></tr>
+<tr><td>GPU</td><td><code>UPLOAD</code>からのコピーでは、PCIe越しに読み、VRAMへ書く。どの部品がコピーを行うかは、キューの種類などで変わりうる <span class="tag">要確認</span></td></tr>
+<tr><td>観測</td><td><code>QueryVideoMemoryInfo</code>の使用量、コピーの速さ。NVIDIAは、CPUによるVRAMの読み取りを見つける道具として、Nsight Systemsの「PCIe Read Requests to BAR1」を挙げている <span class="tag">NVIDIA公開情報</span></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch05</code>を<code>code\ch06</code>へ複製して始めます。次の16個は、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない16個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 置き場所を確かめる</h3>
+<p>4種類のヒープに256MiBのバッファーを1つずつ作り、どちらのメモリが増えるかを見ます。</p>
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/MemoryTest.h-->
+<!--code step1/MemoryTest.cpp-->
+<!--code step1/main.cpp-->
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>Width = size</code>、ほかの寸法は1</td><td>バッファーは1次元のバイト列なので</td></tr>
+<tr><td><code>Format = UNKNOWN</code></td><td>バッファーに形式はありません。中身の解釈は、使う側が決めます</td></tr>
+<tr><td><code>Layout = ROW_MAJOR</code></td><td>バッファーでは、この値と決まっています <span class="tag">仕様</span></td></tr>
+<tr><td><code>BARRIER_LAYOUT_UNDEFINED</code></td><td>レイアウトはテクスチャだけの考え方です。バッファーではこの値を渡します <span class="tag">仕様</span></td></tr>
+<tr><td><code>HEAP_FLAG_NONE</code></td><td>作った直後のメモリは、ほとんどの場合0で埋められます。省く指定もありますが、必要になるまで使いません</td></tr>
+</table></div>
+<p><code>CreateCommittedResource3</code>は、リソースと、それ専用のヒープを同時に作ります。大きなヒープを自分で切り分ける方法は、第31章で扱います。</p>
+<h4>localとnonLocal</h4>
+<p>DXGIは、GPUに近いメモリをlocal、遠いメモリをnon-localと呼びます。VRAMが独立したGPUでは、localがVRAMです。 <span class="tag">仕様</span></p>
+
+<h3 id="step2">3.2 ステップ2: 値を往復させる</h3>
+<!--code step2/MemoryTest.h-->
+<!--code step2/MemoryTest.cpp-->
+<!--code step2/main.cpp-->
+<h4>MapとUnmap</h4>
+<p><strong>Map</strong>は、リソースをCPUのアドレスで見えるようにします。2番目の引数は「CPUが読む範囲」、<code>Unmap</code>の2番目は「CPUが書いた範囲」です。</p>
+<div class="scroll"><table>
+<tr><th>渡す値</th><th>意味 <span class="tag">仕様</span></th></tr>
+<tr><td><code>nullptr</code></td><td>全体を読む、または書いたかもしれない</td></tr>
+<tr><td>始まりと終わりが同じ範囲（<code>noRead</code>）</td><td>読まない、または書いていない</td></tr>
+</table></div>
+<p>正確に伝えると、PIXなどのツールが、調べる範囲を絞れます。</p>
+<h4>壊れる順番</h4>
+<p>3つのバッファーは、関数の終わりで壊れます。そのときには<code>Copy</code>の中の<code>Wait</code>が済んでいるので、GPUはもう使っていません。</p>
+
+<h3 id="step3">3.3 ステップ3: 速さを測る</h3>
+<!--code step3/MemoryTest.h-->
+<!--code step3/MemoryTest.cpp-->
+<!--code step3/main.cpp-->
+<p>測り方には、3つの工夫があります。</p>
+<ul>
+<li><strong>256MiBと大きくする</strong>: 送って待つだけで、約40マイクロ秒かかります（第5章の4.2節）。その影響を薄めます。</li>
+<li><strong>5回の最速を選ぶ</strong>: ほかのアプリに邪魔された回を除きます。</li>
+<li><strong>CPUの読み取りは1MiBにする</strong>: 遅いヒープで、起動が長く止まるのを防ぎます。</li>
+</ul>
+<p>これがこの章の完成形です。GPU側の正確な時間の測り方は、第39章で扱います。</p>
+
+<h2 id="observe">4. 観測: 数字を読む</h2>
+
+<h3 id="observe-location">4.1 置き場所</h3>
+<p>ステップ1の出力は、2.2節の表のとおりでした。<code>DEFAULT</code>と<code>GPU_UPLOAD</code>ではVRAMが、残りの2つではメインメモリが、ちょうど256MiB増えています。</p>
+<p>仕様の表を信じるだけでなく、自分のPCで確かめられました。</p>
+
+<h3 id="observe-speed">4.2 速さ</h3>
+<p>Releaseで、ほかの重い処理を止めて3回実行した範囲です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>操作</th><th>筆者の結果（GB/s）</th><th>あなたの結果</th></tr>
+<tr><td>CPUが書く <code>UPLOAD</code></td><td>18.5〜18.6</td><td><input aria-label="CPUが書くUPLOAD" data-save="wu"></td></tr>
+<tr><td>CPUが読む <code>UPLOAD</code></td><td><strong>0.38〜0.39</strong></td><td><input aria-label="CPUが読むUPLOAD" data-save="ru"></td></tr>
+<tr><td>CPUが書く <code>READBACK</code></td><td>18.5〜18.8</td><td><input aria-label="CPUが書くREADBACK" data-save="wr"></td></tr>
+<tr><td>CPUが読む <code>READBACK</code></td><td>33〜40</td><td><input aria-label="CPUが読むREADBACK" data-save="rr"></td></tr>
+<tr><td>CPUが書く <code>GPU_UPLOAD</code></td><td>10.7〜10.8</td><td><input aria-label="CPUが書くGPU_UPLOAD" data-save="wg"></td></tr>
+<tr><td>CPUが読む <code>GPU_UPLOAD</code></td><td><strong>0.06</strong></td><td><input aria-label="CPUが読むGPU_UPLOAD" data-save="rg"></td></tr>
+<tr><td>GPUコピー <code>UPLOAD</code>→VRAM</td><td>24.6〜24.7</td><td><input aria-label="UPLOADからVRAM" data-save="uv"></td></tr>
+<tr><td>GPUコピー VRAM→VRAM</td><td><strong>364〜382</strong></td><td><input aria-label="VRAMからVRAM" data-save="vv"></td></tr>
+<tr><td>GPUコピー VRAM→<code>READBACK</code></td><td>26.1〜26.2</td><td><input aria-label="VRAMからREADBACK" data-save="vr"></td></tr>
+</table></div>
+<p>読み取れることを並べます。</p>
+<ol>
+<li><strong>PCIeを渡ると、VRAMの中の15分の1ほどになります。</strong> 毎フレーム使うデータをVRAMに置く理由です。</li>
+<li><strong>書き込み結合のメモリは、読むと遅い。</strong> <code>UPLOAD</code>では、書く速さの約50分の1でした。</li>
+<li><strong><code>READBACK</code>を読むのは速い。</strong> ただし、同じ1MiBを5回読むので、キャッシュに入った後の速さです。大きなデータでは、これより遅くなると考えられます。</li>
+<li>VRAM間のコピーは、読みと書きを両方行います。VRAMが運んだ量は、表の値の2倍です。</li>
+</ol>
+
+<h3 id="observe-pcie">4.3 PCIeのつながり方を確かめる</h3>
+<p>PCIeの速さは、世代と本数で決まります。NVIDIAのドライバーに付属するコマンドで調べられます。</p>
+<pre class="out"><code>nvidia-smi --query-gpu=name,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max --format=csv</code></pre>
+<p>筆者のPCでは、世代4、16本でした。NVIDIAは、この組み合わせの最大を「64GB/秒」としています。 <span class="tag">NVIDIA公開情報</span> これは両方向の合計なので、片方向なら約32GB/秒です。測った約25GB/秒は、その8割弱です。</p>
+<div class="note"><p>何もしていないとき、GPUは電力を抑えるため、世代を下げることがあります。<code>current</code>が<code>max</code>より小さければ、アプリを動かしながらもう一度調べてください。</p></div>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>PCIeの世代と本数（現在／最大）</td><td><input aria-label="PCIeの世代と本数" data-save="pcie"></td></tr>
+<tr><td>GPUアップロードヒープ（対応／非対応）</td><td><input aria-label="GPUアップロードヒープの対応" data-save="rebar"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者が実際に試した結果です。GPUを止める実験はありません。どれも<code>CopyRoundTrip</code>を変えます。終わったら元に戻してください。</p>
+
+<h3 id="break-map">5.1 VRAMをMapする</h3>
+<p><code>upload-&gt;Map</code>を<code>vram-&gt;Map</code>に変えます。</p>
+<pre class="out"><code>[D3D12 エラー ID=822] ID3D12Resource3::ID3D12Resource::Map: Map and Unmap can not be called on a resource associated with a heap that has the CPU page properties of D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE. Heaps of the type D3D12_HEAP_TYPE_DEFAULT should be assumed to have these properties.
+…\MemoryTest.cpp(88): ID3D12Resource::Map HRESULT=0x80070057</code></pre>
+<p><code>DEFAULT</code>ヒープは、CPUから見えません。</p>
+
+<h3 id="break-nowait">5.2 待たずに読む</h3>
+<p>2つ目の<code>Copy</code>を次の2行に変え、待たずに読みます。</p>
+<pre class="out"><code>commands.Begin()-&gt;CopyBufferRegion(readback.Get(), 0, vram.Get(), 0, sizeof(sent));
+queue.Execute(commands.End());</code></pre>
+<div class="scroll"><table>
+<tr><th>構成</th><th>結果</th></tr>
+<tr><td>Debug</td><td>値が一致。警告も0件</td></tr>
+<tr><td>Release</td><td><code>GPUから戻った値が、送った値と違います</code></td></tr>
+</table></div>
+<p>「Debugでは動くのに、Releaseで壊れる」。その典型です。DebugではCPUの処理が遅く、GPUが先に終わったと考えられます。 <span class="tag">測定からの推測</span></p>
+
+<h3 id="break-onelist">5.3 2つのコピーを、1回の送信にまとめる</h3>
+<p>2つの<code>Copy</code>を、次のように1つのコマンドリストにまとめます。最後は、きちんと待ちます。</p>
+<pre class="out"><code>ID3D12GraphicsCommandList10* const list = commands.Begin();
+list-&gt;CopyBufferRegion(vram.Get(), 0, upload.Get(), 0, sizeof(sent));
+list-&gt;CopyBufferRegion(readback.Get(), 0, vram.Get(), 0, sizeof(sent));
+queue.Wait(queue.Execute(commands.End()));</code></pre>
+<p>結果は、DebugでもReleaseでも失敗でした。</p>
+<pre class="out"><code>デバッグ警告  : 0件
+GPUから戻った値が、送った値と違います</code></pre>
+<p>コードは上から順に読めるのに、GPUはその順序を守りませんでした。そして、<strong>デバッグレイヤーは何も教えてくれません</strong>。</p>
+<p>順序を伝えるのが、第10章のバリアです。この失敗を覚えておいてください。バリアは形式的な手続きではなく、値を守るために必要です。</p>
+
+<h3 id="break-range">5.4 範囲を超えてコピーする</h3>
+<p>4バイトだけ多くコピーする命令を記録しました。</p>
+<pre class="out"><code>[D3D12 エラー ID=841] ID3D12CommandList::CopyBufferRegion: The destination region extends past the end of the destination resource. When DstOffset is 0 and NumBytes is 4100, the operation requires the destination buffer to have 4100 bytes, but it only has 4096.
+…\CommandContext.cpp(27): ID3D12GraphicsCommandList::Close HRESULT=0x80070057</code></pre>
+<p><code>CopyBufferRegion</code>は結果を返しません。間違いは、第5章で決めたとおり<code>Close</code>で見つかりました。GPUには送られていません。</p>
+
+<h3 id="break-release">5.5 使用中のバッファーを壊す</h3>
+<p>フェンスで仕事を足止めし、終わらないうちにコピー先を壊しました。後始末では、GPUを動かさずにデバイスを片付けています。</p>
+<pre class="out"><code>[D3D12 エラー ID=921] ID3D12CommandQueue1::ExecuteCommandLists: An ID3D12Resource object (0x000001C59C64BB20:'Temp') referenced in a command list (0x000001C59E78F360:'Main List') was deleted prior to executing the command list.  This is invalid and can result in application instability.</code></pre>
+<p>名前が<code>'Temp'</code>と出ています。<code>CreateBuffer</code>が名前を必ず受け取るのは、このためです。</p>
+
+<h3 id="break-huge">5.6 大きすぎるバッファーを頼む</h3>
+<p>1TiBのバッファーを作ろうとしました。「メモリ不足」のエラーが返るだけだと予想していましたが、違いました。</p>
+<pre class="out"><code>デバイス削除  : DRIVER_INTERNAL_ERROR (0x887A0020)
+…
+…\Buffer.cpp(19): CreateCommittedResource3 HRESULT=0x887A0005</code></pre>
+<p>筆者のドライバー（621.47）では、デバイスごと失われました。大きさの計算を間違えると、作成の失敗では済まないことがあります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 書き込み結合メモリと付き合う</summary>
+<p>書き込み結合では、CPUが書いた値を小さな待ち場所に集め、まとめて送り出します。順番に、続けて書くほど効率がよくなります。</p>
+<p>怖いのは、書いたつもりで読んでしまうことです。Microsoftは、次の1行でも読み取りが起こりうると注意しています。 <span class="tag">仕様</span></p>
+<pre class="out"><code>*((int*)mapped) = 0; // 「その場所と0の論理積を取る」命令になることがある</code></pre>
+<p><code>mapped-&gt;count += 1;</code>のような書き方も、値を読みます。安全な型は、<strong>普通の変数で完成させ、最後に<code>memcpy</code>で写す</strong>ことです。<code>CopyRoundTrip</code>もそうしています。</p>
+</details>
+
+<details class="deep"><summary>6.2 Resizable BARとGPUアップロードヒープ</summary>
+<p>CPUがVRAMを見る窓を、<strong>BAR（base address register）</strong>と呼びます。かつて、この窓は普通256MBしかありませんでした。<strong>Resizable BAR</strong>は、窓をVRAM全体に広げる仕組みです。 <span class="tag">仕様</span></p>
+<p>VRAM全体が見えるPCでは、<code>GPU_UPLOAD</code>ヒープが使えます。CPUがVRAMへ直接書くので、GPUのコピーを省けます。NVIDIAの2021年の告知では、デスクトップでResizable BARを使うには、GeForce RTX 30シリーズと、対応するCPU、マザーボード、BIOSが必要です。 <span class="tag">NVIDIA公開情報</span> TuringのPCでは、非対応と表示される可能性があります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 190" role="img" aria-labelledby="f3t"><title id="f3t">従来は、CPUがUPLOADに書き、GPUがVRAMへコピーする。GPUアップロードヒープでは、CPUがPCIeを越えてVRAMに直接書く</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="16" y="60" class="b">従来</text><text x="16" y="146" class="b">直接</text>
+<rect class="box" x="90" y="32" width="90" height="46" rx="5"/><text x="116" y="60">CPU</text><rect class="box" x="270" y="32" width="120" height="46" rx="5"/><text x="296" y="60" class="m">UPLOAD</text><rect class="hot" x="560" y="32" width="120" height="46" rx="5"/><text x="596" y="60">VRAM</text>
+<rect class="box" x="90" y="118" width="90" height="46" rx="5"/><text x="116" y="146">CPU</text><rect class="hot" x="560" y="118" width="120" height="46" rx="5"/><text x="596" y="146">VRAM</text>
+<path class="dash" d="M470 14V180"/><text x="478" y="24" class="t">PCIe</text>
+<g class="ar" marker-end="url(#a3)"><path d="M180 55H268"/><path d="M390 55H558"/><path d="M180 141H558"/></g>
+<text x="208" y="46" class="t">書く</text><text x="396" y="46" class="t">コピー</text><text x="260" y="132" class="t">書く（PCIeを越える）</text>
+</svg></div><figcaption>図6-3 2つの送り方。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th></th><th><code>UPLOAD</code>＋コピー</th><th><code>GPU_UPLOAD</code></th></tr>
+<tr><td>利点</td><td>どのPCでも動く。コピー中、CPUは別の仕事ができる</td><td>手順が短い。GPUはVRAMから読める</td></tr>
+<tr><td>欠点</td><td>メモリを2か所使う。コピーの完了を管理する</td><td>対応するPCだけ。CPUが読むと極端に遅い</td></tr>
+</table></div>
+<p>筆者の測定では、直接書く速さは10.7GB/秒でした。GPUのコピーの約24.6GB/秒より遅い値です。大量のデータでは、コピーにも利点があります。</p>
+<p>NVIDIAは、<code>UPLOAD</code>に置いていた頂点データを<code>GPU_UPLOAD</code>へ移し、ある描画のGPU時間が0.2ミリ秒から0.01ミリ秒未満になった例を示しています。 <span class="tag">NVIDIA公開情報</span></p>
+<p>本書では<code>UPLOAD</code>とコピーを標準にします。対応しないPCでも動き、第33章の読み込みやDirectStorageの理解にもつながるからです。</p>
+<div class="note"><p>DirectX-Specsには「開発者モードが必要」とあります。Microsoftの告知では、Agility SDK 1.613でこの条件がなくなり、Windows 11のビルド26080以降で使えるようになりました。本書は新しいほうに従います。</p></div>
+</details>
+
+<details class="deep"><summary>6.3 GPUの中のキャッシュ</summary>
+<p>GPUにもキャッシュがあります。計算する部品（SM）ごとのL1と、全体で共有するL2です。VRAMが速いといっても、キャッシュに当たるほうがさらに有利です。</p>
+<div class="scroll"><table>
+<tr><th>世代（代表の製品）</th><th>VRAMの帯域</th><th>L2キャッシュ</th></tr>
+<tr><td>Turing（RTX 2080 Ti）</td><td>616 GB/s</td><td>5,632 KB</td></tr>
+<tr><td>Ampere（RTX 3090）</td><td>936 GB/s</td><td>6,144 KB</td></tr>
+<tr><td>Ada（RTX 4090）</td><td>1,008 GB/s</td><td>73,728 KB</td></tr>
+<tr><td>Blackwell（RTX 5090）</td><td>1,792 GB/s</td><td>98,304 KB</td></tr>
+</table></div>
+<p>値は、NVIDIAの各世代の資料によります。 <span class="tag">NVIDIA公開情報</span> Adaで、L2が12倍に増えました。同じシェーダーでも、世代によってVRAMを読む回数が変わりうるということです。</p>
+<p>この章の<code>CopyBufferRegion</code>が、どのキャッシュを通るかは公開されていません。 <span class="tag">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.4 予算と、メモリがあふれたとき</summary>
+<p>VRAMは、ほかのアプリやデスクトップと分け合います。OSは、アプリごとに<strong>予算（budget）</strong>を決めています。<code>QueryVideoMemoryInfo</code>が返す<code>Budget</code>です。この章では<code>CurrentUsage</code>だけを使いました。</p>
+<p>予算を超え続けると、アプリが断続的に止められ、カクつきやすくなります。 <span class="tag">仕様</span> VRAMに何を残し、何を追い出すかは、第32章で扱います。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>すべて<code>UPLOAD</code>に置く</td><td>コピーがいらない</td><td>GPUが使うたびに、PCIeを渡る</td></tr>
+<tr><td><code>CUSTOM</code>ヒープで場所を直接選ぶ</td><td>細かく制御できる</td><td>GPUの構成を自分で調べる必要がある。今は抽象的な種類で足りる</td></tr>
+<tr><td>従来の<code>CreateCommittedResource</code></td><td>資料が多い</td><td>レガシーのリソースステートを渡す。Enhanced Barriersに合わせ、レイアウトを渡すほうを選んだ</td></tr>
+<tr><td>Mapしたままにする</td><td>呼び出しが減る</td><td>許されている使い方。毎フレーム書く第13章から採用を検討する</td></tr>
+<tr><td>バリアを今すぐ使う</td><td>1回の送信で済む</td><td>考え方の説明に1章必要。この章では、2回に分ければ正しく動く</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>「1024個の値が一致」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Releaseで速さを測り、表に書いた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>4種類のヒープの場所と用途を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span><code>UPLOAD</code>をCPUで読んではいけない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>コピーを2回に分けて送る理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>5.3節の実験で、値が壊れるかを自分のPCで試した</span></label></li>
+<li><label><input type="checkbox" data-save="c9"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td><code>Map</code>が0x80070057で失敗する</td><td><code>DEFAULT</code>ヒープのリソースをMapした</td><td>ID=822のエラーが出ているかを見る</td></tr>
+<tr><td>値が違う。Debugでは動く</td><td>GPUの完了を待っていない</td><td>読む前に、最後の送信の番号を待っているかを見る</td></tr>
+<tr><td>値が違う。警告も出ない</td><td>1回の送信の中で、書いた値を続けて読んでいる</td><td>送信を分けると直るかを試す</td></tr>
+<tr><td><code>Close</code>が失敗する</td><td>コピーの範囲が、バッファーを超えている</td><td>ID=841のエラーで、必要な大きさと実際の大きさを比べる</td></tr>
+<tr><td>ID=538のエラー</td><td><code>UPLOAD</code>をコピー先にした</td><td>コピー元とコピー先の引数の順番を見る。先に書くのがコピー先</td></tr>
+<tr><td>ID=921のエラー</td><td>GPUが使う前に、リソースを壊した</td><td>メッセージの名前のリソースが、<code>Wait</code>の後まで残っているかを見る</td></tr>
+<tr><td>GPUアップロードヒープが非対応</td><td>Resizable BARが無効、またはWindowsやドライバーが古い</td><td>BIOSの設定とWindowsの版を見る。非対応でも、この章は進められる</td></tr>
+<tr><td>コピーが筆者よりずっと遅い</td><td>PCIeの世代や本数が違う</td><td>4.3節のコマンドで調べる</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>VRAMはGPUに近くて速く、PCIeの橋は細い。だから、使うデータはVRAMへ運びます。</li>
+<li>CPUからは<code>UPLOAD</code>に書き、GPUからは<code>READBACK</code>で受け取ります。</li>
+<li>書き込み結合のメモリは、CPUで読みません。</li>
+<li>CPUが読む前に、フェンスで完了を待ちます。</li>
+<li>同じ送信の中で書いて読むには、バリアが必要です。忘れても、警告が出るとは限りません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>GPUに荷物を運べるようになりました。しかしGPUは、まだコピーしかしていません。計算をさせるには、GPU用のプログラムが必要です。次の第7章では、HLSLで書いたシェーダーを、GPUに渡せる形へコンパイルします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type">D3D12_HEAP_TYPE</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_memory_pool">D3D12_MEMORY_POOL</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_flags">D3D12_HEAP_FLAGS</a>（Microsoft Learn）: 種類、場所、0で埋める動作</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device10-createcommittedresource3">CreateCommittedResource3</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_resource_desc">D3D12_RESOURCE_DESC</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12resource-map">ID3D12Resource::Map</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-copybufferregion">CopyBufferRegion</a>（Microsoft Learn）: 書き込み結合の注意、読む範囲</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiadapter3-queryvideomemoryinfo">QueryVideoMemoryInfo</a>（Microsoft Learn）: 使用量と予算</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: 送信の完了時の保証、バッファーのレイアウト</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html">GPU Upload Heaps</a>（DirectX-Specs）、<a href="https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/">Agility SDK 1.613.0</a>（DirectX Developer Blog）</li>
+<li><a href="https://developer.nvidia.com/blog/optimizing-dx12-resource-uploads-to-the-gpu-using-cpu-visible-vram/">Optimizing DX12 Resource Uploads to the GPU Using GPU Upload Heaps</a>（NVIDIA Developer）</li>
+<li><a href="https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/">GeForce RTX 30 Series Performance Accelerates With Resizable BAR Support</a>（NVIDIA）</li>
+<li>NVIDIAの資料: <a href="https://images.nvidia.com/aem-dam/en-zz/Solutions/geforce/ampere/pdf/NVIDIA-ampere-GA102-GPU-Architecture-Whitepaper-V1.pdf">Ampere GA102</a>（PCIe）、<a href="https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf">Ada</a>、<a href="https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf">Blackwell</a>（帯域とL2の容量）</li>
+</ul>

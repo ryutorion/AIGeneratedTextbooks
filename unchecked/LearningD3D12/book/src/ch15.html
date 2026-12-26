@@ -1,0 +1,228 @@
+<header>
+<h1>第15章 ベクトルと行列</h1>
+<p class="lead">3次元の計算を支える道具を、自分で作ります。「どの順に掛けるか」「メモリにどう並ぶか」を、テストで固めてから使います。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>自作の数学ライブラリ<code>LinearMath.h</code>が、10個のテストに通ります。</li>
+<li>正方形が、自分で回りながら、画面の中央の周りを回ります。動きのすべてが、1つの行列に入っています。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch13.html">第13章</a>（ルート定数）。コードは<a href="ch14.html">第14章</a>の続きです。数学は、高校のベクトルと、三角関数の基本だけを使います。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>テスト10個が、DebugとReleaseの両方で成功。全対象のDebugで、デバッグレイヤーの警告は0件でした</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 変換を1つにまとめる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第13章では、大きさと位置を別々に渡しました。回転を足し、もう1段の回転を足すと、渡す値も計算式も増えていきます。物体の数だけ、違う式になりかねません。</p>
+<p><strong>行列（matrix）</strong>を使うと、拡大、回転、移動を、何段重ねても16個の数にまとめられます。シェーダーの計算は、いつも掛け算1回です。</p>
+
+<h3 id="vectors">2.2 ベクトルと2つの積</h3>
+<p>ベクトルは、3つの数の組<code>(x, y, z)</code>です。位置、向き、色を表します。積は2種類あります。</p>
+<div class="scroll"><table>
+<tr><th></th><th>結果</th><th>計算</th><th>使いみち</th></tr>
+<tr><td><strong>内積（dot product）</strong></td><td>1つの数</td><td>ax·bx + ay·by + az·bz</td><td>向きがどれだけそろっているか。明るさの計算（第21章）</td></tr>
+<tr><td><strong>外積（cross product）</strong></td><td>ベクトル</td><td>両方に直角な向き</td><td>面の向きや、カメラの右方向を求める（第18章）</td></tr>
+</table></div>
+<p>長さが1のベクトルどうしの内積は、間の角度の余弦（cos）です。同じ向きで1、直角で0、逆向きで-1になります。</p>
+
+<h3 id="matrix">2.3 行列は、軸の行き先を並べた表</h3>
+<p>行列を「数の表」と覚えると、意味が見えません。本書の書き方では、こう読めます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 200" role="img" aria-labelledby="f1t"><title id="f1t">4行の行列。1行目はx軸の行き先、2行目はy軸の行き先、3行目はz軸の行き先、4行目は原点の行き先</title>
+<g><rect class="box" x="40" y="20" width="230" height="36"/><rect class="box" x="40" y="60" width="230" height="36"/><rect class="box" x="40" y="100" width="230" height="36"/><rect class="hot" x="40" y="140" width="230" height="36"/></g>
+<g><text x="58" y="43" class="m">Xx  Xy  Xz  0</text><text x="58" y="83" class="m">Yx  Yy  Yz  0</text><text x="58" y="123" class="m">Zx  Zy  Zz  0</text><text x="58" y="163" class="m">Tx  Ty  Tz  1</text></g>
+<g><text x="300" y="43" class="t">1行目: x軸 (1, 0, 0) の行き先</text><text x="300" y="83" class="t">2行目: y軸 (0, 1, 0) の行き先</text><text x="300" y="123" class="t">3行目: z軸 (0, 0, 1) の行き先</text><text x="300" y="163" class="t">4行目: 原点の行き先（平行移動）</text></g>
+</svg></div><figcaption>図15-1 行ベクトルで使う行列の読み方。</figcaption></figure>
+<p>点(x, y, z)の行き先は、「x軸の行き先をx倍、y軸の行き先をy倍、z軸の行き先をz倍し、足して、原点の行き先を足す」だけです。</p>
+
+<h4>回転の行列を導く</h4>
+<p>xy平面で、角度θだけ回します。x軸(1, 0)の行き先は、単位円の定義から(cosθ, sinθ)です。y軸は、x軸より90度先にいるので、(-sinθ, cosθ)へ行きます。これを1行目と2行目に並べれば、回転の行列ができます。覚える必要はありません。</p>
+
+<h4>なぜ4つ目の数が要るのか</h4>
+<p>3行3列の行列では、原点が必ず原点に行くので、平行移動を表せません。そこで4つ目の数<code>w</code>を足します。</p>
+<ul>
+<li>位置は<code>w = 1</code>。4行目が足されるので、移動します。</li>
+<li>向きは<code>w = 0</code>。4行目が消えるので、移動しません。「右向き」は、どこへ持って行っても右向きだからです。</li>
+</ul>
+
+<h3 id="convention">2.4 本書の約束: 行ベクトルと行優先</h3>
+<p>行列の書き方には流儀があり、混ぜると必ず壊れます。本書の約束は、次の2つです。</p>
+<div class="scroll"><table>
+<tr><th>約束</th><th>意味</th><th>効果</th></tr>
+<tr><td><strong>行ベクトル</strong></td><td>ベクトルを左に置く: <code>v * M</code></td><td><code>拡大 * 回転 * 移動</code>と、行う順に左から書ける</td></tr>
+<tr><td><strong>行優先（row-major）</strong></td><td>メモリに、1行目、2行目の順で並べる</td><td>C++の2次元配列と同じ。そのままGPUへ渡せる</td></tr>
+</table></div>
+<p>HLSLは、何も指定しないと列優先で読みます。 <span class="tag">仕様</span> 第7章で、コンパイラーに<code>-Zpr</code>（行優先）を渡しておいたのは、このためです。</p>
+
+<h3 id="order">2.5 順番で結果が変わる</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">左: 回転してから移動すると、その場で傾いて右へ行く。右: 移動してから回転すると、原点の周りを回って上へ行く</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="22" class="b">回転 * 移動</text><path class="dash" d="M40 180H320M60 40V200"/><circle class="hot" cx="60" cy="180" r="4"/>
+<rect class="box" x="225" y="165" width="30" height="30" transform="rotate(-45 240 180)"/><path class="ar" marker-end="url(#a1)" d="M68 172H214"/><text x="96" y="162" class="t">向きを変えて、右へ</text>
+<text x="370" y="22" class="b">移動 * 回転</text><path class="dash" d="M390 180H670M410 40V200"/><circle class="hot" cx="410" cy="180" r="4"/>
+<rect class="box" x="522" y="52" width="30" height="30" transform="rotate(-45 537 67)"/><path class="dash" d="M590 180A180 180 0 0 0 537 53"/><path class="ar" marker-end="url(#a1)" d="M590 176A180 180 0 0 0 556 76"/><text x="430" y="162" class="t">右へ行ってから、原点の周りを回る</text>
+</svg></div><figcaption>図15-2 45度の回転と、右への移動の組み合わせ。</figcaption></figure>
+<p>行列の積は、順番を入れ替えると別の結果になります。一方、括弧の付け方は自由です。<code>(A * B) * C</code>と<code>A * (B * C)</code>は同じになります。だから、先にCPUで1つにまとめておけるのです。</p>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch14</code>を<code>code\ch15</code>へ複製して始めます。次の36個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない36個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Shaders/Shape.hlsli-->
+<!--code step1/Shaders/ShapePS.hlsl-->
+<!--code step1/Shape.cpp-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Text.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: ベクトルと、テストのプロジェクト</h3>
+<!--code step1/LinearMath.h-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Renderer.vcxproj-->
+<div class="warn"><p>ファイル名を<code>Math.h</code>にしないでください。Windowsは大文字と小文字を区別しません。標準の<code>&lt;math.h&gt;</code>の代わりに読み込まれ、不可解なエラーになるおそれがあります。</p></div>
+<p>Visual Studioの「テスト」メニューからテストエクスプローラーを開き、すべて実行します。4個が成功すれば完了です。</p>
+<p>テストは、Visual Studio付属のMicrosoft Native Unit Testを使います。追加のライブラリは要りません。画面を見て「なんとなく正しい」と思うより、数で確かめるほうが確実です。数学の間違いは、絵が崩れてからでは原因を追いにくいからです。</p>
+
+<h3 id="step2">3.2 ステップ2: 行列</h3>
+<!--code step2/LinearMath.h-->
+<!--code step2/Tests/LinearMathTests.cpp-->
+<p>10個が成功します。テストの名前は、守りたい約束を表しています。特に<code>ProductAppliesLeftFirst</code>（左から順に行う）と<code>MemoryIsRowMajor</code>（行優先に並ぶ）が、本書の約束そのものです。</p>
+
+<h3 id="step3">3.3 ステップ3: 行列で動かす</h3>
+<!--code step3/Shaders/ShapeVS.hlsl-->
+<!--code step3/Shape.h-->
+<!--code step3/main.cpp-->
+<p>変換は、左から読めます。「縮めて、自分で回って、右へ離れて、全体で回って、縦横比を合わせる」。惑星の自転と公転と同じ形です。</p>
+<p>ルート定数は16個になりました。個数は<code>sizeof</code>から計算しているので、<code>Shape.cpp</code>は変えずに済みます。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>成功したテスト</td><td>10個（DebugとRelease）</td><td><input aria-label="成功したテスト" data-save="tests"></td></tr>
+<tr><td>正方形の動き</td><td>0.5秒の絵で、面積が約32,400画素のまま傾いていた</td><td><input aria-label="正方形の動き" data-save="move"></td></tr>
+<tr><td>デバッグ警告</td><td>0件</td><td><input aria-label="デバッグ警告" data-save="warn"></td></tr>
+</table></div>
+<p>回しても面積が変わらないのは、回転が長さを変えない証拠です。筆者の絵では32,385画素でした。画素の境目の数え方で、わずかにずれます。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-order">5.1 積の順番を間違える</h3>
+<p>行列の積で、<code>a</code>と<code>b</code>を入れ替えました。</p>
+<pre class="out"><code>  失敗 ProductAppliesLeftFirst [69 ms]
+   Assert failed. Expected:&lt;10&gt; Actual:&lt;-4.80825e-07&gt; - x
+  失敗 ProductMatchesStepByStep [&lt; 1 ms]
+   Assert failed. Expected:&lt;8.2603&gt; Actual:&lt;6.44218&gt; - x
+テストの合計数: 10
+     成功: 8
+     失敗: 2</code></pre>
+<p>スタックトレースなどの行は省きました。どの約束が破れたかが、名前で分かります。</p>
+
+<h3 id="break-shader">5.2 シェーダーで、左右を間違える</h3>
+<p><code>mul(Constants.transform, float4(…))</code>と、ベクトルを右に置きます。</p>
+<p>筆者の環境では、正方形が崩れた四角形になりました。デバッグ警告は<strong>0件</strong>です。平行移動の値が、位置ではなく<code>w</code>に混ざるためです。</p>
+
+<h3 id="break-zpr">5.3 -Zprを外す</h3>
+<p>プロジェクトの<code>-Zpr</code>を消すと、5.2節と<strong>まったく同じ絵</strong>になりました。並べ方を間違えることと、掛ける側を間違えることは、同じ結果を生みます。</p>
+<p>ここに罠があります。両方を間違えると、正しい絵に戻ってしまうのです。だから「転置したら直った」で済ませず、約束を1つに決めて守ります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 行列の並べ方とSIMD</summary>
+<p>CPUには、4つの<code>float</code>をまとめて計算する命令（SIMD）があります。行ベクトルと行優先の組み合わせは、これと相性が良い形です。</p>
+<p>結果の1行目は、「aの1行目の4つの数で、bの4つの行を重み付けして足したもの」です。bの行がメモリで続いているので、1命令で読めます。</p>
+<p>筆者は、4,096組の行列の積を2,000回繰り返して測りました。Releaseで、5回のうち最も速い値です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>書き方</th><th>1回の時間</th></tr>
+<tr><td>この章の3重ループ</td><td>9.1〜9.2ナノ秒</td></tr>
+<tr><td>SSE命令を直接使う</td><td>3.0ナノ秒</td></tr>
+</table></div>
+<p>3倍の差があります。それでも、この章では3重ループのままにします。1万個の物体を動かしても、差は0.06ミリ秒程度だからです。遅いと分かってから直しても、テストがあるので安全に置き換えられます。</p>
+</details>
+
+<details class="deep"><summary>6.2 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>DirectXMathを使う</td><td>速く、広く使われている</td><td>本書の規約で、自作すると決めている。中身を理解することが目的</td></tr>
+<tr><td>列ベクトル（<code>M * v</code>）</td><td>数学の教科書と同じ</td><td>変換を右から左へ読むことになる。HLSLではどちらも書ける</td></tr>
+<tr><td>位置と向きで型を分ける</td><td>混同をコンパイラーが見つける</td><td>型と演算子が増える。代わりに、<code>TransformPoint</code>と<code>TransformDirection</code>で区別する</td></tr>
+<tr><td>角度を度で受け取る</td><td>人が読みやすい</td><td><code>std::sin</code>もHLSLもラジアン。変換の忘れを防ぐため、統一する</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>10個のテストが、DebugとReleaseで成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>正方形が、自転しながら公転した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>回転の行列を、自分で導ける</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>位置と向きで、<code>w</code>が違う理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span><code>A * B</code>が、どちらを先に行うかを言える</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>テストは通るが、絵が崩れる</td><td><code>mul</code>の左右か、<code>-Zpr</code></td><td>シェーダーの<code>mul</code>と、プロジェクトの設定を見る</td></tr>
+<tr><td>離れた場所を中心に回ってしまう</td><td>移動してから回している</td><td>積の順番を、声に出して読む</td></tr>
+<tr><td><code>CppUnitTest.h</code>が見つからない</td><td>C++のテスト部品が入っていない</td><td>Visual Studio Installerで、「C++によるデスクトップ開発」のテスト用の項目を見る</td></tr>
+<tr><td>テストエクスプローラーに何も出ない</td><td>テストのプロジェクトをビルドしていない</td><td>ソリューション全体をビルドする</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>行列の各行は、軸と原点の行き先です。</li>
+<li>本書は、行ベクトルと行優先で統一します。変換は、左から順に行います。</li>
+<li>約束はテストで固めます。左右と並べ方の間違いには、警告が出ません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>道具がそろいました。第16章では、この行列で遠近感を作ります。立方体が、奥行きを持って回り始めます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-variable-syntax">Variable Syntax</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-mul">mul</a>（Microsoft Learn）: 行優先と列優先、掛ける側</li>
+<li><a href="https://learn.microsoft.com/en-us/visualstudio/test/writing-unit-tests-for-c-cpp">Write unit tests for C/C++ in Visual Studio</a>（Microsoft Learn）</li>
+</ul>

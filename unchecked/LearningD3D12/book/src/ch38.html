@@ -1,0 +1,407 @@
+<header>
+<h1>第38章 方式の比較</h1>
+<p class="lead">8つの読み方を、同じ絵と同じ書き込み先で比べます。どれか1つが、いつも速いわけではありません。CPUが忙しい場面では、CPU展開が60倍も遅くなりました。小さいデータでは、圧縮しないほうが9倍以上速くなりました。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>測る順番や条件をそろえた、比較の実験を作れます。</li>
+<li>DirectStorageと圧縮が速い条件と、速くならない条件を、数値で示せます。</li>
+<li>測った値をゆがめる「別の原因」を疑い、確かめる実験を考えられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch33.html">第33章</a>から<a href="ch37.html">第37章</a>まで。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1・2と完成コードの、DebugとRelease。単体テスト70個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。比較の計測を1周しても0件。通常の画面は、GPU-Based Validationでも0件</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 比べるための実験</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第33章から第36章では、章ごとに速さを測りました。しかし、章ごとに条件が違います。アプリの中では、描画も動いています。「DirectStorageは速いか」という問いには、「何と、どの条件で比べて」がなければ答えられません。</p>
+
+<h3 id="confounder">2.2 交絡要因</h3>
+<p>比べたい違いと一緒に変わり、結果をゆがめる原因を、<strong>交絡要因</strong>と呼びます。</p>
+<div class="scroll"><table>
+<tr><th>交絡要因</th><th>起きること</th><th>この章での対策</th></tr>
+<tr><td>測る順番</td><td>後の方法だけ、GPUやディスクが温まっている</td><td>順番を毎回並べ替える</td></tr>
+<tr><td>OSのキャッシュ</td><td>2回目はメモリから読む</td><td>キャッシュを通さない読み方にそろえる</td></tr>
+<tr><td>最初だけの準備</td><td>シェーダーの作成時間が混ざる</td><td>先に1枚読み、別の値として記録する</td></tr>
+<tr><td>書き込み先の作成</td><td>方法と関係ない時間が混ざる</td><td>同じテクスチャを使い回す</td></tr>
+<tr><td>測る処理そのもの</td><td>完了を待つループが、CPUを使う</td><td>0.2ミリ秒ずつ眠って待つ</td></tr>
+<tr><td>まれな遅れ</td><td>平均が大きく動く</td><td><strong>中央値</strong>と、最小・最大を示す</td></tr>
+</table></div>
+<p>SSDの中のメモリのように、止められない物もあります。そのときは、結果と一緒に書いておきます。</p>
+
+<h3 id="model">2.3 時間を決めるのは、いちばん遅い段階</h3>
+<p>読み込みは、流れ作業です。段階は同時に進むので、全体の速さは、いちばん遅い段階で決まります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">読み込みの流れ作業</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="60" y="40" class="t">ディスク</text>
+<text x="50" y="58" class="t">大きさ÷速さ</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="249" y="40" class="t">展開</text>
+<text x="213" y="58" class="t">形式と場所で変化</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="385" y="40" class="t">いちばん遅い段階が</text>
+<text x="403" y="58" class="t">全体を決める</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="585" y="40" class="t">VRAMへ書く</text>
+<text x="586" y="58" class="t">元の大きさ</text>
+</svg></div><figcaption>図38-1 どこか1つを速くしても、いちばん遅い所が変わらなければ、全体は速くなりません。</figcaption></figure>
+<p>圧縮が役立つのは、<strong>ディスクがいちばん遅いとき</strong>です。展開のほうが遅ければ、圧縮するほど損をします。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章で変える物</th></tr>
+<tr><td>API</td><td><code>ReadFile</code>かDirectStorageか。圧縮の形式。要求の数と大きさ</td></tr>
+<tr><td>ランタイムとドライバー</td><td>展開する場所。GPUの中の実装</td></tr>
+<tr><td>GPU</td><td>ほかの仕事で混んでいるか。周波数が上がっているか</td></tr>
+<tr><td>観測</td><td>自分で書いた計測の表。次章からはPIXとNsight</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch37</code>を<code>code\ch38</code>へ複製して始めます。次の154個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない154個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 方法の一覧と、集計</h3>
+<p><code>Gallery</code>の中にあった一覧を、独立したファイルに出します。画面と計測が、同じ方法を使うためです。</p>
+<!--code step1/LoadMethod.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Renderer.vcxproj-->
+
+<h3 id="step2">3.2 ステップ2: 条件を変えて測る</h3>
+<p>まず、GPUとCPUを忙しくする係です。</p>
+<!--code step2/Shaders/BusyWork.hlsl-->
+<!--code step2/BusyLoad.h-->
+<!--code step2/BusyLoad.cpp-->
+<p>次に、比較の本体です。</p>
+<!--code step2/LoadComparison.h-->
+<!--code step2/LoadComparison.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<h4>忙しくする計算は、短く区切る</h4>
+<p>GPUを1回の命令で長く占めると、TDRに近づきます。くり返しの回数を決め、1回を数ミリ秒で終わらせます。同じ量の仕事を2つ並べて送り続けます。止めるときも、すぐに止まります。</p>
+<h4>負荷が、本当に負荷になっているか</h4>
+<p>筆者は最初、結果を「1000を超えたときだけ書く」シェーダーを作りました。<code>sin</code>と<code>cos</code>の和は、決して1000を超えません。それをコンパイラーに見抜かれ、計算が丸ごと消えていました。1回の時間は0.02ミリ秒で、GPUは暇なままでした。 <span class="tag">測定</span></p>
+<p>それでも表の数字は埋まり、もっともらしい説明まで付けられました。気づいたのは、次章の道具で負荷の時間を測ったときです。<strong>条件を作ったら、その条件になっているかも測ってください。</strong> 今のシェーダーは、必ず結果を書きます。1回は約1.9ミリ秒です。 <span class="tag">測定</span></p>
+<h4>CPU時間はサイクル数で測る</h4>
+<p><code>GetProcessTimes</code>は、約16ミリ秒の刻みでしか進みません。<code>QueryProcessCycleTime</code>なら、全スレッドが使ったサイクル数を細かく読めます。ミリ秒には、<code>__rdtsc</code>の速さで直します。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-run">4.1 実行する</h3>
+<p>Releaseをビルドし、ほかのアプリを閉じてから、次を実行します。約1分かかります。</p>
+<pre class="out"><code>cd code\ch38\bin\Release
+.\Renderer.exe compare 5</code></pre>
+
+<h3 id="observe-result">4.2 筆者の結果</h3>
+<p>RTX 3080 Ti、ドライバー621.47、NVMeのSSD（WD_BLACK SN850）、Core i9-12900Kで5回測った中央値です。単位はミリ秒です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>全部</th><th>CPU時間</th><th>小さい段</th><th>1枚ずつ</th><th>GPUが忙しい</th><th>CPUが忙しい</th></tr>
+<tr><td><code>ReadFile</code></td><td>42.7</td><td>20.7</td><td>3.14</td><td>0.21</td><td>42.0</td><td>43.0</td></tr>
+<tr><td>DirectStorage、圧縮なし</td><td>43.6</td><td>31.6</td><td><strong>1.58</strong></td><td>0.22</td><td>42.2</td><td>42.1</td></tr>
+<tr><td>GDeflate、GPU</td><td>45.3</td><td>27.1</td><td>5.22</td><td>1.89</td><td>44.9</td><td>43.1</td></tr>
+<tr><td>GDeflate、CPU</td><td>85.0</td><td>1,734</td><td>3.25</td><td>0.72</td><td>84.9</td><td><strong>2,516</strong></td></tr>
+<tr><td>Zstd、GPU</td><td>110.4</td><td>29.2</td><td>7.74</td><td>2.60</td><td>167.6</td><td>96.7</td></tr>
+<tr><td>Zstd、CPU</td><td><strong>39.7</strong></td><td>488</td><td>1.65</td><td>0.38</td><td>50.0</td><td><strong>2,578</strong></td></tr>
+<tr><td>GACL＋Zstd、GPU</td><td>204.4</td><td>30.2</td><td>8.60</td><td>3.15</td><td>121.1</td><td>82.5</td></tr>
+<tr><td>GACL＋Zstd、CPU</td><td>48.5</td><td>560</td><td>3.19</td><td>0.70</td><td>58.2</td><td><strong>2,827</strong></td></tr>
+</table></div>
+<p>「全部」は48枚の256MB、「小さい段」は256×256から先を48枚、「1枚ずつ」は小さい段を1枚読む時間です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 188" role="img" aria-labelledby="f2t"><title id="f2t">CPUが忙しいときに、全部の段を読む時間</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">DirectStorage</text><rect class="hot" x="102" y="14" width="7.1" height="24"/><text x="117" y="30" class="t">42ミリ秒</text>
+<text x="8" y="64" class="t">GDeflate GPU</text><rect class="hot" x="102" y="48" width="7.3" height="24"/><text x="117" y="64" class="t">43ミリ秒</text>
+<text x="8" y="98" class="t">GACL GPU</text><rect class="hot" x="102" y="82" width="13.9" height="24"/><text x="124" y="98" class="t">82ミリ秒</text>
+<text x="8" y="132" class="t">Zstd CPU</text><rect class="hot" x="102" y="116" width="436.1" height="24"/><text x="546" y="132" class="t">2578ミリ秒</text>
+<text x="8" y="166" class="t">GACL CPU</text><rect class="hot" x="102" y="150" width="478.2" height="24"/><text x="588" y="166" class="t">2827ミリ秒</text>
+</svg></div><figcaption>図38-2 GPU展開は影響を受けません。CPU展開は、空いているコアがあることを前提にしています。</figcaption></figure>
+
+<h3 id="observe-lose">4.3 速くならない条件</h3>
+<div class="scroll"><table>
+<tr><th>条件</th><th>結果</th><th>理由</th></tr>
+<tr><td>速いディスク</td><td>BC7では、どの方法も約40ミリ秒より速くならない</td><td>ディスクより後の段階が、限界になっている <span class="tag">測定からの推測</span></td></tr>
+<tr><td>小さいデータ</td><td>圧縮なしの0.22ミリ秒に対し、GPU展開は1.9〜3.2ミリ秒</td><td>展開の仕事を1回送って戻るまでの時間が、データの量に関係なくかかる</td></tr>
+<tr><td>GPUが忙しい</td><td>ZstdのGPU展開が、110ミリ秒から168ミリ秒に延びた</td><td>描画と、同じ計算ユニットを取り合う</td></tr>
+<tr><td>CPUが忙しい</td><td>CPU展開が60倍前後遅い（GDeflateは30倍）</td><td>展開のスレッドに、コアが回ってこない</td></tr>
+<tr><td>要求が1つずつ</td><td>48枚をまとめると、1枚あたり0.03ミリ秒。1枚ずつだと0.22ミリ秒</td><td>流れ作業の、ほとんどの段階が休んでいる</td></tr>
+</table></div>
+<p>DirectStorageと<code>ReadFile</code>の差は、大きいデータではほとんどありません。差が出るのは、小さい要求がたくさんある場合です。1.58ミリ秒と3.14ミリ秒で、2倍でした。</p>
+
+<h3 id="observe-you">4.4 あなたの結果</h3>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>ディスクの種類</td><td><input aria-label="ディスク" data-save="i1"></td></tr>
+<tr><td>全部の段: <code>ReadFile</code>、DirectStorage、GDeflate、GACL</td><td><input aria-label="全部" data-save="i2"></td></tr>
+<tr><td>小さい段（48枚）: <code>ReadFile</code>、DirectStorage</td><td><input aria-label="小さい段" data-save="i3"></td></tr>
+<tr><td>CPUが忙しい: Zstdの、GPUとCPU</td><td><input aria-label="CPU負荷" data-save="i4"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-order">5.1 順番を並べ替えない</h3>
+<p><code>std::ranges::shuffle</code>の行を消し、いつも同じ順番で測ります。前の方法が残した状態が、いつも同じ方法に影響します。変わった項目: <input aria-label="順番の影響" data-save="i5"></p>
+
+<h3 id="break-mean">5.2 平均で比べる</h3>
+<p><code>Summarize</code>の<code>median</code>を平均に変えると、テスト<code>IgnoresOutlier</code>が失敗します。5回のうち1回の遅れだけで、結論が変わることを確かめてください。</p>
+
+<h3 id="break-cache">5.3 キャッシュを通す</h3>
+<p><code>TextureFile</code>の既定では、キャッシュを通して読みます。<code>ReadFileLoader::Add</code>の<code>false</code>を<code>true</code>に変えてください。2回目からはディスクを読まないので、<code>ReadFile</code>だけが有利になります。これで「<code>ReadFile</code>のほうが速い」と結論すると、間違いです: <input aria-label="キャッシュありの時間" data-save="i6"></p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 同じ条件なのに、2倍以上ばらつく</summary>
+<p>表のGACL＋ZstdのGPU展開は、中央値が204ミリ秒です。しかし、5回の最小は86ミリ秒、最大は226ミリ秒でした。GPUが忙しいときの121ミリ秒よりも、暇なときのほうが遅いのです。</p>
+<p><strong>GPUの周波数</strong>を疑いました。GPUは、仕事がないと周波数を下げて電力を節約します。第24章でも、画面の更新を待つだけのときに、255MHzまで下がりました。急に仕事が来ても、すぐには上がりません。</p>
+<p>確かめるため、読み込みの直前だけを変えて測りました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>直前にしたこと</th><th>GDeflate</th><th>Zstd</th><th>GACL＋Zstd</th><th>圧縮なし</th></tr>
+<tr><td>GPUに100ミリ秒、計算をさせる</td><td>44.7</td><td>104.9</td><td>86.8</td><td>44.1</td></tr>
+<tr><td>100ミリ秒、何もしない</td><td>44.5</td><td>127.7</td><td>92.7</td><td>43.9</td></tr>
+<tr><td>300ミリ秒、何もしない</td><td>46.7</td><td>224.4</td><td>108.5</td><td>43.9</td></tr>
+</table></div>
+<p>休む時間が長いほど、Zstdの展開は遅くなりました。GPUをほとんど使わない「圧縮なし」は、変わりません。直前まで動かすと、ばらつきも小さくなりました（Zstdは103〜112ミリ秒）。周波数の説明と合っています。ただし、周波数そのものは測っていないので、まだ推測です。 <span class="tag">測定からの推測</span> 次章で、周波数を固定する方法を学びます。</p>
+<p>ゲームの最中なら、GPUは描画で動き続けています。暇なGPUで測った遅い値は、実際のゲームには当てはまりません。</p>
+</details>
+
+<details class="deep"><summary>6.2 展開は、描画をどれだけ遅らせるのか</summary>
+<p>GPUを忙しくした計測では、読み込みの間に、負荷の計算がどれだけ遅くなったかも記録しました。中央値は、GDeflateのGPU展開で46%、ZstdのGPU展開で17%です。CPU展開では3%以内でした。 <span class="tag">測定</span></p>
+<p>GDeflateは、短い時間にGPUを集中して使います。1フレームの中でこれが起きると、描画が間に合いません。1フレームに読む量を抑えるのは、そのためです。</p>
+<p>この値は、大きくばらつきます。CPU展開では、「マイナス394%の遅れ」という、あり得ない値が1回混じりました。比べる元にした100ミリ秒の間に、たまたま負荷が進まなかったためと考えられます。 <span class="tag">測定からの推測</span> 中央値で見れば影響は小さくなりますが、この項目は、桁を知る目安にとどめてください。フレームごとに確かめる方法が、次章の主題です。</p>
+</details>
+
+<details class="deep"><summary>6.3 遅いディスクでは、どうなるか</summary>
+<p>筆者の環境には、遅いディスクがありません。そこで「いちばん遅い段階が決める」という考え方で、計算しました。展開の速さは、4.2の「GPUが忙しい」の値を使います。</p>
+<div class="scroll"><table>
+<tr><th>ディスクの速さ</th><th>圧縮なし 256MB</th><th>GDeflate 223MB</th><th>GACL＋Zstd 161MB</th></tr>
+<tr><td>毎秒7.0GB（PCIe 4.0のNVMe）</td><td>42</td><td>45</td><td>121</td></tr>
+<tr><td>毎秒3.5GB（PCIe 3.0のNVMe）</td><td>73</td><td>64</td><td>121</td></tr>
+<tr><td>毎秒0.55GB（SATAのSSD）</td><td>465</td><td>405</td><td>293</td></tr>
+<tr><td>毎秒0.15GB（ハードディスク）</td><td>1,707</td><td>1,487</td><td>1,073</td></tr>
+</table></div>
+<p>単位はミリ秒です。測定ではなく、計算です。 <span class="tag">測定からの推測</span> 遅いディスクほど、圧縮率の高い形式が有利になります。速いディスクでは、展開の速さが効きます。</p>
+<p>ハードディスクでは、離れた場所を読むたびに、針が動く時間も加わります。<code>code\pictures</code>を別のディスクに置けば、試せます。計算と比べてください: <input aria-label="別のディスク" data-save="i7"></p>
+<p>BC7にする前の、圧縮されていないRGBA8では、話が変わります。第35章では3分の1に縮んだので、この速いディスクでも、GDeflateが2倍近く速くなりました。<strong>どれだけ縮むか</strong>が、もう1つの条件です。</p>
+</details>
+
+<details class="deep"><summary>6.4 結局、どれを選ぶか</summary>
+<div class="scroll"><table>
+<tr><th>場面</th><th>筆者の選び方</th></tr>
+<tr><td>遊んでいる最中のストリーミング</td><td>GDeflateのGPU展開か、圧縮なし。CPUを空けておく</td></tr>
+<tr><td>配布の大きさを減らしたい</td><td>GACL＋Zstd。GPUの専用実装が出るまで、速さは控えめに見る</td></tr>
+<tr><td>小さい段や、設定ファイル</td><td>圧縮なし。まとめて頼む</td></tr>
+<tr><td>起動時の、CPUが空いているロード画面</td><td>ZstdのCPU展開も速い。ただし遊ぶ人のCPUのコア数による</td></tr>
+</table></div>
+<p>これは、筆者のGPU、ドライバー、アセットでの答えです。<code>compare</code>を自分の環境で動かし、表を作り直してください。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが70個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>Renderer.exe compare 5</code>が最後まで進み、表が出た</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>自分の環境で、いちばん速い方法を条件ごとに答えられる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>交絡要因を3つ挙げ、それぞれの対策を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>負荷をかけた実験で、負荷が本当にかかっているかを確かめる方法を答えられる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>回ごとの値が大きくばらつく</td><td>ほかのアプリが動いている。GPUの周波数が変わる</td><td>最小と最大。回数を9に増やす</td></tr>
+<tr><td>「BusyWork.cso」のPSOを作れない（ID=882）</td><td>ルートパラメーターの<code>Descriptor</code>を省いた</td><td>レジスターの番号を、省かずに書く</td></tr>
+<tr><td>CPUが忙しい条件で、止まったように見える</td><td>CPU展開に、コアが回ってこない</td><td>数秒待つ。第4章のように、タスクマネージャーで見る</td></tr>
+<tr><td>負荷をかけても、何も変わらない</td><td>シェーダーの計算が消されている</td><td>1回の時間を測る</td></tr>
+<tr><td>最初の1回だけ遅い</td><td>シェーダーの準備が入っている</td><td>「準備と最初の1枚」の、最大の値</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>読み込みの速さは、いちばん遅い段階で決まります。圧縮は、ディスクが遅く、よく縮むデータで役立ちます。</li>
+<li>小さいデータと、忙しいCPUは、展開を使う方法の弱点です。</li>
+<li>測った値は、順番や周波数にも左右されます。おかしな値を見つけたら、別の原因を疑い、実験を1つ増やします。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>この章では、時間の合計しか分かりませんでした。CPUとGPUのどちらが待っていたのかは、推測です。第39章では、PIXのTiming CaptureとNsight Systemsを使い、2つの時間を同じ図に並べます。GPUの周波数も固定します。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://github.com/microsoft/DirectStorage/blob/main/Docs/DeveloperGuidance.md">Using DirectStorage</a>（Microsoft）: 途中のバッファー、要求の大きさ</li>
+<li><a href="https://developer.nvidia.com/blog/accelerating-load-times-for-directx-games-and-apps-with-gdeflate-for-directstorage/">Accelerating Load Times for DirectX Games and Apps with GDeflate for DirectStorage</a>（NVIDIA）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryprocesscycletime">QueryProcessCycleTime</a>（Microsoft Learn）</li>
+</ul>

@@ -1,0 +1,306 @@
+<header>
+<h1>第24章 フレーム管理</h1>
+<p class="lead">GPUの時間をいつでも測れるようにし、使い終わった資源を、待たずに安全に解放します。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>ウィンドウのタイトルに、GPUの時間が表示されます。</li>
+<li>動いている最中に、画像を読み直せます。</li>
+<li>同じ仕事でも、GPUの時間が7倍変わることがある理由を説明できます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch05.html">第5章</a>（フェンス）、<a href="ch11.html">第11章</a>（フレームの枠）、<a href="ch23.html">第23章</a>（多数の物の描画）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト33個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。5フレームごとに画像を読み直しても0件（GPU-Based Validationも有効にして確認）</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>Rキーの手動操作（読み直しの処理は、自動で呼び出して確認）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 時差のある相手と付き合う</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>GPUは、CPUより遅れて動きます。そのため、2つのことが難しくなります。</p>
+<ul>
+<li><strong>測る。</strong>CPUの時計で測れるのは、頼む時間だけです。</li>
+<li><strong>捨てる。</strong>CPUが要らないと思った物を、GPUはまだ使っているかもしれません。</li>
+</ul>
+<p>どちらも、「フレームの枠が一周すれば、GPUは終わっている」という第11章の約束で解けます。</p>
+
+<h3 id="timestamp">2.2 タイムスタンプ</h3>
+<p>命令の列の途中に、「ここまで来たら時刻を書く」という命令を挟みます。これを<strong>タイムスタンプクエリ（timestamp query）</strong>と呼びます。時刻は、それより前の仕事がすべて終わった時点のものです。 <span class="tag">仕様</span></p>
+<p>書かれる場所は、専用の<strong>クエリヒープ</strong>です。CPUからは直接読めないので、<code>READBACK</code>ヒープのバッファーへ写してから読みます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f1t"><title id="f1t">フレームNの時刻は、次に同じ枠を使うときに読む</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">CPU</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="64" height="28" rx="3"/><text x="161" y="36" class="t">Nを記録</text>
+<rect class="box" x="321" y="18" width="75" height="28" rx="3"/><text x="331" y="36" class="t">N+1を記録</text>
+<rect class="hot" x="482" y="18" width="96" height="28" rx="3"/><text x="491" y="36" class="t">Nの結果を読む</text>
+<rect class="box" x="578" y="18" width="86" height="28" rx="3"/><text x="593" y="36" class="t">N+2を記録</text>
+<text x="8" y="80" class="t">GPU</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="225" y="62" width="107" height="28" rx="3"/><text x="227" y="80" class="t">Nを描き時刻を書く</text>
+<rect class="box" x="407" y="62" width="75" height="28" rx="3"/><text x="416" y="80" class="t">N+1を描く</text>
+<path class="ar" marker-end="url(#a1)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図24-1 結果は、2フレーム後に届きます。</figcaption></figure>
+
+<h3 id="release">2.3 遅延解放</h3>
+<p>要らなくなった物を、すぐには壊さず、預かり所に入れます。預けた後のフレームを送るときに付いた印の番号を覚え、GPUがその番号まで進んだら壊します。これが<strong>遅延解放（deferred release）</strong>です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">物を預け、次の送信の印を付け、GPUがその印を過ぎたら壊す</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="hot" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="64" y="40" class="t">Retire</text>
+<text x="66" y="58" class="t">預ける</text>
+<path class="ar" marker-end="url(#a2)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="225" y="40" class="t">OnSubmitted</text>
+<text x="213" y="58" class="t">印の番号を付ける</text>
+<path class="ar" marker-end="url(#a2)" d="M337 44H361"/>
+<rect class="box" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="429" y="40" class="t">GPU</text>
+<text x="397" y="58" class="t">その印まで進む</text>
+<path class="ar" marker-end="url(#a2)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="593" y="40" class="t">Collect</text>
+<text x="604" y="58" class="t">壊す</text>
+</svg></div><figcaption>図24-2 CPUは一度も待ちません。</figcaption></figure>
+<p>デバイスを作り直さなくても、画像や形を入れ替えられるようになります。第37章のテクスチャストリーミングも、この仕組みの上に作ります。</p>
+
+<h3 id="descriptors">2.4 ディスクリプタも返す</h3>
+<p>これまでは、ディスクリプタの番号を取るだけで、返していませんでした。番号も資源です。使い終わったら返します。空いた範囲を隣とつなげて、また大きく使えるようにします。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>クエリを置き、結果を写す。資源の寿命は、アプリが管理する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>使用中に壊しても、止めてはくれない。デバッグレイヤーだけが知らせる</td></tr>
+<tr><td>GPU</td><td>前の仕事が終わった時点で、時刻を書く。暇なときは、動作の速さを落とす</td></tr>
+<tr><td>観測</td><td>自前の計測。詳しく見るときは、PIXやNsight</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch23</code>を<code>code\ch24</code>へ複製して始めます。次の65個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない65個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthBuffer.cpp-->
+<!--code step1/DepthBuffer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: GPUの時間を測る</h3>
+<!--code step1/GpuTimer.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Text.h-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>タイトルに、毎秒の枚数と、区間ごとの時間が出ます。</p>
+<p><code>Scope</code>は、作られたときと壊れるときに時刻を書きます。C++の波かっこが、そのまま測る範囲になります。<code>EndQuery</code>しか呼ばないのは、時刻には始まりと終わりの区別がないからです。</p>
+
+<h3 id="step2">3.2 ステップ2: ディスクリプタを返せるようにする</h3>
+<!--code step2/IndexAllocator.h-->
+<!--code step2/DescriptorHeap.h-->
+<!--code step2/DescriptorHeap.cpp-->
+<!--code step2/MipGenerator.h-->
+<!--code step2/MipGenerator.cpp-->
+<!--code step2/Texture.h-->
+<!--code step2/Texture.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/Tests/Tests.vcxproj-->
+<!--code step2/Tests/IndexAllocatorTests.cpp-->
+<p>見た目は変わりません。<code>IndexAllocator</code>はGPUを知らないので、5,000回の貸し借りを単体テストで確かめられます。</p>
+
+<h3 id="step3">3.3 ステップ3: 遅らせて壊す</h3>
+<!--code step3/ReleaseQueue.h-->
+<!--code step3/ReleaseQueue.cpp-->
+<!--code step3/FrameRing.h-->
+<!--code step3/FrameRing.cpp-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>Rキーを押すと、画像を読み直します。これがこの章の完成形です。</p>
+<p>試すには、EXEの隣の<code>Assets\crate.png</code>を画像編集ソフトで変えて保存し、Rキーを押します。次にビルドすると、<code>code\assets</code>の画像で上書きされることに注意してください。</p>
+<h4>印の番号は、送るときに決める</h4>
+<p>預けた瞬間に「次の印は何番か」を予想すると、間違えることがあります。フレームを送る前に、画像の転送など別の仕事が同じキューに入ると、番号がずれるからです。そこで、フレームを送った直後に、本当の番号を付けます。</p>
+
+<h2 id="observe">4. 観測</h2>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>垂直同期が有効なときの「フレーム」</td><td>1.86ミリ秒</td><td><input aria-label="同期ありのGPU時間" data-save="i1"></td></tr>
+<tr><td>Vキーで垂直同期を切ったときの「フレーム」</td><td>0.26ミリ秒</td><td><input aria-label="同期なしのGPU時間" data-save="i2"></td></tr>
+<tr><td>Rキーを押したときの、ディスクリプタの空き</td><td>4,090個で一定</td><td><input aria-label="空きの数" data-save="i3"></td></tr>
+</table></div>
+<p><strong>同じ絵を描いているのに、時間が7倍違います。</strong>理由は6.1節で説明します。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-leak">5.1 番号を返さない</h3>
+<p><code>~DescriptorRange</code>の<code>Free</code>を消し、Rキーを何度も押します。空きが、1回ごとに36個ずつ減りました。</p>
+<pre class="out"><code>画像の再読込  : ディスクリプタの空き 4002個
+画像の再読込  : ディスクリプタの空き 3966個
+画像の再読込  : ディスクリプタの空き 3930個</code></pre>
+<p>続ければ、いつか例外で止まります。時間のかかる漏れほど、見つけにくいものです。数を記録しておくと、すぐに気づけます。</p>
+
+<h3 id="break-early">5.2 預けずに、すぐ壊す</h3>
+<p><code>releases.Retire(…)</code>をやめ、<code>crate_ = std::move(crate);</code>と書くと、GPUが使っている画像を壊すことになります。</p>
+<div class="warn"><p>この変更は実行しないでください。GPUが無効なメモリを読み、デバイスが失われるおそれがあります。筆者も実行していません。 <span class="tag no">未確認</span> この種の間違いは、第46章で、安全な準備をしてから調べます。</p></div>
+
+<h3 id="break-read">5.3 結果をすぐに読む</h3>
+<p>同じフレームの中で結果を読むと、前回か、もっと前の値が見えます。GPUはまだ、時刻を書いていないからです。APIは何も知らせません。<code>GpuTimer</code>が枠の番号を受け取るのは、この間違いを防ぐためです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 GPUは、暇だと遅くなる</summary>
+<p>GPUは、仕事の量に合わせて動作周波数を変えます。NVIDIAも、これが測定のばらつきの原因になると説明しています。 <span class="tag">NVIDIA公開情報</span> <code>nvidia-smi</code>で、描画中の周波数を調べました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>状態</th><th>GPUの使用率</th><th>GPUの周波数</th><th>「フレーム」の時間</th></tr>
+<tr><td>垂直同期あり（毎秒60枚）</td><td>11%</td><td>255 MHz</td><td>1.86ミリ秒</td></tr>
+<tr><td>垂直同期なし（毎秒約2,800枚）</td><td>79%</td><td>1,980 MHz</td><td>0.26ミリ秒</td></tr>
+</table></div>
+<p>周波数が約8倍、時間が約7倍違います。1/60秒に間に合うなら、急ぐ必要がないので、電力を節約しているのです。</p>
+<p><strong>タイトルの数字だけを見て、「遅くなった」と判断してはいけません。</strong>比べるときは、次のどちらかで条件をそろえます。</p>
+<ul>
+<li>垂直同期を切り、GPUを忙しくしてから測る。</li>
+<li><code>nvidia-smi --lock-gpu-clocks</code>で、周波数を固定する。管理者の権限が要り、戻し忘れるとほかのアプリにも影響します。</li>
+</ul>
+<p>Direct3Dにも<code>SetStablePowerState</code>がありますが、NVIDIAは、メモリの周波数は固定されないので、これだけに頼らないよう勧めています。 <span class="tag">NVIDIA公開情報</span> 固定の手順と副作用は、第39章で説明します。</p>
+</details>
+
+<details class="deep"><summary>6.2 2つの時計を合わせる</summary>
+<p>CPUとGPUは、別々の時計を持っています。「CPUが頼んでから、GPUが始めるまで」を知るには、2つを合わせる必要があります。</p>
+<p><code>ID3D12CommandQueue::GetClockCalibration</code>は、2つの時計を、ほぼ同時に読みます。 <span class="tag">仕様</span> ある時点の組が分かれば、GPUの時刻をCPUの時刻に直せます。</p>
+<pre class="out"><code>CPUの時刻 = CPUの基準 + (GPUの時刻 - GPUの基準) ÷ GPUの目盛り × CPUの目盛り</code></pre>
+<p>約2秒の間隔で2回読み、進み方を比べました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>値</th></tr>
+<tr><td>GPUの目盛り</td><td>毎秒10億</td></tr>
+<tr><td>CPUの目盛り</td><td>毎秒1,000万</td></tr>
+<tr><td>2,014ミリ秒の間に生じた差</td><td>31マイクロ秒</td></tr>
+</table></div>
+<p>1分なら約1ミリ秒ずれる計算です。長い記録で2つの時計を比べるなら、ときどき合わせ直します。</p>
+<p>この目盛りの速さは、6.1節の動作周波数とは別のものです。周波数が下がっても、時計は同じ速さで進みます。</p>
+</details>
+
+<details class="deep"><summary>6.3 区間の合計は、全体と一致しない</summary>
+<p>タイムスタンプは、「前の仕事がすべて終わった」時刻です。GPUは、前の描画が終わらないうちに次の描画を始めます。だから、短い区間を細かく測ると、重なった分の時間がどちらに入るかが曖昧になります。</p>
+<p>区間は、バリアで仕事が途切れる場所に合わせると、意味のある数字になります。描画1回ずつを測っても、信頼できる値にはなりません。</p>
+<p>時刻の記録そのものも、少しだけ仕事を増やします。本書では、1フレームに32区間までとしました。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>捨てる前に、<code>WaitIdle</code>で待つ</td><td>仕組みが要らない</td><td>そのたびに画面が止まる。ウィンドウの大きさを変えるときだけは、今もこの方法を使う</td></tr>
+<tr><td>すべての資源を参照カウントで管理する</td><td>描く側が意識しなくてよい</td><td>GPUが使っているかは、参照の数では分からない</td></tr>
+<tr><td>決まったフレーム数だけ待って壊す</td><td>印の番号が要らない</td><td>GPUが遅れたときに、早く壊してしまう</td></tr>
+<tr><td>空き番号を、1個ずつの一覧で管理する</td><td>速く、簡単</td><td>続いた範囲を借りられない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>タイトルに、GPUの時間が表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>垂直同期を切ると、GPUの時間が短くなった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>画像を変えてRキーを押し、絵が変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>結果が2フレーム後に届く理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>預けた物を、いつ壊してよいかを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>時間が0か、ありえない大きさ</td><td>結果を写す前に読んだ</td><td><code>EndFrame</code>を呼んでいるか、枠の番号が正しいかを見る</td></tr>
+<tr><td>見るたびに時間が違う</td><td>周波数が変わっている</td><td>6.1節の方法で条件をそろえる</td></tr>
+<tr><td>使用中の資源を壊したと、デバッグレイヤーが知らせる</td><td><code>Retire</code>を通さずに壊した</td><td>入れ替えている場所を探す</td></tr>
+<tr><td>Rキーで画像が変わらない</td><td><code>code\assets</code>のほうを変えた</td><td>EXEの隣の<code>Assets</code>を変える</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>GPUの時間は、GPU自身に書かせ、枠が一周してから読みます。</li>
+<li>捨てる物は預け、GPUがその印を過ぎてから壊します。</li>
+<li>GPUの速さは、負荷に応じて変わります。条件をそろえずに比べてはいけません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>土台がそろいました。第25章からは、絵を豊かにしていきます。まず、床に落ちる影を描きます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing">Timing</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/queries">Queries</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandqueue-getclockcalibration">GetClockCalibration</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-setstablepowerstate">SetStablePowerState</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-setstablepowerstate/">Advanced API Performance: SetStablePowerState</a>（NVIDIA Developer）: 周波数の固定</li>
+</ul>

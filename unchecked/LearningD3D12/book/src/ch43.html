@@ -1,0 +1,473 @@
+<header>
+<h1>第43章 TDRとデバイスロスト</h1>
+<p class="lead">第4章で用意した仕組みに、ここまでに学んだ知識を重ねます。GPUを止めて取り戻すまでに何が起きるのか。デバッグレイヤー、GPU-Based Validation、DREDで、どこまで分かり、どこから分からないのかを整理します。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>GPUの問題を見たとき、3つの手法のどれで調べるかを選び、限界も説明できます。</li>
+<li>自分のGPUが、仕事のどこで中断できるかを調べ、TDRになりやすい仕事を見分けられます。</li>
+<li>DREDの記録から、止まった場所を囲む目印を読めます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch30.html">第30章</a>（レンダーグラフと、パスの名前）。土台は<a href="ch04.html">第4章</a>で作りました。キューとコマンドの流れは<a href="ch05.html">第5章</a>です。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease。単体テスト78個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。GPU-Based Validationでも0件。0キーでデバイスを失わせる動作</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>本当にTDRが起きたときの、パンくずと目印の表示</strong>。作り物の記録を使った単体テストだけを行いました</td></tr>
+</table></div>
+<p>この章のコードは、GPUを止めません。止める演習は、第45章と第46章で、利用者自身が行います。</p>
+
+<h2 id="concept">2. 概念: 取り戻すまでの2秒間</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第4章では、TDRを「2秒で終わらない仕事を、OSが止める」と説明しました。実際の開発では、次の疑問が出てきます。</p>
+<ul>
+<li>10ミリ秒の仕事が1,000個並んでいたら、TDRになるのか。</li>
+<li>デバッグレイヤーの警告が0件なのに、なぜGPUが止まるのか。</li>
+<li>止まった場所の近くにある命令は、本当の原因なのか。</li>
+</ul>
+
+<h3 id="preempt">2.2 時間を測る相手は「中断」</h3>
+<p>OSのスケジューラーは、GPUの仕事が長引くと、<strong>中断</strong>（プリエンプション）を頼みます。頼んだ中断が2秒以内に終わらないと、TDRになります。 <span class="tag">仕様</span> 仕事全体の長さを測っているのではありません。</p>
+<p>ですから、10ミリ秒の仕事が並んでいても問題ありません。仕事の切れ目で中断できるからです。危ないのは、<strong>途中で中断できない1つの仕事</strong>です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 170" role="img" aria-labelledby="f1t"><title id="f1t">中断できる仕事と、できない仕事</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">短い仕事の列</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="43" height="28" rx="3"/><text x="159" y="36" class="t">仕事</text>
+<rect class="box" x="193" y="18" width="43" height="28" rx="3"/><text x="202" y="36" class="t">仕事</text>
+<rect class="box" x="236" y="18" width="43" height="28" rx="3"/><text x="245" y="36" class="t">仕事</text>
+<rect class="box" x="278" y="18" width="43" height="28" rx="3"/><text x="288" y="36" class="t">仕事</text>
+<rect class="hot" x="321" y="18" width="96" height="28" rx="3"/><text x="340" y="36" class="t">中断できた</text>
+<text x="8" y="80" class="t">長い1つの仕事</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="150" y="62" width="407" height="28" rx="3"/><text x="291" y="80" class="t">無限ループのDispatch</text>
+<rect class="hot" x="567" y="62" width="96" height="28" rx="3"/><text x="592" y="80" class="t">リセット</text>
+<text x="8" y="124" class="t">OS</text><path class="dash" d="M150 140H690"/>
+<rect class="box" x="150" y="106" width="128" height="28" rx="3"/><text x="196" y="124" class="t">見張る</text>
+<rect class="box" x="278" y="106" width="107" height="28" rx="3"/><text x="302" y="124" class="t">中断を頼む</text>
+<rect class="box" x="385" y="106" width="171" height="28" rx="3"/><text x="450" y="124" class="t">2秒待つ</text>
+<rect class="box" x="567" y="106" width="96" height="28" rx="3"/><text x="606" y="124" class="t">TDR</text>
+<path class="ar" marker-end="url(#a1)" d="M150 154H690"/><text x="8" y="158" class="t">時間</text>
+</svg></div><figcaption>図43-1 どちらも同じ長さです。切れ目があるかどうかで、結果が変わります。</figcaption></figure>
+<p>どこで中断できるかは、GPUとドライバーで決まります。筆者のRTX 3080 Tiでは、次の答えでした。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>中断できる場所</th><th>意味</th></tr>
+<tr><td>描画</td><td>画素の間</td><td>1回の描画が長くても、途中で止められる</td></tr>
+<tr><td>計算</td><td><strong>Dispatchの間</strong></td><td>1回の<code>Dispatch</code>は、終わるまで止められない</td></tr>
+</table></div>
+<p>計算では、1回の<code>Dispatch</code>が2秒を超えると危険です。重い計算は、小さな<code>Dispatch</code>に分けます。</p>
+<p>描画でも、1つの画素のシェーダーが無限ループに入れば、切れ目は来ません。</p>
+
+<h3 id="three">2.3 3つの手法で分かる範囲</h3>
+<div class="scroll"><table>
+<tr><th>誤り</th><th>デバッグレイヤー</th><th>GPU-Based Validation</th><th>DRED</th></tr>
+<tr><td>APIの引数の間違い</td><td>○</td><td>○</td><td>×</td></tr>
+<tr><td>バリアのレイアウトの不一致</td><td>一部</td><td>○</td><td>×</td></tr>
+<tr><td>設定していないディスクリプタ</td><td>一部</td><td>○</td><td>ページフォルトになれば</td></tr>
+<tr><td>使用中のリソースの破棄</td><td>一部</td><td>一部</td><td>○ 名前が出る</td></tr>
+<tr><td>シェーダーの無限ループ</td><td>×</td><td>×</td><td>目安の場所だけ</td></tr>
+<tr><td>計算結果の間違い</td><td>×</td><td>×</td><td>×</td></tr>
+</table></div>
+<p>デバッグレイヤーは、CPUから呼んだAPIを調べます。GPU-Based Validationは、シェーダーに検査の命令を足して、実際に使ったディスクリプタを調べます。どちらも、<strong>正しいAPIの使い方で、終わらない計算を頼んだ場合</strong>には、何も言いません。</p>
+<p>DREDは、間違いを見つける道具ではありません。止まった後に、どこまで進んだかを教えるだけです。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>フェンスが進まなくなる。次の呼び出しが、<code>DEVICE_REMOVED</code>などを返す</td></tr>
+<tr><td>ランタイムとドライバー</td><td>削除の通知を受け、すべてのフェンスを最大値まで進めて、待っているスレッドを起こす</td></tr>
+<tr><td>GPU</td><td>OSが、エンジンだけ、またはGPU全体を初期化する</td></tr>
+<tr><td>観測</td><td>DREDの記録、OSのイベントログ、<code>.dxdmp</code></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch42</code>を<code>code\ch43</code>へ複製して始めます。次の188個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない188個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 止まった場所に、名前を付ける</h3>
+<p>第4章の記録は「完了 2/4 次の操作 Dispatch」でした。<code>Dispatch</code>は、本書のフレームに何十回もあります。どのパスかが分かりません。</p>
+<p>第39章で、パスにPIXの目印を付けました。DREDは、目印の文字も残せます。記録を最初から読み、開いたまま閉じていない目印を集めれば、止まった場所を囲むパスの名前になります。</p>
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<h4>読む部分だけを切り離す</h4>
+<p>DREDの記録は、GPUが止まらないと手に入りません。そこで、記録を文字に直す部分を、普通の配列を受け取る関数にしました。これなら、作り物の配列でテストできます。</p>
+<p>テストでは、65,536個を超えて1周した場合も確かめています。めったに起きず、起きたときにやり直せない処理ほど、先にテストします。</p>
+<h4>Releaseでも使えるようにする</h4>
+<p>引数に<code>dred</code>を付けると、ReleaseでもDREDを使います。以前は、コンパイルのときに決めていました。負荷を測って、必要なら配布版でも使うためです。</p>
+<h4>0キーでデバイスを失わせる</h4>
+<p>第4章で1行書き足した実験を、キーにしました。安全な呼び出しで、GPUは止まりません。</p>
+
+<h3 id="step2">3.2 ステップ2: 自分のGPUの条件を調べる</h3>
+<!--code step2/TimeoutReport.h-->
+<!--code step2/TimeoutReport.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<p>中断できる場所は、<code>DXGI_ADAPTER_DESC3</code>に入っています。TDRの設定は、レジストリを<strong>読むだけ</strong>です。誰かが過去に変えたままだと、同じプログラムでも動きが変わるので、ログに残します。</p>
+<div class="warn"><p><code>TdrDelay</code>などの値を、アプリや利用者が変えないでください。Microsoftは、ドライバー開発の試験だけに使うよう求めています。待ち時間を延ばすと、原因が隠れるだけです。</p></div>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-log">4.1 条件を見る</h3>
+<p>起動時のログに、次の行が増えます。筆者の環境の出力です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>行</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>中断、描画</td><td>画素の間</td><td><input aria-label="描画" data-save="i1"></td></tr>
+<tr><td>中断、計算</td><td>Dispatchの間</td><td><input aria-label="計算" data-save="i2"></td></tr>
+<tr><td>TDRの設定</td><td>既定値 (2秒)</td><td><input aria-label="設定" data-save="i3"></td></tr>
+</table></div>
+
+<h3 id="observe-cost">4.2 DREDの負荷</h3>
+<p>Releaseを<code>stable</code>で起動し、<code>dred</code>の有無を3回ずつ、3,000枚で比べました。中央値です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>無効</th><th>有効</th></tr>
+<tr><td>記録などのCPU時間</td><td>0.40〜0.45ミリ秒</td><td>0.42〜0.47ミリ秒</td></tr>
+<tr><td>GPU時間</td><td>0.80ミリ秒</td><td>0.80〜0.81ミリ秒</td></tr>
+</table></div>
+<p>差は、回ごとのばらつきと同じくらいでした。本書のフレームは、描画の命令が少ないからです。パンくずは、操作の数だけ増えます。仕様が挙げる2〜5%の低下は、何千回も描く大規模なゲームでの値です。 <span class="tag">仕様</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>あなたの差</th></tr>
+<tr><td>通常の場面</td><td><input aria-label="差" data-save="i4"></td></tr>
+</table></div>
+
+<h3 id="observe-remove">4.3 デバイスを失わせる</h3>
+<p>Debugで0キーを押します。筆者の結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>行</th><th>内容</th></tr>
+<tr><td>デバイス削除</td><td><code>DEVICE_REMOVED (0x887A0005)</code></td></tr>
+<tr><td>パンくず</td><td>未完了 0個、完了 0個</td></tr>
+<tr><td>エラーコード</td><td>なし (0)</td></tr>
+<tr><td>ダンプ</td><td>作られませんでした</td></tr>
+</table></div>
+<p>2,000個以上の物を描いている最中でも、パンくずは0個でした。<code>RemoveDevice</code>では、GPUの側で何も起きていないからです。TDR以外の削除では、証拠が残らないことがあります。</p>
+
+<h3 id="observe-event">4.4 OSの記録</h3>
+<p>第1章の準備で確認用プログラムのTDRを起こした人は、そのときの記録が残っています。<strong>イベント ビューアー</strong>の「Windowsログ」→「システム」で、ソースが<code>Display</code>、または<code>nvlddmkm</code>の行を探してください。日時: <input aria-label="日時" data-save="i5"> 内容: <input aria-label="内容" data-save="i6"></p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>GPUを止めずにできる実験だけを選びました。</p>
+
+<h3 id="break-order">5.1 目印の番号を間違える</h3>
+<p><code>ContextOf</code>の<code>lower_bound</code>を、いつも先頭を返すように変えて、テストを実行します。3つのテストが失敗するはずです。テストがなければ、本番のTDRで初めて気付きます。変化: <input aria-label="失敗した数" data-save="i7"></p>
+
+<h3 id="break-name">5.2 名前を付けない</h3>
+<p>0キーの実験では、名前が役立つ場面を見られません。代わりに、<code>CommandQueue</code>の<code>SetName</code>を消し、<code>Breadcrumbs</code>のテストの文字を<code>nullptr</code>にして、表示がどれだけ読みにくくなるかを見てください。</p>
+
+<h3 id="break-think">5.3 紙の上で考える</h3>
+<p>次の3つは、TDRになるでしょうか。<strong>実行はしないでください</strong>。答えは、すぐ下にあります。</p>
+<div class="scroll"><table>
+<tr><th>仕事</th><th>答え</th></tr>
+<tr><td>0.1秒の<code>Dispatch</code>を、100回続ける</td><td>なりにくい。間で中断できる</td></tr>
+<tr><td>3秒かかる<code>Dispatch</code>を、1回</td><td>なる。筆者のGPUでは、途中で中断できない</td></tr>
+<tr><td>全体で3秒かかる描画。1画素あたりは短い</td><td>なりにくい。画素の間で中断できる</td></tr>
+</table></div>
+<p>2番目を、10個に分ければ安全になります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 OSのエラーが、DXGIの値になるまで</summary>
+<p><code>GetDeviceRemovedReason</code>の値は、OSの中のエラーを、2回言い換えた結果です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">エラーの言い換え</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="60" y="40" class="t">カーネル</text>
+<text x="54" y="58" class="t">細かい種類</text>
+<path class="ar" marker-end="url(#a2)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="231" y="40" class="t">実行の状態</text>
+<text x="225" y="58" class="t">数種類に集約</text>
+<path class="ar" marker-end="url(#a2)" d="M337 44H361"/>
+<rect class="box" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="409" y="40" class="t">ランタイム</text>
+<text x="409" y="58" class="t">さらに集約</text>
+<path class="ar" marker-end="url(#a2)" d="M514 44H538"/>
+<rect class="hot" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="591" y="40" class="t">DXGIの値</text>
+<text x="607" y="58" class="t">3つ</text>
+</svg></div><figcaption>図43-2 進むほど、種類が減ります。違う原因が、同じ値になることがあります。</figcaption></figure>
+<p>仕様は「この過程で詳しい情報が失われ、開発者を誤解させることがある」と認めています。 <span class="tag">仕様</span> たとえば、ページフォルトも、アプリからは<code>DEVICE_HUNG</code>に見えることがあります。</p>
+<p>そこで加わったのが、<code>GetDeviceErrorCode</code>です。カーネルの種類を、言い換えずに伝えます。</p>
+<div class="scroll"><table>
+<tr><th>値</th><th>意味</th></tr>
+<tr><td>0</td><td>なし</td></tr>
+<tr><td>7</td><td>ハング</td></tr>
+<tr><td>9</td><td>ページフォルト</td></tr>
+<tr><td>0x88000000</td><td>不明</td></tr>
+</table></div>
+<p>第1章の準備で起こしたTDRでは、理由が<code>0x887A0006</code>、エラーコードが7でした。両方を記録しておけば、食い違いからも手がかりが得られます。</p>
+</details>
+
+<details class="deep"><summary>6.2 エンジンだけのリセットと、GPU全体のリセット</summary>
+<p>Windows 8以降は、GPUの一部だけを初期化できます。止まったのが計算のキューなら、描画のキューを使うほかのアプリへの影響を小さくできます。それで直らなければ、GPU全体を初期化します。 <span class="tag">仕様</span></p>
+<p>エンジンだけのリセットは、「1分間に5回」の回数に数えられません。ただし、繰り返したアプリは、GPUを使えなくなることがあります。 <span class="tag">仕様</span> NVIDIAのGPUで、どの種類の停止がどちらになるかは、公開資料では確認できませんでした。 <span class="tag">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.3 パンくずの近くが、原因とは限らない</summary>
+<p>止まった場所と原因の場所は、次の場合にずれます。</p>
+<div class="scroll"><table>
+<tr><th>場合</th><th>例</th></tr>
+<tr><td>重なって動いている</td><td>計算のキューが原因で、描画のキューも一緒に失われた</td></tr>
+<tr><td>壊した後で、使った</td><td>範囲外の書き込みが、後で使うデータを壊した</td></tr>
+<tr><td>キャッシュの書き戻し</td><td>書き込みの命令は終わっていて、後から失敗した</td></tr>
+</table></div>
+<p>第41章で、2つのキューを重ねました。未完了のリストが2つ出たら、どちらが原因かは、パンくずだけでは決められません。1つずつ止めて試すか、第44章からのダンプで、止まったウェーブを見ます。</p>
+</details>
+
+<details class="deep"><summary>6.4 3つの手法を、いつ使うか</summary>
+<div class="scroll"><table>
+<tr><th>時期</th><th>使う物</th></tr>
+<tr><td>毎日の開発</td><td>デバッグレイヤーとDRED</td></tr>
+<tr><td>章や機能の区切り、原因不明の問題</td><td>GPU-Based Validation</td></tr>
+<tr><td>配布した後</td><td>Dump Files。必要ならDRED</td></tr>
+</table></div>
+<p>GPU-Based Validationを使うと、筆者の環境ではCPU時間が4.7から8.0ミリ秒に、GPU時間が0.6から2.3ミリ秒に延びました。 <span class="tag">測定</span> いつも使うには重いので、区切りごとに通します。本書が毎章で行っているのも、この方法です。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td><code>DISABLE_GPU_TIMEOUT</code>のキューを使う</td><td>長い計算でも、TDRにならない</td><td>画面が固まるのを、利用者が止められなくなる。使えるかも権限による</td></tr>
+<tr><td>自作のパンくずを<code>WriteBufferImmediate</code>で書く</td><td>負荷を細かく選べる</td><td>DREDとダンプで足りる。必要になった場合の選択肢として覚えておく</td></tr>
+<tr><td>自分で時間を測り、2秒の前に記録する</td><td>OSより早く気付ける</td><td>DREDの記録は、デバイスを失った後でないと読めない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが78個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>自分のGPUで、計算を中断できる場所が分かった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>0キーで、理由とエラーコードが記録された</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>無限ループが、デバッグレイヤーで見つからない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>1回の長い<code>Dispatch</code>が危ない理由を説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「場所 (目印なし)」と出る</td><td><code>USE_PIX</code>がないか、目印の外で止まった</td><td><code>Markers.h</code>の定義</td></tr>
+<tr><td>パンくずが取得できない</td><td>DREDが無効</td><td>起動時のログの「DRED」の行</td></tr>
+<tr><td>警告が0件なのに止まる</td><td>シェーダーの中の問題</td><td>GPU-Based Validationを通し、次に第45章の手順へ</td></tr>
+<tr><td>TDRの設定が「変更あり」</td><td>過去に誰かが値を変えた</td><td>理由が分からなければ、詳しい人に確かめてから戻す</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>TDRは、中断を頼んでから2秒で決まります。中断できる場所は、GPUと仕事の種類で違います。</li>
+<li>デバッグレイヤーは使い方の誤りを、DREDは進み具合を示します。無限ループの場所を、正確には示せません。</li>
+<li>理由の値は、2回の言い換えで粗くなっています。エラーコードも一緒に残します。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>3つの手法に足りないのは、「止まった瞬間のシェーダーの状態」です。第44章では、DirectX Dump Filesに、アプリ独自の情報と負荷の設定を加えて完成させます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery">WDDM support for timeout detection and recovery</a>、<a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys">TDR registry keys</a>、<a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-changes-in-windows-8">TDR changes in Windows 8 and later</a>（Microsoft Learn）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/DeviceRemovedExtendedData.html">D3D12 Device Removed Extended Data</a>（DirectX-Specs）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12GpuDumps.html">D3D12: DirectX Dump Files</a>（DirectX-Specs）: エラーの言い換えと、新しいエラーコード</li>
+</ul>

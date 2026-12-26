@@ -1,0 +1,534 @@
+<header>
+<h1>第51章 メッシュシェーダー</h1>
+<p class="lead">形を、三角形100個ほどのかたまりに分けます。かたまりごとに、写るかどうかを調べ、描く三角形をシェーダーが作ります。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>形を「メッシュレット」に分けます。</li>
+<li>増幅シェーダーが、写らないメッシュレットを省きます。</li>
+<li>メッシュシェーダーが、残りの三角形を作ります。</li>
+<li>頂点シェーダーと切り替えて、三角形の数と時間を比べます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch50.html">第50章</a>（GPUが書いた命令で描く）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト102個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>起動、描画、終了。デバッグレイヤーとGPU-Based Validationの警告は0件。どの場所でも、2つの描き方の絵が一致。始まりの場所では8回比べ、7回は画素単位で一致し、1回だけ、明るさが最大4（255のうち）違った。露出か画像の読み込みの進み具合の差と考えているが、原因は <span class="tag">要確認</span></td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Graphicsの画面</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 三角形を、かたまりで作る</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第50章では、物を丸ごと「描く・描かない」で選びました。でも、大きな物では、画面に入るのは一部だけです。球なら、いつも半分は裏側です。</p>
+<p>頂点シェーダーは、1つの頂点しか知りません。<strong>自分の三角形が裏を向いているかどうかも、分かりません。</strong> 捨てられる三角形のためにも、頂点を読み、変換します。</p>
+
+<h3 id="how">2.2 メッシュレットと、2つのシェーダー</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">新しい流れ</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="36" y="40" class="t">メッシュレットの</text>
+<text x="72" y="58" class="t">番号</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="219" y="40" class="t">増幅シェーダー</text>
+<text x="225" y="58" class="t">写る物を選ぶ</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="385" y="40" class="t">メッシュシェーダー</text>
+<text x="403" y="58" class="t">三角形を作る</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="574" y="40" class="t">ラスタライザー</text>
+<text x="574" y="58" class="t">ここからは同じ</text>
+</svg></div><figcaption>図51-1 入力アセンブラーと頂点シェーダーの代わりに、2つのシェーダーが動きます。どちらも、コンピュートシェーダーに似ています。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>言葉</th><th>意味</th></tr>
+<tr><td>メッシュレット</td><td>近くの三角形を集めた、小さなかたまり。本書では、頂点64個、三角形126個まで</td></tr>
+<tr><td>増幅シェーダー</td><td>メッシュシェーダーを何回動かすかを決める。なくてもよい</td></tr>
+<tr><td>メッシュシェーダー</td><td>1つのグループが、頂点と三角形をまとめて出す</td></tr>
+<tr><td>ペイロード</td><td>増幅シェーダーから、メッシュシェーダーへ渡す値</td></tr>
+</table></div>
+
+<h3 id="cone">2.3 裏向きのかたまりを見つける</h3>
+<p>メッシュレットの三角形は、だいたい同じ向きです。平均の向きを「軸」とし、いちばん離れた三角形までの開きも覚えます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 200" role="img" aria-labelledby="f2t"><title id="f2t">向きの範囲</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<path class="hot" d="M320 150 L230 40 L410 40 Z"/><path class="ar" marker-end="url(#a2)" d="M320 150 V30"/><text x="332" y="26">軸</text>
+<path class="ar" marker-end="url(#a2)" d="M320 150 L230 40"/><path class="ar" marker-end="url(#a2)" d="M320 150 L410 40"/><text x="420" y="44">いちばん離れた向き</text>
+<path class="ar" marker-end="url(#a2)" d="M320 195 V158"/><text x="332" y="186">視線（後ろから）</text><rect class="box" x="260" y="148" width="120" height="6"/><text x="150" y="156">メッシュレット</text>
+</svg></div><figcaption>図51-2 三角形の向きは、すべて色の付いた範囲に入ります。視線がこの範囲に対して十分に「後ろから」なら、全部が裏向きです。</figcaption></figure>
+<p>形は回したり伸ばしたりして置かれます。伸ばすと、向きの範囲も変わります。そこで、<strong>目のほうを、モデルの座標に戻して</strong>調べます。三角形のどちら側に目があるかは、両方を同じように伸ばしても変わらないからです。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>PSOを、設定の並び（ストリーム）で作る。<code>DispatchMesh</code>を、間接描画の引数にする</td></tr>
+<tr><td>ランタイムとドライバー</td><td>シェーダーの出力の宣言から、GPUの中の置き場所の大きさを決める</td></tr>
+<tr><td>GPU</td><td>三角形を、メモリに書かずに、ラスタライザーへ渡す</td></tr>
+<tr><td>観測</td><td>三角形とシェーダーの回数を、GPUに数えさせる</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch50</code>を<code>code\ch51</code>へ複製して始めます。次の225個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない225個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/ObjectList.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 形を分ける</h3>
+<!--code step1/Meshlet.h-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Mesh.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Shaders/Scene.hlsli-->
+<!--code step1/Renderer.vcxproj-->
+<h4>大きさの選び方</h4>
+<p>NVIDIAの資料は、頂点64個、三角形126個を勧めています。 <span class="tag">NVIDIA公開情報</span> 126という半端な数には、理由があります。初代の仕組みでは、三角形の番号を128バイト単位で確保し、そのうち4バイトを数に使います。3バイト×126＋4＝382バイトで、384バイトにほぼ収まります。</p>
+<h4>丸くまとめる</h4>
+<p>次に入れる三角形は、「新しい頂点が少ない物」から選びます。同じなら、真ん中に近い物です。細長くまとまると、囲む球が大きくなり、向きの範囲も広がります。どちらも、省ける機会を減らします。</p>
+<p>テストでは、球を分けて、「すべての三角形がちょうど1回ずつある」ことと、「裏向きと判断したかたまりに、表向きの三角形がない」ことを確かめます。</p>
+
+<h3 id="step2">3.2 ステップ2: メッシュシェーダーで描く</h3>
+<!--code step2/Shaders/Transform.hlsli-->
+<!--code step2/Shaders/MeshVS.hlsl-->
+<!--code step2/Shaders/Meshlet.hlsli-->
+<!--code step2/Shaders/MeshMS.hlsl-->
+<!--code step2/Shaders/ShadowMS.hlsl-->
+<!--code step2/Shaders/Cull.hlsl-->
+<!--code step2/Mesh.h-->
+<!--code step2/Mesh.cpp-->
+<!--code step2/Device.cpp-->
+<!--code step2/Pipeline.h-->
+<!--code step2/Pipeline.cpp-->
+<!--code step2/MeshRenderer.h-->
+<!--code step2/MeshRenderer.cpp-->
+<!--code step2/Culling.h-->
+<!--code step2/Culling.cpp-->
+<!--code step2/MaterialShow.h-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>Jキーで、メッシュシェーダーと頂点シェーダーを切り替えられます。</p>
+<h4>PSOの新しい作り方</h4>
+<p><code>D3D12_GRAPHICS_PIPELINE_STATE_DESC</code>には、メッシュシェーダーの場所がありません。代わりに、「種類」と「値」の組を並べた物を渡します。書かなかった設定は、既定値になります。後から増えた機能は、この形でしか使えません。</p>
+<h4>頂点バッファーを使わない</h4>
+<p>メッシュシェーダーには、入力レイアウトがありません。頂点は、<code>StructuredBuffer</code>として自分で読みます。頂点バッファーと同じメモリを、別の見方で使っています。</p>
+<h4>命令の大きさをそろえる</h4>
+<p><code>DispatchMesh</code>の引数は3つだけです。それでも、1つの命令は24バイトのままにしました。<code>ByteStride</code>が引数の合計より大きいのは、許されています。1本のバッファーを、2つのシグネチャで使い回せます。</p>
+
+<h3 id="step3">3.3 ステップ3: かたまりごとに省く</h3>
+<!--code step3/Shaders/Visibility.hlsli-->
+<!--code step3/Shaders/Mesh.hlsli-->
+<!--code step3/Shaders/Cull.hlsl-->
+<!--code step3/Shaders/Meshlet.hlsli-->
+<!--code step3/Shaders/MeshletCull.hlsli-->
+<!--code step3/Shaders/MeshAS.hlsl-->
+<!--code step3/Shaders/ShadowAS.hlsl-->
+<!--code step3/Shaders/MeshMS.hlsl-->
+<!--code step3/Shaders/ShadowMS.hlsl-->
+<!--code step3/Pipeline.h-->
+<!--code step3/Pipeline.cpp-->
+<!--code step3/MeshRenderer.cpp-->
+<!--code step3/GeometryCounter.h-->
+<!--code step3/GeometryCounter.cpp-->
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<h4>渡す値を8バイトにする</h4>
+<p>ペイロードは小さいほど有利です。NVIDIAの資料は、108バイト以下を勧めています。 <span class="tag">NVIDIA公開情報</span> 32個の番号を並べると、それだけで128バイトです。</p>
+<p>1つのグループが調べるのは、続いた32個のメッシュレットです。「先頭の番号」と「どれが写るか」の32ビットがあれば、全部を表せます。合わせて8バイトです。メッシュシェーダーは、自分の順番の数だけビットを消して、担当を見つけます。</p>
+<h4>DispatchMeshは、必ず1回呼ぶ</h4>
+<p>1つも写らなくても、<code>DispatchMesh</code>は呼びます。数を0にすれば、何も動きません。</p>
+<h4>集める場所と、渡す値を分ける</h4>
+<p><code>VisibleBits</code>と<code>Selected</code>は、1つにまとめられるように見えます。最初は、<code>InterlockedOr</code>で<code>Selected.mask</code>へ直接書いていました。すると、この環境（RTX 3080 Ti、ドライバー621.47）では、マスクが0のままになり、<strong>何も描かれませんでした。</strong> デバッグレイヤーの警告はありません。別の変数で集めてから写すと、直りました。 <span class="tag">測定</span></p>
+<p>仕様には、渡す値への<code>InterlockedOr</code>を禁じる文は見つかりませんでした。コンパイルした結果にも、書き込みの命令はありました。ドライバーが、渡す値を特別な場所に置くためだと考えています。 <span class="tag">測定からの推測</span> 別の世代やドライバーで同じになるかは、 <span class="tag">要確認</span> です。</p>
+<div class="warn"><p>増幅シェーダーが渡す数と、マスクの1の数を、食い違わせないでください。執筆中に、マスクが0のまま数だけを1にしたところ、GPUの応答が止まり、デバイスが失われました（0x887A0006）。範囲の外のメッシュレットを読み、でたらめな数を<code>SetMeshOutputCounts</code>に渡したためと考えています。</p></div>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-count">4.1 三角形の数と時間</h3>
+<p>Releaseで、垂直同期なし、周波数を固定（<code>stable</code>）して、1,500フレームを2回ずつ測りました。形は全部で53,272個の三角形で、578個のメッシュレットに分かれました。1つに平均92.2個です。 <span class="tag">測定</span></p>
+<p>シーンを描いたときの、ラスタライザーへ送った三角形の数:</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>頂点シェーダー</th><th>メッシュシェーダー</th><th>減った割合</th></tr>
+<tr><td>始まりの場所</td><td>3,602,732</td><td>2,274,475</td><td>37%</td></tr>
+<tr><td>絵の壁の前</td><td>6,456</td><td>6,456</td><td>0%</td></tr>
+<tr><td>壺のすぐ前</td><td>2,649,012</td><td>1,589,584</td><td>40%</td></tr>
+</table></div>
+<p>GPUの時間（ミリ秒。2回の平均）:</p>
+<div class="scroll"><table>
+<tr><th>場所と方法</th><th>影</th><th>シーン</th><th>フレーム全体</th></tr>
+<tr><td>始まりの場所: 頂点</td><td>0.401</td><td>0.419</td><td>0.943</td></tr>
+<tr><td>始まりの場所: メッシュ</td><td>0.349</td><td>0.279</td><td><strong>0.751</strong></td></tr>
+<tr><td>絵の壁の前: 頂点</td><td>0.402</td><td>0.082</td><td>0.610</td></tr>
+<tr><td>絵の壁の前: メッシュ</td><td>0.347</td><td>0.107</td><td>0.579</td></tr>
+<tr><td>壺のすぐ前: 頂点</td><td>0.401</td><td>0.315</td><td>0.839</td></tr>
+<tr><td>壺のすぐ前: メッシュ</td><td>0.344</td><td>0.243</td><td>0.710</td></tr>
+</table></div>
+<ul>
+<li>三角形の多い場面では、シーンの時間が2〜3割減りました。</li>
+<li><strong>箱ばかりの場所では、シーンが遅くなりました。</strong> 箱は三角形が12個で、メッシュレットは1つです。物の単位でもう選んであるので、増幅シェーダーを動かす手間だけが増えます。</li>
+<li>ステップ2（省かずに、メッシュシェーダーで描くだけ）では、始まりの場所で0.406ミリ秒でした。頂点シェーダーとほぼ同じです。<strong>速くなった理由は、作り方が変わったことではなく、省いたことです。</strong></li>
+</ul>
+<p>あなたの環境: 頂点シェーダー <input aria-label="時間" data-save="i1">ミリ秒、メッシュシェーダー <input aria-label="時間" data-save="i2">ミリ秒</p>
+
+<h3 id="observe-dense">4.2 三角形を増やす</h3>
+<p><code>SceneRenderer.cpp</code>の<code>MakeSphere()</code>を<code>MakeSphere(256, 128)</code>に変えると、球の三角形が64倍になります。三角形は合計117,784個、メッシュレットは1,296個になりました。始まりの場所での結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>影</th><th>シーン</th><th>フレーム全体</th></tr>
+<tr><td>頂点シェーダー</td><td>0.490</td><td>0.443</td><td>1.057</td></tr>
+<tr><td>メッシュシェーダー</td><td>0.379</td><td>0.294</td><td>0.797</td></tr>
+</table></div>
+<p>頂点シェーダーでは、全体が0.11ミリ秒延びました。メッシュシェーダーでは、0.05ミリ秒です。形が細かいほど、省ける量が増えます。</p>
+
+<h3 id="observe-pix">4.3 PIXで、メッシュレットを見る</h3>
+<p>PIXで1フレームを記録し、<code>ExecuteIndirect</code>の中の<code>DispatchMesh</code>を開きます。メッシュシェーダーの出力を表示すると、1つのかたまりの形が見えます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>1つのメッシュレットの三角形の数</td><td><input aria-label="数" data-save="i3"></td></tr>
+<tr><td>表示されていた場所</td><td><input aria-label="場所" data-save="i4"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-color">5.1 かたまりに色を付ける</h3>
+<p><code>Meshlet.hlsli</code>の値は、ピクセルシェーダーへも渡せます。<code>Varyings</code>に<code>nointerpolation uint meshlet : MESHLET0;</code>を加え、<code>MeshPS.hlsl</code>で番号から色を作ってみてください。境目は、どんな形ですか: <input aria-label="形" data-save="i5"></p>
+
+<h3 id="break-cone">5.2 向きの判定を、逆にする</h3>
+<p><code>MeshletCull.hlsli</code>の<code>FacesAway</code>の比較<code>&gt;=</code>を、2か所とも<code>&lt;</code>に変えます。表のかたまりを捨て、裏ばかりを描くようになります。始まりの場所では、三角形が約227万個から133万個に減り、画面の98%の画素が変わりました。 <span class="tag">測定</span> 奥の面や内側が見えます。床も消えます。表と裏の判定は、少し間違えるだけでなく、逆にもなり得ます。球のように、答えの分かる形で確かめてください。</p>
+
+<h3 id="break-scale">5.3 目を、モデルの座標に戻さない</h3>
+<p><code>FacesAway</code>の<code>eye</code>を、<code>Frame.cameraPosition - world[3].xyz</code>だけにします。回転や拡大が無視されます。始まりの場所で、画面の39%の画素が変わりました。描いた三角形の数は、227万個のままほとんど変わりません（0.3%減）。 <span class="tag">測定</span> <strong>数だけを見ていると、この間違いには気づけません。</strong> 絵を比べて初めて分かります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 頂点シェーダーの流れと、どこが違うのか</summary>
+<div class="scroll"><table>
+<tr><th>段階</th><th>頂点シェーダー</th><th>メッシュシェーダー</th></tr>
+<tr><td>三角形の番号を読む</td><td>専用の回路が、順番に読む</td><td>シェーダーが、かたまりごとに読む</td></tr>
+<tr><td>同じ頂点を使い回す</td><td>GPUが、直前の結果を覚えている分だけ</td><td>データを作るときに決まる</td></tr>
+<tr><td>省く単位</td><td>1回の描画</td><td>メッシュレット</td></tr>
+<tr><td>頂点の形式</td><td>入力レイアウトで決まる</td><td>シェーダーが、自由に読み解く</td></tr>
+</table></div>
+<p>NVIDIAの資料は、従来の流れの問題として、「番号のバッファーを読んで頂点の使い回しを探す処理が、毎回、専用の回路で行われる」ことを挙げています。 <span class="tag">NVIDIA公開情報</span> 形が変わらなくても、同じ計算を繰り返します。メッシュレットは、その答えを先に作っておく方法です。</p>
+<p>同じ資料は、「従来の流れも、使い方によっては十分に速い」とも書いています。4.1節の結果と比べてください。</p>
+</details>
+
+<details class="deep"><summary>6.2 出力の宣言と、置き場所</summary>
+<p><code>out vertices Varyings vertices[64]</code>の64は、最大の数です。GPUは、動かす前に、この大きさの置き場所を確保します。 <span class="tag">NVIDIA公開情報</span> 実際に使った数ではありません。</p>
+<p>置き場所は、GPUの中の限られたメモリです。大きく宣言すると、同時に動けるグループが減ります。ピクセルシェーダーへ渡す値も、少ないほうが有利です。</p>
+<p>仕様の上限は、頂点と三角形がそれぞれ256個、出力の合計が32KBです。 <span class="tag">仕様</span> 256まで許されていても、使い切るのが速いとは限りません。</p>
+</details>
+
+<details class="deep"><summary>6.3 省く仕事は、だれがするか</summary>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f3t"><title id="f3t">三角形が消える場所</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="66" y="40" class="t">物ごと</text>
+<text x="54" y="58" class="t">Cull.hlsl</text>
+<path class="ar" marker-end="url(#a3)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="225" y="40" class="t">かたまりごと</text>
+<text x="219" y="58" class="t">増幅シェーダー</text>
+<path class="ar" marker-end="url(#a3)" d="M337 44H361"/>
+<rect class="box" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="409" y="40" class="t">三角形ごと</text>
+<text x="385" y="58" class="t">メッシュシェーダー</text>
+<path class="ar" marker-end="url(#a3)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="586" y="40" class="t">三角形ごと</text>
+<text x="574" y="58" class="t">ラスタライザー</text>
+</svg></div><figcaption>図51-3 前で省くほど、後ろの仕事が減ります。ただし、省くための仕事も増えます。</figcaption></figure>
+<p>本書は、三角形ごとの判定を、ラスタライザーに任せています。NVIDIAの資料は、固定の回路がする仕事を、シェーダーでまねないよう注意しています。 <span class="tag">NVIDIA公開情報</span> 裏向きの三角形を捨てるのは、もともと速いからです。</p>
+<p>隠れたかたまりを省く判定は、この章では入れていません。第50章の縮めた深度を、増幅シェーダーから読めば作れます。4.1節の「残った三角形」と、時間の内訳を見てから、必要かどうかを決めてください。</p>
+</details>
+
+<details class="deep"><summary>6.4 世代と対応</summary>
+<div class="scroll"><table>
+<tr><th>項目</th><th>内容</th></tr>
+<tr><td>Turing以降</td><td>対応 <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>それより前</td><td>対応しない。頂点シェーダーの流れが要る</td></tr>
+<tr><td>三角形と頂点の勧められる数</td><td>上の数は、Turingのときの説明です。その後の世代で変わったかどうかは <span class="tag">要確認</span></td></tr>
+</table></div>
+<div class="scroll"><table>
+<tr><th>採用しなかった案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>メッシュレットを、変換のときに作ってファイルに残す</td><td>起動が速い。時間のかかる、よりよい分け方ができる</td><td>形が小さいので、起動時でも一瞬で終わる</td></tr>
+<tr><td>元の番号の順に、前から詰める</td><td>実装が短い</td><td>球では帯の形になり、向きの範囲が広がる</td></tr>
+<tr><td>コンピュートシェーダーで三角形を選び、番号を書き出す</td><td>古いGPUでも動く</td><td>書き出すメモリと、読み直す時間が要る</td></tr>
+<tr><td>自動で細かさを変える（LOD）</td><td>遠くの物の三角形を減らせる</td><td>継ぎ目の処理が大きな題材になる</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが102個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Jキーで切り替えても、絵が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>送られる三角形の数が、頂点シェーダーより減った</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>頂点64個、三角形126個の理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>目のほうをモデルの座標に戻す理由を、自分の言葉で説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>物に穴が開く</td><td>向きの判定か、囲む球が間違っている</td><td><code>FacesAway</code>が、いつもfalseを返すように変える</td></tr>
+<tr><td>PSOの作成が失敗する</td><td>出力の型が、ピクセルシェーダーの入力と合わない</td><td>デバッグレイヤーの文と、<code>Varyings</code></td></tr>
+<tr><td>警告もなく、何も描かれない</td><td><code>DispatchMesh</code>の数が0。または、<code>SetMeshOutputCounts</code>を呼んでいない</td><td>「シーンの三角形」のログ</td></tr>
+<tr><td>起動時に「メッシュシェーダーに対応していません」</td><td>Turingより前のGPUか、古いドライバー</td><td>ログの対応状況</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>メッシュレットは、小さく、丸く、向きのそろったかたまりです。</li>
+<li>増幅シェーダーで選び、メッシュシェーダーで作ります。渡す値は、小さくします。</li>
+<li>効果は、形の細かさで決まります。粗い形では、差が出ません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ここまでは、三角形を画面へ写してきました。第52章では、逆に、画素から場面へレイを飛ばします。最初に作るのは、影です。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html">Mesh Shader</a>（DirectX-Specs）</li>
+<li><a href="https://developer.nvidia.com/blog/introduction-turing-mesh-shaders/">Introduction to Turing Mesh Shaders</a>（NVIDIA）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-mesh-shaders/">Advanced API Performance: Mesh Shaders</a>（NVIDIA）</li>
+</ul>

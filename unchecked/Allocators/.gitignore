@@ -1,0 +1,10 @@
+# Visual Studio
+.vs/
+*.user
+*.aps
+
+# ビルド出力
+Out/
+
+# vcpkg（マニフェストモードのインストール先）
+vcpkg_installed/

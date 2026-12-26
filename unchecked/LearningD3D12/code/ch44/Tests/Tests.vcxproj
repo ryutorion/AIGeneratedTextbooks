@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A02}</ProjectGuid>
+    <RootNamespace>Tests</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+    <!-- テストではヘッダーだけを使う -->
+    <Microsoft_Direct3D_D3D12_SkipLibraryCopy>true</Microsoft_Direct3D_D3D12_SkipLibraryCopy>
+    <Microsoft_Direct3D_D3D12_SkipDebugLayerCopy>true</Microsoft_Direct3D_D3D12_SkipDebugLayerCopy>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Common.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)..;$(VCInstallDir)Auxiliary\VS\UnitTest\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(VCInstallDir)Auxiliary\VS\UnitTest\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\BarrierPlan.cpp" />
+    <ClCompile Include="..\Breadcrumbs.cpp" />
+    <ClCompile Include="..\CrashContext.cpp" />
+    <ClCompile Include="..\DumpOptions.cpp" />
+    <ClCompile Include="..\Files.cpp" />
+    <ClCompile Include="..\FrameReport.cpp" />
+    <ClCompile Include="..\Geometry.cpp" />
+    <ClCompile Include="..\Gltf.cpp" />
+    <ClCompile Include="..\ImageQuality.cpp" />
+    <ClCompile Include="..\Json.cpp" />
+    <ClCompile Include="..\MemoryPlan.cpp" />
+    <ClCompile Include="..\MeshOptimizer.cpp" />
+    <ClCompile Include="..\PackedTexture.cpp" />
+    <ClCompile Include="..\Statistics.cpp" />
+    <ClCompile Include="..\StreamingPlan.cpp" />
+    <ClCompile Include="..\TextureFile.cpp" />
+    <ClCompile Include="..\WorkerPool.cpp" />
+    <ClCompile Include="BarrierPlanTests.cpp" />
+    <ClCompile Include="BreadcrumbsTests.cpp" />
+    <ClCompile Include="CrashContextTests.cpp" />
+    <ClCompile Include="DumpOptionsTests.cpp" />
+    <ClCompile Include="FrameReportTests.cpp" />
+    <ClCompile Include="GltfTests.cpp" />
+    <ClCompile Include="ImageQualityTests.cpp" />
+    <ClCompile Include="IndexAllocatorTests.cpp" />
+    <ClCompile Include="JsonTests.cpp" />
+    <ClCompile Include="LinearMathTests.cpp" />
+    <ClCompile Include="MemoryPlanTests.cpp" />
+    <ClCompile Include="MeshOptimizerTests.cpp" />
+    <ClCompile Include="PackedTextureTests.cpp" />
+    <ClCompile Include="StatisticsTests.cpp" />
+    <ClCompile Include="StreamingPlanTests.cpp" />
+    <ClCompile Include="TextureFileTests.cpp" />
+    <ClCompile Include="VisibilityTests.cpp" />
+    <ClCompile Include="WorkerPoolTests.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Direct3D.D3D12" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -1,0 +1,428 @@
+<header>
+<h1>第41章 非同期コンピュート</h1>
+<p class="lead">ブルームを計算のキューへ移し、影とシーンの描画に重ねます。重ねれば必ず速くなるわけではありません。12通りの組み合わせを測ると、半分の時間になる物、まったく変わらない物、逆に遅くなる物がありました。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>計算のキューを作り、描画のキューとフェンスで順番を守りながら、同時に進められます。</li>
+<li>2つのキューの時刻を同じ時間の軸に並べ、本当に重なったかを確かめられます。</li>
+<li>重ねる前に、効果がありそうな組み合わせかを判断できます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch29.html">第29章</a>（ブルームとレンダーグラフ）、<a href="ch40.html">第40章</a>（ユニットごとの負荷）。キューとフェンスは<a href="ch05.html">第5章</a>で学びました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト74個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。7フレームごとにキューを切り替える試験は、GPU-Based Validationでも0件</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>GPU TraceとPIXの画面</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 空いているユニットに、別の仕事を入れる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>影のパスは、三角形を組み立て、深度を書くだけです。シェーダーを動かすSMは、ほとんど空いています。ところが、同じキューの次の仕事は、影が終わるまで始まりません。</p>
+<p>描画のキューとは別に、<strong>計算のキュー</strong>（<code>D3D12_COMMAND_LIST_TYPE_COMPUTE</code>）を作れます。2つのキューの仕事は、GPUの中で同時に進めます。これを<strong>非同期コンピュート</strong>と呼びます。</p>
+
+<h3 id="dependency">2.2 依存を切る</h3>
+<p>ブルームは、シーンの絵を使います。そのままでは、シーンが終わるまで始められず、重ねる相手がいません。そこで、<strong>前のフレームの絵</strong>からブルームを作ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f1t"><title id="f1t">依存を1フレームずらす</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">描画のキュー</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="86" height="28" rx="3"/><text x="184" y="36" class="t">影N</text>
+<rect class="box" x="236" y="18" width="128" height="28" rx="3"/><text x="278" y="36" class="t">シーンN</text>
+<rect class="hot" x="407" y="18" width="64" height="28" rx="3"/><text x="418" y="36" class="t">トーンN</text>
+<rect class="box" x="471" y="18" width="86" height="28" rx="3"/><text x="498" y="36" class="t">影N+1</text>
+<rect class="box" x="557" y="18" width="128" height="28" rx="3"/><text x="593" y="36" class="t">シーンN+1</text>
+<text x="8" y="80" class="t">計算のキュー</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="150" y="62" width="139" height="28" rx="3"/><text x="193" y="80" class="t">ブルームN</text>
+<rect class="hot" x="471" y="62" width="139" height="28" rx="3"/><text x="507" y="80" class="t">ブルームN+1</text>
+<path class="ar" marker-end="url(#a1)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図41-1 ブルームNは、シーンN−1だけを待ちます。影NとシーンNに重ねられます。</figcaption></figure>
+<p>光のにじみが、1フレームだけ遅れます。ぼけた光なので、毎秒60枚なら気づきにくい違いです。速さと引き換えに、画質を少し変える判断です。</p>
+
+<h3 id="queuewait">2.3 キューどうしの待ち合わせ</h3>
+<p>順番は、フェンスで守ります。CPUではなく、<strong>GPUのキュー</strong>が待ちます。</p>
+<div class="scroll"><table>
+<tr><th>待つ側</th><th>待つ物</th><th>理由</th></tr>
+<tr><td>計算のキュー</td><td>前のフレームの、描画の終わり</td><td>シーンN−1の絵を読むため</td></tr>
+<tr><td>描画のキュー</td><td>ブルームNの終わり</td><td>トーンNが、ブルームを読むため</td></tr>
+</table></div>
+<p>フェンスは、書いた内容がほかのキューから見えることも保証します。バリアは、キューの中の順番だけを決めるので、キューをまたぐ待ち合わせには使えません。 <span class="tag">仕様</span></p>
+
+<h3 id="layout">2.4 両方のキューで使えるレイアウト</h3>
+<p>計算のキューでは、描画用のレイアウトを扱えません。シーンの絵は、描画のキューで<code>SHADER_RESOURCE</code>に変えてから渡します。このレイアウトは、どちらのキューからも読めます。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>計算のキュー、<code>Wait</code>、<code>Signal</code>、<code>GetClockCalibration</code></td></tr>
+<tr><td>ランタイムとドライバー</td><td><code>ExecuteCommandLists</code>の単位で待つ。リストの途中では待てない</td></tr>
+<tr><td>GPU</td><td>SMの空いた場所に、計算のウェーブを入れる</td></tr>
+<tr><td>観測</td><td>2本のキューの時間の軸。GPU Traceの<strong>Async Compute In Flight</strong></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch40</code>を<code>code\ch41</code>へ複製して始めます。次の165個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない165個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 前のフレームの絵から作る</h3>
+<p>まだ、キューは1つです。依存だけを先に変えます。シーンの絵を2枚にして、交互に使います。</p>
+<!--code step1/RenderTexture.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<h4>フレームをまたぐ物は、メモリを共有できない</h4>
+<p>レンダーグラフは、使う時期の重ならないテクスチャを、同じメモリに置きます。シーンの絵は、次のフレームでも使うようになりました。ブルームの結果も、別のキューが書いている間に、描画のキューの別のテクスチャと重なっては困ります。この3枚は、<code>PlaceAlone</code>で専用のメモリに置きます。</p>
+<h4>レンダーグラフを、2つに分ける</h4>
+<p>1つのグラフは、1つのキューの上のパスを並べます。ブルームだけのグラフを作れば、どちらのキューにも記録できます。同じ仕事を、キューだけ変えて比べるためです。</p>
+
+<h3 id="step2">3.2 ステップ2: 計算のキューへ移す</h3>
+<!--code step2/CommandQueue.h-->
+<!--code step2/CommandQueue.cpp-->
+<!--code step2/AsyncCompute.h-->
+<!--code step2/AsyncCompute.cpp-->
+<!--code step2/FrameRing.h-->
+<!--code step2/FrameRing.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<h4>送信を2回に分ける</h4>
+<p>キューの<code>Wait</code>は、<code>ExecuteCommandLists</code>の間にしか置けません。トーンだけを待たせるため、影とシーンを先に送り、<code>Wait</code>を置いてから、トーンを送ります。送信の回数が増えると、CPUの負担も増えます。筆者の環境では、記録と送信のCPU時間が0.36ミリ秒から0.43ミリ秒になりました。 <span class="tag">測定</span></p>
+<h4>枠を空けるのは、描画のキューだけ見ればよい</h4>
+<p>描画のキューは、毎フレーム、計算の終わりを待ってから終わります。そのため、<code>FrameRing</code>の枠が空いたときには、計算のコマンドリストも使い終わっています。</p>
+
+<h3 id="step3">3.3 ステップ3: 同じ時間の軸に並べる</h3>
+<p>キューが違うと、時刻の目盛りが同じとは限りません。<code>GetClockCalibration</code>で、同じ瞬間のGPUとCPUの時刻を調べ、どちらもCPUの時計に直します。</p>
+<!--code step3/GpuTimer.h-->
+<!--code step3/GpuTimer.cpp-->
+<!--code step3/OverlapReport.h-->
+<!--code step3/OverlapReport.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<h4>同時に始めさせる</h4>
+<p><code>OverlapReport</code>は、2つのキューを、同じフェンスで待たせておきます。両方を送り終えてから、CPUが<code>Signal</code>で合図します。こうしないと、先に送ったほうが先に始まり、重なりが減ります。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-frame">4.1 レンダラーで比べる</h3>
+<p>Releaseを<code>Renderer.exe stable</code>で起動し、Vキーで垂直同期を切ります。Xキーでキューを切り替え、Pキーで記録します。1,000枚の中央値と、最後のフレームの並びです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>描画のキュー</th><th>計算のキュー</th><th>ブルームなし</th></tr>
+<tr><td>GPUのフレーム</td><td>0.84ミリ秒</td><td>0.81ミリ秒</td><td>0.78ミリ秒</td></tr>
+<tr><td>ブルームの長さ</td><td>0.058ミリ秒</td><td>0.096ミリ秒</td><td>なし</td></tr>
+<tr><td>ブルームの位置</td><td>0.000〜0.058</td><td>0.017〜0.113</td><td>なし</td></tr>
+<tr><td>影の位置</td><td>0.058〜0.433</td><td>0.000〜0.372</td><td>0.000〜0.369</td></tr>
+</table></div>
+<p>ブルームは影と重なり、影の時間はほとんど延びませんでした。ブルーム自身は、SMを分け合うので1.7倍に延びています。それでも、フレームは0.03ミリ秒短くなりました。ブルームの費用の、およそ半分が隠れた計算です。</p>
+<p><strong>0.03ミリ秒</strong>は、小さな改善です。ブルームがもともと0.06ミリ秒しかかからないからです。CPUの負担が0.07ミリ秒増えたことも考えると、この場面では、手間に見合わないとも言えます。4Kでは、結果が変わるかもしれません。</p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>あなたのGPUのフレーム（描画／計算）</th></tr>
+<tr><td>1280×720</td><td><input aria-label="720p" data-save="i1"></td></tr>
+<tr><td>最大化</td><td><input aria-label="最大化" data-save="i2"></td></tr>
+</table></div>
+
+<h3 id="observe-matrix">4.2 組み合わせの表</h3>
+<p><code>Renderer.exe overlap stable</code>で、12通りを測ります。「続けて」は1つのキューに2つを並べた時間、「重ねて」は2つのキューで同時に始めた時間です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>描画のキュー</th><th>＋計算</th><th>＋キャッシュ</th><th>＋VRAM</th></tr>
+<tr><td>三角形</td><td><strong>−49%</strong></td><td>−7%</td><td><strong>+5%</strong></td></tr>
+<tr><td>塗り重ね</td><td><strong>−39%</strong></td><td><strong>−41%</strong></td><td>−18%</td></tr>
+<tr><td>計算</td><td>0%</td><td>0%</td><td>0%</td></tr>
+<tr><td>VRAM</td><td>0%</td><td>0%</td><td>+1%</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 154" role="img" aria-labelledby="f2t"><title id="f2t">三角形と塗り重ねに、計算を重ねる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">三角形＋計算 続けて</text><rect class="hot" x="143" y="14" width="437.4" height="24"/><text x="588" y="30" class="t">5.49ミリ秒</text>
+<text x="8" y="64" class="t">三角形＋計算 重ねて</text><rect class="hot" x="143" y="48" width="223.9" height="24"/><text x="374" y="64" class="t">2.81ミリ秒</text>
+<text x="8" y="98" class="t">塗り重ね＋計算 続けて</text><rect class="hot" x="143" y="82" width="366.5" height="24"/><text x="517" y="98" class="t">4.6ミリ秒</text>
+<text x="8" y="132" class="t">塗り重ね＋計算 重ねて</text><rect class="hot" x="143" y="116" width="224.7" height="24"/><text x="375" y="132" class="t">2.82ミリ秒</text>
+</svg></div><figcaption>図41-2 違うユニットを使う組み合わせは、長いほうの時間に近づきます。</figcaption></figure>
+<p>三角形と計算は、使うユニットがまったく違います。計算だけで2.7ミリ秒かかるので、2.81ミリ秒は、ほぼ完全に重なったことを示します。</p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>いちばん効果のあった組み合わせ</td><td><input aria-label="最良" data-save="i3"></td></tr>
+<tr><td>遅くなった組み合わせ</td><td><input aria-label="最悪" data-save="i4"></td></tr>
+</table></div>
+
+<h3 id="observe-trace">4.3 GPU Traceで見る</h3>
+<p>第40章の手順で記録し、影の区間を拡大します。</p>
+<div class="scroll"><table>
+<tr><th>見る所</th><th>結果</th></tr>
+<tr><td>キューの列が2本あり、ブルームが影に重なっているか</td><td><input aria-label="重なり" data-save="i5"></td></tr>
+<tr><td>影の区間の、SMのウェーブの数は増えたか</td><td><input aria-label="ウェーブ" data-save="i6"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-dependency">5.1 重ねる相手をなくす</h3>
+<p><code>SceneRenderer.cpp</code>で、ブルームの入力を今のフレームの絵に戻したら、と考えてみてください。計算のキューは、シーンの終わりを待ちます。描画のキューは、ブルームの終わりを待ちます。2つは交互に進むだけで、送信と待ち合わせの負担だけが増えます。時間の図を描いてください。</p>
+
+<h3 id="break-gate">5.2 同時に始めない</h3>
+<p><code>OverlapReport</code>で、計算のキューの<code>Submit</code>を、描画のキューの<code>Submit</code>と<code>Signal</code>の後に移します。始まりがずれ、効果が小さく見えます。変化: <input aria-label="合図の違い" data-save="i7"></p>
+
+<h3 id="break-long">5.3 計算が長すぎる</h3>
+<p>2キーと3キーで、描画のキューの負荷を0にしたまま、ブルームの段の数を増やすなどして計算を長くすると、トーンが待たされます。NVIDIAも、待つ側より余裕を持って終わる長さにするよう勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 重ねても変わらない理由</summary>
+<p>表の下の2行は、どれも0%でした。描画のキューで計算やVRAMの負荷を動かすと、別のキューから重ねても変わりません。</p>
+<p>理由は2つ考えられます。1つ目は、ユニットの取り合いです。計算と計算は、どちらもSMを使います。SMがすでに100%なら、分け合うだけです。</p>
+<p>2つ目は、<strong>同じキューでも、もう重なっている</strong>ことです。計算（2.69ミリ秒）とキャッシュ（約2.8ミリ秒）を続けると、足し算では約5.5ミリ秒です。しかし、測ると3.53ミリ秒でした。 <span class="tag">測定</span> 2つの<code>Dispatch</code>の間に、バリアがないからです。GPUは、前の計算が終わるのを待たずに、次を始められます。 <span class="tag">測定からの推測</span></p>
+<p>バリアを減らすことが、いちばん手軽な「重ね方」です。キューを増やす前に、いらないバリアがないかを見直してください。</p>
+</details>
+
+<details class="deep"><summary>6.2 遅くなる条件</summary>
+<div class="scroll"><table>
+<tr><th>条件</th><th>この章の結果</th><th>対策</th></tr>
+<tr><td>両方がVRAMを読む</td><td>三角形＋VRAMで+5%、VRAMどうしで+1%</td><td>メモリを多く使う仕事どうしを、重ねない</td></tr>
+<tr><td>同じユニットが、すでに上限に近い</td><td>計算＋計算で0%</td><td>第40章の方法で、先に割合を調べる</td></tr>
+<tr><td>両方のキューで、バリアが多い</td><td>未測定</td><td>バリアの待ちが、相手のキューにも及ぶことがある <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>CPUが律速</td><td>フレームは短くならない</td><td>第39章の判定を先にする</td></tr>
+</table></div>
+<p>三角形とVRAMの組み合わせで遅くなったのは、予想外でした。三角形の負荷は、メモリをほとんど読まないはずだからです。筆者には理由が分かりません。GPU Traceで、L2とVRAMの値を見てください。</p>
+<p>キャッシュでも、重ねると一方のデータが他方を追い出します。NVIDIAは、L1、L2、VRAMを多く使う仕事どうしを避けるように勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+</details>
+
+<details class="deep"><summary>6.3 フレームの間に入る</summary>
+<p>Debugで記録すると、ブルームの位置が<strong>マイナス0.188ミリ秒</strong>から始まっていました。フレームの始まりよりも前です。 <span class="tag">測定</span></p>
+<p>Debugでは、CPUが律速です。GPUは、前のフレームを終えてから、次の命令が届くまで休んでいます。計算のキューには先に仕事が届くので、その隙間でブルームが終わりました。影と重なってはいませんが、空き時間を使えています。</p>
+<p>このように、非同期コンピュートには「同時に進める」以外に、「隙間を埋める」効果もあります。</p>
+</details>
+
+<details class="deep"><summary>6.4 世代による違い</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>計算の重ね方</th></tr>
+<tr><td>Turing以前</td><td>描画と計算を、同時に進められる（Turingについて） <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ampere</td><td>計算どうしも、2つのキューで同時に進められる <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ada</td><td>要確認</td></tr>
+<tr><td>Blackwell</td><td>要確認</td></tr>
+</table></div>
+<p>計算どうしを重ねられるAmpereでも、この章の「計算＋計算」は0%でした。同時に進められることと、速くなることは別です。SMに空きがあるときだけ、効果があります。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>トーンの前で、次のフレームの影を先に描く</td><td>1フレームの遅れがない</td><td>フレームの境目をまたぎ、CPUの記録の順番が複雑になる</td></tr>
+<tr><td>レンダーグラフに、キューを自動で選ばせる</td><td>パスを書くだけで済む</td><td>効果は測らないと分からない。自動の判断が、遅い組み合わせを選びかねない</td></tr>
+<tr><td>計算のキューの優先度を上げる</td><td>簡単に見える</td><td>どちらの仕事を先に始めるかだけが変わる。NVIDIAは、この目的では勧めていない <span class="tag">NVIDIA公開情報</span></td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが74個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Xキーで切り替えても、見た目が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>計算のキューのとき、ブルームと影の時刻が重なっていた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>12通りの表が出て、短くなる組み合わせを説明できた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>計算どうしを重ねても変わらない理由を、2つ言える</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>光がちらつく</td><td>ブルームを書く間に、トーンが読んでいる</td><td><code>WaitBefore</code>のリストの番号</td></tr>
+<tr><td>ID=1424の警告</td><td>何も送っていないキューの、番号0を待った</td><td>最初のフレーム。<code>value &gt; 0</code>の条件</td></tr>
+<tr><td>計算のリストで、レイアウトのエラー</td><td>描画用のレイアウトを、計算のキューで使った</td><td><code>outside</code>が<code>ComputeRead</code>か</td></tr>
+<tr><td>重なっているのに速くならない</td><td>同じユニットを使っている</td><td>組み合わせの表</td></tr>
+<tr><td>時刻が大きくずれる</td><td>時計の調整を、起動時の1回しかしていない</td><td><code>GetClockCalibration</code>を毎フレーム呼ぶ</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>非同期コンピュートは、空いているユニットに仕事を入れる技術です。同じユニットを使う仕事どうしでは、効きません。</li>
+<li>重ねるには、先に依存を切ります。フェンスで、GPUどうしを待ち合わせます。</li>
+<li>効果は、2本のキューを同じ時間の軸に並べて確かめます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>GPUの時間は、だいぶ見通せるようになりました。遊ぶ人が感じる引っかかりには、CPUが原因の物もあります。第42章では、描画中のPSOの作成が起こす引っかかりを測り、減らします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap/">Advanced API Performance: Async Compute and Overlap</a>（NVIDIA）</li>
+<li><a href="https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-trace-system-architecture.html">GPU Trace: System Architecture Guide</a>（NVIDIA）: 計算の同時実行と世代</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: キューとレイアウト</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/user-mode-heap-synchronization">Multi-engine synchronization</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing">Timing</a>（Microsoft Learn）</li>
+</ul>

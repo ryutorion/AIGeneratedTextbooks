@@ -1,0 +1,387 @@
+<header>
+<h1>第1章 開発環境</h1>
+<p class="lead">D3D12アプリを支える部品を知り、その版を固定した「空のアプリ」を作ります。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>この章を終えると、次の表示を出す小さなアプリがビルドできます。</p>
+<pre class="out"><code>_MSC_VER      : 1952
+_MSVC_LANG    : 202302
+Agility SDK   : 1.621.x
+d3d12.dll     : C:\WINDOWS\SYSTEM32\d3d12.dll
+D3D12Core.dll : …\code\ch01\bin\Debug\D3D12\D3D12Core.dll
+D3D12の初期化 : 可能 (HRESULT=0x00000001)</code></pre>
+<p>これは筆者の環境での実際の出力です。フォルダーの前半だけを省略しています。</p>
+<p>見どころは4行目と5行目です。2つのDLLは名前が似ていますが、置き場所が違います。片方はWindowsのもの、もう片方は自分のアプリに同梱したものです。なぜ2つに分かれているのかが、この章の中心です。</p>
+<p>絵はまだ出ません。GPUにも仕事を送りません。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p>ありません。C++を実務で使えることだけを前提にします。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<p>本書では、確かめた範囲を3段階で書き分けます。</p>
+<div class="scroll"><table>
+<tr><th>段階</th><th>意味</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>コンパイルとリンクに成功した</td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>実行し、デバッグレイヤーの警告もなかった</td><td>なし。デバッグレイヤーは第3章で有効にするため、この段階には達しません。実行して出力を確かめたところまでです</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>筆者がまだ確かめていない</td><td>Visual Studioの画面操作（4.2節など、本文に印を付けた箇所）</td></tr>
+</table></div>
+<p>説明の根拠も、次の印で区別します。</p>
+<ul>
+<li><span class="tag">仕様</span> Microsoftの文書に書かれていること</li>
+<li><span class="tag">NVIDIA公開情報</span> NVIDIAの文書やファイルの情報から分かること</li>
+<li><span class="tag">測定</span> 筆者の環境で観察したこと。ほかの環境でも同じとは限りません</li>
+</ul>
+
+<h2 id="concept">2. 概念: 版を固定するとは何か</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>グラフィックスのプログラムには、「自分のPCでは動くのに、ほかのPCでは動かない」という問題がつきものです。</p>
+<p>原因の多くは、コードの外にあります。Windowsの版、ドライバーの版、SDKの版、コンパイラーの版。どれか1つが違うだけで、使える機能や出るエラーが変わります。</p>
+<p>学習中は、これが特に厄介です。画面が真っ黒になったとき、自分のコードが悪いのか、環境が違うのかを区別できないからです。</p>
+<p>そこで、最初に<strong>固定できるものを固定し、固定できないものは記録します</strong>。どれが固定できるかを知るには、D3D12がどんな部品でできているかを見る必要があります。</p>
+
+<h3 id="parts">2.2 D3D12を構成する部品</h3>
+<p>Direct3D 12（D3D12）は、GPUに仕事を頼むためのWindowsのAPIです。ただし、アプリがAPIを呼んでも、GPUが直接それを受け取るわけではありません。呼び出しは、いくつもの層を通ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 560" role="img" aria-labelledby="f1t"><title id="f1t">アプリからGPUまでの層。アプリ、ローダー、ランタイム、ユーザーモードドライバー、カーネル、カーネルモードドライバー、GPUの順に並ぶ</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="22" class="t">ユーザーモード（アプリのプロセスの中）</text>
+<rect class="hot" x="150" y="36" width="330" height="48" rx="5"/><text x="166" y="57" class="b">アプリ</text><text x="166" y="76" class="t">Renderer.exe</text>
+<rect class="box" x="150" y="112" width="330" height="48" rx="5"/><text x="166" y="133" class="b">ローダー</text><text x="166" y="152" class="t">d3d12.dll</text>
+<rect class="hot" x="150" y="188" width="330" height="48" rx="5"/><text x="166" y="209" class="b">ランタイム</text><text x="166" y="228" class="t">D3D12Core.dll</text>
+<rect class="box" x="150" y="264" width="330" height="48" rx="5"/><text x="166" y="285" class="b">ユーザーモードドライバー（UMD）</text><text x="166" y="304" class="t">GPUメーカーのDLL</text>
+<path class="dash" d="M10 340H690"/><text x="20" y="362" class="t">カーネルモード（Windowsの中核）</text>
+<rect class="box" x="150" y="372" width="330" height="48" rx="5"/><text x="166" y="393" class="b">グラフィックスカーネル</text><text x="166" y="412" class="t">dxgkrnl.sys など</text>
+<rect class="box" x="150" y="440" width="330" height="48" rx="5"/><text x="166" y="461" class="b">カーネルモードドライバー（KMD）</text><text x="166" y="480" class="t">GPUメーカーの.sys</text>
+<rect class="box" x="150" y="508" width="330" height="40" rx="5"/><text x="166" y="534" class="b">GPU</text>
+<g class="ar" marker-end="url(#a1)"><path d="M315 84V110"/><path d="M315 160V186"/><path d="M315 236V262"/><path d="M315 312V370"/><path d="M315 420V438"/><path d="M315 488V506"/></g>
+<text x="500" y="65" class="t">固定できる（自分のコード）</text><text x="500" y="141" class="t">Windowsの一部</text><text x="500" y="217" class="t">固定できる（同梱する）</text><text x="500" y="293" class="t">ドライバーの一部</text><text x="500" y="401" class="t">Windowsの一部</text><text x="500" y="469" class="t">ドライバーの一部</text>
+</svg></div><figcaption>図1-1 アプリからGPUまでの層。色の付いた2つが、アプリの作者が版を決められる部品です。</figcaption></figure>
+<p>それぞれの役割は次のとおりです。</p>
+<dl>
+<dt><strong>ローダー（loader）</strong> <span class="tag">仕様</span></dt><dd><code>d3d12.dll</code>です。どのランタイムを使うかを決め、読み込みます。仕事はほぼこれだけです。</dd>
+<dt><strong>ランタイム（runtime）</strong> <span class="tag">仕様</span></dt><dd><code>D3D12Core.dll</code>です。D3D12 APIの本体で、呼び出しを受けてドライバーに渡します。</dd>
+<dt><strong>ユーザーモードドライバー（user-mode driver, UMD）</strong> <span class="tag">仕様</span></dt><dd>GPUメーカーが作るDLLです。アプリと同じプロセスの中で動きます。</dd>
+<dt><strong>グラフィックスカーネル（DirectX graphics kernel, dxgkrnl）</strong> <span class="tag">仕様</span></dt><dd>Windowsの中核にある部品です。複数のアプリが1つのGPUを使えるよう、メモリと実行順を管理します。</dd>
+<dt><strong>カーネルモードドライバー（kernel-mode driver, KMD）</strong> <span class="tag">仕様</span></dt><dd>GPUメーカーが作る<code>.sys</code>ファイルです。GPUそのものとやり取りします。</dd>
+</dl>
+<p>図の破線は、大事な境界です。破線より上は、アプリと同じプロセスで動きます。ここで不正なメモリに触れても、終わるのはそのアプリだけです。破線より下は、Windows全体で共有されます。</p>
+<p>UMDとKMDは、同じドライバーのインストールで入ります。そのため、版は一緒に変わります。筆者の環境でデバイスを作ると、621.47の<code>nvwgf2umx.dll</code>が読み込まれました。これがUMDです。KMDは<code>nvlddmkm.sys</code>でした。 <span class="tag">測定</span></p>
+
+<h3 id="agility">2.3 ランタイムを同梱するAgility SDK</h3>
+<p>以前は、ランタイムがWindowsの一部でした。新しいD3D12の機能を使うには、利用者のWindowsが新しくなるのを待つしかありませんでした。</p>
+<p>DirectX 12 Agility SDKは、この問題を解決します。Microsoftはランタイムを<code>d3d12.dll</code>と<code>D3D12Core.dll</code>に分け、後者をアプリに同梱できるようにしました。 <span class="tag">仕様</span></p>
+<p>ローダーは、次の順で使うランタイムを決めます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 410" role="img" aria-labelledby="f2t"><title id="f2t">ローダーの判断。公開シンボルがなければWindows版、設定が不正ならエラー、Windows版のほうが新しければWindows版、そうでなければ同梱版を使う</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="30" y="20" width="330" height="56" rx="5"/><text x="46" y="44">EXEが <tspan class="m">D3D12SDKVersion</tspan> と</text><text x="46" y="65"><tspan class="m">D3D12SDKPath</tspan> を公開しているか</text>
+<rect class="box" x="30" y="130" width="330" height="56" rx="5"/><text x="46" y="154">指定の場所にDLLがあり、</text><text x="46" y="175">版の番号が一致するか</text>
+<rect class="box" x="30" y="240" width="330" height="56" rx="5"/><text x="46" y="264">Windowsのランタイムのほうが</text><text x="46" y="285">新しいか</text>
+<rect class="hot" x="30" y="350" width="330" height="46" rx="5"/><text x="46" y="379" class="b">同梱したランタイムを使う</text>
+<rect class="box" x="470" y="25" width="215" height="46" rx="5"/><text x="486" y="54">Windows版を使う</text>
+<rect class="bad" x="470" y="135" width="215" height="46" rx="5"/><text x="486" y="164">デバイス作成が失敗する</text>
+<rect class="box" x="470" y="245" width="215" height="46" rx="5"/><text x="486" y="274">Windows版を使う</text>
+<g class="ar" marker-end="url(#a2)"><path d="M195 76V128"/><path d="M195 186V238"/><path d="M195 296V348"/><path d="M360 48H468"/><path d="M360 158H468"/><path d="M360 268H468"/></g>
+<text x="208" y="108" class="t">はい</text><text x="208" y="218" class="t">はい</text><text x="208" y="328" class="t">いいえ</text><text x="392" y="40" class="t">いいえ</text><text x="392" y="150" class="t">いいえ</text><text x="392" y="260" class="t">はい</text>
+</svg></div><figcaption>図1-2 ローダーがランタイムを選ぶ条件。条件は仕様に基づきますが、内部で調べる順序は説明のために整理したものです。</figcaption></figure>
+<p>アプリは、2つの値を<strong>EXEから公開（export）</strong>してローダーに希望を伝えます。</p>
+<div class="scroll"><table>
+<tr><th>名前</th><th>約束の内容</th></tr>
+<tr><td><code>D3D12SDKVersion</code></td><td>同梱した<code>D3D12Core.dll</code>の版。DLLの実際の版と一致していなければなりません</td></tr>
+<tr><td><code>D3D12SDKPath</code></td><td><code>D3D12Core.dll</code>を置いたフォルダー。EXEからの相対パスで書きます</td></tr>
+</table></div>
+<p>関数を呼ぶのではなく、変数を公開するのが独特です。ローダーはアプリの最初のD3D12呼び出しより前に、この希望を知る必要があります。EXEに書いておけば、呼び出しの順序を間違えようがありません。</p>
+
+<h3 id="header-dll">2.4 ヘッダーの版とDLLの版は別もの</h3>
+<p>「Agility SDK 1.621を使う」という言葉には、2つの意味があります。</p>
+<ul>
+<li><strong>ビルド時</strong>: 1.621の<code>d3d12.h</code>でコンパイルする。新しい型や関数の名前が使えるようになります。</li>
+<li><strong>実行時</strong>: 1.621の<code>D3D12Core.dll</code>が読み込まれる。新しい機能が実際に動くようになります。</li>
+</ul>
+<p>この2つは、別々に失敗します。ヘッダーだけ新しくてDLLが古ければ、ビルドは通るのに実行時に機能が見つかりません。この章のコードは、両方を1つずつ確かめます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f3t"><title id="f3t">ビルド時と実行時の時間の流れ。GPUの行には仕事がない</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="100" y="24" class="b">ビルド時</text><text x="312" y="24" class="b">実行時</text><path class="dash" d="M296 10V240"/>
+<text x="14" y="92">CPU</text><text x="14" y="187">GPU</text>
+<rect class="box" x="70" y="55" width="98" height="64" rx="5"/><text x="80" y="82">ヘッダーの</text><text x="80" y="103">版を検査</text>
+<rect class="box" x="180" y="55" width="104" height="64" rx="5"/><text x="190" y="82">DLLをEXEの</text><text x="190" y="103">隣へ複製</text>
+<rect class="box" x="312" y="55" width="104" height="64" rx="5"/><text x="322" y="82">EXE起動</text><text x="322" y="103" class="m">d3d12.dll</text>
+<rect class="hot" x="430" y="55" width="150" height="64" rx="5"/><text x="440" y="82">最初の呼び出し</text><text x="440" y="103" class="m">D3D12Core.dll</text>
+<rect class="box" x="594" y="55" width="92" height="64" rx="5"/><text x="604" y="82">パスを</text><text x="604" y="103">表示</text>
+<path class="dash" d="M70 182H686"/><text x="312" y="172" class="t">仕事なし。最初の仕事は第5章で送ります</text>
+<path class="ar" marker-end="url(#a3)" d="M70 224H686"/><text x="640" y="244" class="t">時間</text>
+</svg></div><figcaption>図1-3 この章で起きること。D3D12Core.dllは起動時ではなく、最初のD3D12呼び出しのときに読み込まれます。呼び出しの直前と直後でパスを表示し、確かめました（測定）。</figcaption></figure>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<p>本書では、主な概念を4つの層で整理します。Agility SDKの場合は次のようになります。</p>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>2つの値を公開し、「この場所の、この版を使う」と約束する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>最初のD3D12呼び出しで、ローダーが値を読み、<code>D3D12Core.dll</code>を読み込む</td></tr>
+<tr><td>GPU</td><td>仕事は発生しない。CPU側の準備だけで完結する</td></tr>
+<tr><td>観測</td><td>読み込まれたDLLのパスを、プログラムやデバッガーで確かめる</td></tr>
+</table></div>
+
+<h3 id="pin">2.6 何をどこで固定するか</h3>
+<div class="scroll"><table>
+<tr><th>対象</th><th>本書の版</th><th>固定する場所</th></tr>
+<tr><td>C++の規格</td><td>C++23</td><td><code>Common.props</code></td></tr>
+<tr><td>コンパイラーの系列</td><td>v145（14.52以降）</td><td>各章の<code>Renderer.vcxproj</code></td></tr>
+<tr><td>Windows SDK</td><td>10.0.26100.0</td><td>各章の<code>Renderer.vcxproj</code></td></tr>
+<tr><td>Agility SDK</td><td>1.621.0</td><td><code>Directory.Packages.props</code></td></tr>
+<tr><td>Windows</td><td>24H2 / 25H2</td><td>固定できない。記録する</td></tr>
+<tr><td>GPUドライバー</td><td>R620以降</td><td>固定できない。記録する</td></tr>
+</table></div>
+<p>DXCは第7章、DirectStorageは第34章で必要になります。そのときに<code>Directory.Packages.props</code>へ1行ずつ足します。</p>
+<p>筆者のWindowsは26H2です。Windows SDKの版（26100）と、動かすWindowsの版は一致しなくても構いません。SDKはビルドの材料で、Windowsは動かす場所だからです。</p>
+
+<h2 id="implementation">3. 実装</h2>
+
+<h3 id="install">3.1 道具をそろえる</h3>
+<ol>
+<li><strong>Visual Studio 2026</strong>（18.12以降）。Visual Studio Installerで「C++によるデスクトップ開発」を選びます。</li>
+<li><strong>Windows SDK 10.0.26100.0</strong>。同じ画面の「個別のコンポーネント」から選べます。</li>
+<li><strong>NVIDIAドライバー</strong>（R620以降）。</li>
+<li><strong>PIX</strong>（2612.02以降）。使い始めるのは第5章です。</li>
+</ol>
+<p>ドライバーの版は、PowerShellで確かめられます。</p>
+<pre class="out"><code>nvidia-smi --query-gpu=name,driver_version --format=csv,noheader</code></pre>
+<p>結果を次の表に記録してください。入力した内容は、このブラウザーの中にだけ保存されます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>筆者の環境</th><th>あなたの環境</th></tr>
+<tr><td>Windows</td><td>26H2（26300.10253）</td><td><input aria-label="Windowsの版" data-save="os"></td></tr>
+<tr><td>GPU</td><td>GeForce RTX 3080 Ti</td><td><input aria-label="GPU" data-save="gpu"></td></tr>
+<tr><td>ドライバー</td><td>621.47</td><td><input aria-label="ドライバーの版" data-save="driver"></td></tr>
+<tr><td>Visual Studio</td><td>18.13</td><td><input aria-label="Visual Studioの版" data-save="vs"></td></tr>
+<tr><td>PIX</td><td>2612.15</td><td><input aria-label="PIXの版" data-save="pix"></td></tr>
+</table></div>
+
+<h3 id="folders">3.2 フォルダーの構成</h3>
+<p>完成すると、次の形になります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 262" role="img" aria-labelledby="f4t"><title id="f4t">codeフォルダーの下に共通ファイル2つとch01フォルダーがあり、ch01は共通ファイルを参照する</title>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="28" class="b m">code\</text>
+<rect class="hot" x="40" y="42" width="270" height="40" rx="5"/><text x="54" y="67" class="m">Directory.Packages.props</text><text x="330" y="67" class="t">NuGetの版（全章で共有）</text>
+<rect class="hot" x="40" y="92" width="270" height="40" rx="5"/><text x="54" y="117" class="m">Common.props</text><text x="330" y="117" class="t">コンパイルの共通設定（全章で共有）</text>
+<rect class="box" x="40" y="148" width="270" height="104" rx="5"/><text x="54" y="170" class="b m">ch01\</text><text x="74" y="192" class="m">Renderer.slnx</text><text x="74" y="214" class="m">Renderer.vcxproj</text><text x="74" y="236" class="m">main.cpp</text>
+<path class="ar" marker-end="url(#a4)" d="M40 209H16V112H38"/><path class="ar" marker-end="url(#a4)" d="M16 112V62H38"/><text x="330" y="205" class="t">章ごとに独立。ほかの章には依存しない</text>
+</svg></div><figcaption>図1-4 矢印は参照の向きです。共有するのは設定ファイル2つだけです。第2章は ch02 フォルダーになります。</figcaption></figure>
+<p>全章でプロジェクト名を<code>Renderer</code>にそろえます。章ごとの差が、中身の違いだけになるからです。</p>
+
+<h3 id="step1">3.3 ステップ1: C++23の空のアプリ</h3>
+<p>まず、D3D12なしでビルドできる状態を作ります。最初のファイルは、全章で使うコンパイルの設定です。</p>
+<!--code /Common.props-->
+<p>値を選んだ理由は次のとおりです。</p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>理由</th></tr>
+<tr><td><code>OutDir</code> / <code>IntDir</code></td><td>生成物を章のフォルダーの中に閉じ込めます。ほかの章と混ざりません</td></tr>
+<tr><td><code>stdcpp23</code></td><td><code>/std:c++23</code>に当たります。<code>latest</code>は、VSの更新で意味が変わるので使いません</td></tr>
+<tr><td><code>Level4</code>と<code>TreatWarningAsError</code></td><td>警告を残さないためです。GPUの不具合は追いにくいので、CPU側の疑いを先に減らします</td></tr>
+<tr><td><code>/utf-8</code></td><td>ソースと実行時の文字列を、どちらもUTF-8にします。日本語の表示が崩れません</td></tr>
+<tr><td><code>NOMINMAX</code></td><td><code>windows.h</code>が<code>min</code>と<code>max</code>をマクロとして定義するのを防ぎます。<code>std::min</code>と衝突するためです</td></tr>
+<tr><td><code>Console</code></td><td>ログを読めるよう、コンソールを残します。第2章で作るウィンドウとも共存できます</td></tr>
+</table></div>
+<p>次に、ソリューションとプロジェクトを作ります。x64だけを対象にします。</p>
+<!--code step1/Renderer.slnx-->
+<!--code step1/Renderer.vcxproj-->
+<p><code>Common.props</code>を読み込む位置に注意してください。<code>Microsoft.Cpp.props</code>が既定値を入れるので、その<strong>後</strong>で上書きします。</p>
+<p>最後に、本体です。使っているコンパイラーと規格を表示します。</p>
+<!--code step1/main.cpp-->
+<p>「Developer PowerShell for VS」を開き、<code>code\ch01</code>でビルドして実行します。</p>
+<pre class="out"><code>msbuild Renderer.slnx -restore -p:Configuration=Debug -p:Platform=x64
+.\bin\Debug\Renderer.exe</code></pre>
+<p>筆者の環境では、次のように表示されました。</p>
+<pre class="out"><code>_MSC_VER      : 1952
+_MSVC_LANG    : 202302</code></pre>
+<p><code>_MSVC_LANG</code>が202302なら、C++23で動いています。Visual Studioで<code>Renderer.slnx</code>を開き、F5で実行しても構いません。 <span class="tag no">未確認</span></p>
+
+<h3 id="step2">3.4 ステップ2: ヘッダーを固定する</h3>
+<p>Agility SDKは、NuGetのパッケージとして配布されています。版は、全章で共有する1つのファイルに書きます。</p>
+<!--code /Directory.Packages.props-->
+<p>これはNuGetの集中パッケージ管理（Central Package Management）という仕組みです。ビルド時に親フォルダーをさかのぼって探すので、どの章からも見つかります。 <span class="tag">仕様</span></p>
+<p>版を<code>[1.621.0]</code>と角かっこで囲むのは、「ちょうどこの版」という意味です。かっこがないと「この版以上」の意味になります。</p>
+<p>プロジェクトからは、名前だけで参照します。版は書きません。</p>
+<!--code step2/Renderer.vcxproj-->
+<p>パッケージに入っている設定が、2つの仕事をします。1つは、<code>d3d12.h</code>の検索先の追加です。もう1つは、DLLを出力先の<code>D3D12</code>フォルダーへ複製することです。</p>
+<p>ここで疑問が生まれます。Windows SDKにも<code>d3d12.h</code>があります。どちらが使われるのでしょうか。推測で済ませず、コンパイラーに確かめさせます。</p>
+<!--code step2/main.cpp-->
+<p><code>static_assert</code>は、条件が偽ならコンパイルを止めます。Windows SDK 10.0.26100.0の<code>D3D12_SDK_VERSION</code>は616でした。間違ったヘッダーを読めば、必ずここで止まります。 <span class="tag">測定</span></p>
+<p>同じ手順でビルドすると、出力に<code>Agility SDK   : 1.621.x</code>が加わります。<code>bin\Debug\D3D12</code>には、<code>D3D12Core.dll</code>と<code>D3D12SDKLayers.dll</code>ができています。後者はデバッグレイヤーで、第3章で使います。</p>
+
+<h3 id="step3">3.5 ステップ3: ランタイムを固定する</h3>
+<p>まだ、同梱したDLLは使われていません。ローダーに希望を伝え、本当に読み込まれたかを確かめます。まず、<code>d3d12.lib</code>をリンクします。</p>
+<!--code step3/Renderer.vcxproj-->
+<p><code>main.cpp</code>は次のとおりです。これがこの章の完成形です。</p>
+<!--code step3/main.cpp-->
+<p>要点を順に説明します。</p>
+<h4>2つの値を公開する</h4>
+<p><code>extern "C"</code>は、C++の名前修飾を防ぎます。ローダーは<code>D3D12SDKVersion</code>という名前そのもので探すからです。</p>
+<p>2つ目の<code>extern</code>も必要です。C++の<code>const</code>変数は、そのままではファイルの外から見えません。</p>
+<p>版には<code>621</code>と直接書かず、<code>D3D12_SDK_VERSION</code>を使います。ヘッダーとDLLは同じパッケージから来るので、パッケージを更新しても食い違いません。</p>
+<h4>デバイスを作らずに確かめる</h4>
+<p><code>D3D12CreateDevice</code>は、本来はデバイス（device）を作る関数です。デバイスは、GPUを使う窓口になるオブジェクトです。詳しくは第3章で説明します。</p>
+<p>ここでは最後の引数に<code>nullptr</code>を渡しています。すると、作れるかどうかだけを調べます。成功時の値は<code>S_OK</code>ではなく、<code>S_FALSE</code>（値は1）です。 <span class="tag">仕様</span></p>
+<p>残りの引数は次のように選びました。</p>
+<ul>
+<li>第1引数の<code>nullptr</code>は「既定のGPU」の意味です。GPUの選び方は第3章で扱います。</li>
+<li><code>D3D_FEATURE_LEVEL_12_0</code>は、GPUに求める機能の水準です。この章では、D3D12の世代の機能を持つことだけを求めます。</li>
+</ul>
+<h4>HRESULTを検査する</h4>
+<p>WindowsのAPIの多くは、成否を<code>HRESULT</code>という32ビットの値で返します。判定には<code>FAILED</code>マクロを使います。<code>hr != S_OK</code>と比べてはいけません。今回の<code>S_FALSE</code>のような成功を、失敗と誤るからです。</p>
+<p>失敗したら、ファイル名、行番号、値を表示します。この3つがあれば、原因を調べ始められます。</p>
+
+<h2 id="observe">4. 観測: 本当に固定できたか</h2>
+
+<h3 id="observe-output">4.1 プログラムの出力で確かめる</h3>
+<p>出力の5行目を見てください。</p>
+<ul>
+<li>自分の<code>bin\Debug\D3D12</code>にあるパスなら、同梱したランタイムが使われています。</li>
+<li><code>C:\WINDOWS\SYSTEM32</code>なら、Windowsのランタイムが使われています。</li>
+</ul>
+<p>4行目の<code>d3d12.dll</code>は、いつでも<code>SYSTEM32</code>です。ローダーはWindowsの一部なので、これが正しい状態です。</p>
+
+<h3 id="observe-modules">4.2 デバッガーで確かめる</h3>
+<p><span class="tag no">未確認</span> 画面の操作は、あなたの環境で確かめてください。</p>
+<ol>
+<li>Visual Studioで、<code>main.cpp</code>の<code>if (FAILED(hr))</code>の行にブレークポイントを置きます。</li>
+<li>F5で実行し、止まったら「デバッグ」→「ウィンドウ」→「モジュール」を開きます。</li>
+<li><code>D3D12Core.dll</code>のパスとバージョンを見ます。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>期待する内容</th><th>あなたの結果</th></tr>
+<tr><td><code>d3d12.dll</code>のパス</td><td><code>System32</code>の下</td><td><input aria-label="d3d12.dllのパス" data-save="mod-loader"></td></tr>
+<tr><td><code>D3D12Core.dll</code>のパス</td><td><code>bin\Debug\D3D12</code>の下</td><td><input aria-label="D3D12Core.dllのパス" data-save="mod-core"></td></tr>
+<tr><td><code>D3D12Core.dll</code>の版</td><td>1.621で始まる</td><td><input aria-label="D3D12Core.dllの版" data-save="mod-ver"></td></tr>
+<tr><td>GPUメーカーのDLL</td><td><code>nv</code>で始まるDLLがあるか</td><td><input aria-label="ドライバーのDLL" data-save="mod-umd"></td></tr>
+</table></div>
+
+<h3 id="observe-exports">4.3 公開した値を確かめる</h3>
+<p>EXEが何を公開しているかは、<code>dumpbin</code>で分かります。Developer PowerShellで実行します。</p>
+<pre class="out"><code>dumpbin /nologo /exports .\bin\Debug\Renderer.exe</code></pre>
+<p>筆者の環境では、一覧に次の2行がありました。左の数値はビルドのたびに変わります。</p>
+<pre class="out"><code>1    0 001BE000 D3D12SDKPath = D3D12SDKPath
+2    1 00179DB0 D3D12SDKVersion = D3D12SDKVersion</code></pre>
+
+<h3 id="observe-pix">4.4 PIXをまだ使わない理由</h3>
+<p>PIXは、GPUへ送った仕事を記録して調べる道具です。この章のアプリは、GPUに仕事を送りません。記録するものがないので、使い始めるのは第5章にします。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>正しく動くときの表示だけでは、間違えたときに気付けません。1つずつ壊し、症状を覚えましょう。以下はすべて、筆者が実際に試した結果です。</p>
+<p>実験が終わったら、必ず元に戻してください。</p>
+
+<h3 id="break-silent">5.1 公開をやめる: 静かに失敗する</h3>
+<p>2つの変数から<code>extern "C" __declspec(dllexport)</code>を消し、<code>extern const</code>だけにします。</p>
+<pre class="out"><code>Agility SDK   : 1.621.x
+d3d12.dll     : C:\WINDOWS\SYSTEM32\d3d12.dll
+D3D12Core.dll : C:\WINDOWS\SYSTEM32\D3D12Core.dll
+D3D12の初期化 : 可能 (HRESULT=0x00000001)</code></pre>
+<div class="warn"><p><strong>この失敗が最も危険です。</strong>エラーは出ず、初期化も成功します。「Agility SDK」の行には、正しいときと同じ「1.621.x」が表示されます。それでも、使われているのはWindowsのランタイムです。</p><p>この行が示すのは、ビルドに使ったヘッダーの版だからです。実行時にどちらが使われたかは、DLLのパスを見て判断します。</p></div>
+
+<h3 id="break-invalid">5.2 約束を破る: 3通りの原因で同じエラー</h3>
+<p>次の3つを、別々に試します。</p>
+<ol>
+<li><code>bin\Debug\D3D12</code>フォルダーを削除して、EXEを直接実行する</li>
+<li><code>D3D12SDKPath</code>を<code>".\\NoSuchFolder\\"</code>に変える</li>
+<li><code>D3D12SDKVersion</code>を<code>620</code>に変える</li>
+</ol>
+<p>どれも、同じ失敗になりました。</p>
+<pre class="out"><code>D3D12Core.dll : (読み込まれていません)
+…\main.cpp(60): D3D12CreateDevice HRESULT=0x887E0003</code></pre>
+<p>この値は、Windows SDKの<code>winerror.h</code>で<code>D3D12_ERROR_INVALID_REDIST</code>と定義されています。「EXEのSDKの版の設定が不正」という意味です。</p>
+<p>5.1節との違いに注目してください。希望を<strong>伝えない</strong>と、Windows版に切り替わります。希望を<strong>間違えて伝える</strong>と、失敗します。こちらは黙って別の版に替えたりはしません。</p>
+
+<h3 id="break-package">5.3 パッケージの指定を壊す</h3>
+<p><code>Renderer.vcxproj</code>から<code>PackageReference</code>の行を消すと、ビルドが止まります。</p>
+<pre class="out"><code>main.cpp(10,33): error C2338: static assertion failed: 'Agility SDK 1.621のヘッダーが使われていません'</code></pre>
+<p>Windows SDKの<code>d3d12.h</code>が代わりに使われ、<code>static_assert</code>が見つけました。この1行がなければ、ビルドは通っていたかもしれません。</p>
+<p>今度は、<code>Directory.Packages.props</code>に載っていないパッケージ名を参照します。筆者は、名前を<code>Microsoft.Direct3D.DXC</code>に変えました。</p>
+<pre class="out"><code>error NU1010: 次の PackageReference 項目では、対応する PackageVersion 項目を定義していません: Microsoft.Direct3D.DXC。</code></pre>
+<p>版の書き忘れは、ビルドの前に見つかります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 同梱しても、完全には固定できない</summary>
+<p>図1-2の3つ目の条件を思い出してください。Windowsのランタイムのほうが新しければ、そちらが使われます。 <span class="tag">仕様</span></p>
+<p>つまり、Agility SDKが約束するのは「<strong>この版以上</strong>」です。数年後の新しいWindowsでは、同じEXEでも<code>SYSTEM32</code>のランタイムで動くことがあります。</p>
+<p>そのとき5行目のパスが<code>SYSTEM32</code>でも、設定の間違いとは限りません。だからこそ、本書のアプリはパスを表示し続けます。不具合の報告を受けたとき、最初に見る情報の1つになります。</p>
+</details>
+
+<details class="deep"><summary>6.2 ドライバーから見たランタイムの更新</summary>
+<p>Agility SDKで替えられるのは、ランタイムだけです。図1-1のUMDとKMDは、利用者のPCに入っているものを使います。</p>
+<p>新しい機能を使うには、多くの場合、次の3つがそろう必要があります。</p>
+<ol>
+<li>ランタイムが対応している（Agility SDKで解決できる）</li>
+<li>ドライバーが対応している（利用者の更新が必要）</li>
+<li>GPUが対応している（買い替えるしかない）</li>
+</ol>
+<p>筆者は本書の準備中に、この違いを体験しました。Agility SDKを1.621に固定したまま、ドライバーだけを617.42から621.47へ更新したところ、DirectX Dump Filesのドライバー対応が「なし」から「あり」に変わったのです。 <span class="tag">測定</span></p>
+<p>そのため、版を調べるだけでは足りません。機能ごとに、使えるかを実行時に問い合わせます。その方法は第3章で扱います。</p>
+</details>
+
+<details class="deep"><summary>6.3 GPUの世代による差</summary>
+<p>この章の内容に、Turing、Ampere、Ada、Blackwellによる違いはありません。ローダーがランタイムを選ぶ処理は、CPUの上だけで終わるからです。</p>
+<p>ただし、<code>D3D_FEATURE_LEVEL_12_0</code>に対応しないGPUでは、最後の行が失敗します。本書が前提とするTuring以降なら、問題になりません。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>章ごとの<code>packages.config</code></td><td>昔からある方式で、情報が多い</td><td>版の番号が57章に散らばる</td></tr>
+<tr><td>vcpkg</td><td>C++のライブラリが豊富</td><td>本書は外部ライブラリをほとんど使わない。導入の手順が1つ増える</td></tr>
+<tr><td>DLLとヘッダーを手で置く</td><td>仕組みが最も単純</td><td>片方だけを更新する事故が起きやすい。2.4節の問題そのもの</td></tr>
+<tr><td>CMake</td><td>差分が読みやすく、他のOSでも使える</td><td>D3D12はWindows専用。覚えることが増える</td></tr>
+<tr><td><code>.def</code>ファイルでの公開</td><td>ソースを汚さない</td><td>値の定義と公開が2つのファイルに分かれる</td></tr>
+</table></div>
+<p>採用した方式にも欠点があります。<code>ch01</code>フォルダーだけを別の場所へ写すと、共通の2ファイルが見つからずビルドできません。写すときは、<code>code</code>フォルダーの構成を保ってください。</p>
+</details>
+
+<details class="deep"><summary>6.5 配布するときの注意</summary>
+<p>アプリを配布するときは、<code>D3D12Core.dll</code>を同じフォルダー構成で含めます。一方、<code>D3D12SDKLayers.dll</code>は開発用なので外します。 <span class="tag">仕様</span></p>
+<p>DLLをEXEと同じフォルダーに直接置くのは避けます。Microsoftは、版の食い違いを防ぐため、<code>D3D12</code>のような専用のフォルダーを勧めています。 <span class="tag">仕様</span></p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>_MSVC_LANG</code>が202302と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>D3D12Core.dll</code>のパスが、自分の<code>D3D12</code>フォルダーを指している</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>公開をやめる実験で、パスが<code>SYSTEM32</code>に変わるのを見た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>ローダー、ランタイム、UMDの役割の違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>ヘッダーの版とDLLの版が別ものである理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>HRESULT=0x887E0003</td><td>DLLがない、パスが違う、版の番号が違う、のどれか</td><td><code>bin\Debug\D3D12\D3D12Core.dll</code>があるかを見る。次に公開した2つの値を見る</td></tr>
+<tr><td>初期化は成功するが、パスが<code>SYSTEM32</code></td><td>値が公開されていない。またはWindows版のほうが新しい</td><td>4.3節の<code>dumpbin</code>で、2つの名前があるかを見る</td></tr>
+<tr><td>C2338で止まる</td><td>Windows SDKの<code>d3d12.h</code>が使われている</td><td><code>PackageReference</code>があるか、復元が成功したかを見る</td></tr>
+<tr><td>NU1010で止まる</td><td>版が<code>Directory.Packages.props</code>にない</td><td>パッケージ名のつづりが、2つのファイルで一致するかを見る</td></tr>
+<tr><td><code>d3d12.h</code>の<code>D3D12_SDK_VERSION</code>が変わらない</td><td>パッケージが復元されていない</td><td><code>msbuild</code>に<code>-restore</code>を付けたかを見る</td></tr>
+<tr><td>v145のビルドツールが見つからない</td><td>C++の開発環境が入っていない</td><td>Visual Studio Installerで「C++によるデスクトップ開発」を見る</td></tr>
+</table></div>
+<p>表の下2行は、筆者が再現して確かめたものではありません。 <span class="tag no">未確認</span></p>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>D3D12の呼び出しは、ローダー、ランタイム、UMD、カーネル、KMDを通ってGPUに届きます。</li>
+<li>アプリの作者が版を決められるのは、自分のコードとランタイムです。残りは記録します。</li>
+<li>Agility SDKを使うには、EXEから2つの値を公開します。伝え忘れてもエラーは出ません。</li>
+<li>ビルド時の版は<code>static_assert</code>で、実行時の版はDLLのパスで確かめます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>土台ができました。次の第2章では、絵を表示する場所になるウィンドウを作ります。あわせて、アプリが動き続けるための仕組みである、メッセージループを学びます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/">Getting Started with the Agility SDK</a>（Microsoft）: ローダーの動作、公開する2つの値、配布の注意</li>
+<li><a href="https://devblogs.microsoft.com/directx/directx12agility/">DirectX 12 Agility SDK Downloads</a>（Microsoft）: 版の一覧</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice">D3D12CreateDevice</a>（Microsoft Learn）: <code>nullptr</code>を渡したときの戻り値</li>
+<li><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/windows-vista-and-later-display-driver-model-architecture">WDDM Architecture</a>（Microsoft Learn）: UMD、Dxgkrnl、KMDの役割</li>
+<li><a href="https://learn.microsoft.com/en-us/nuget/consume-packages/central-package-management">Central Package Management</a>（Microsoft Learn）: 版の一元管理</li>
+<li><a href="https://learn.microsoft.com/en-us/nuget/concepts/package-versioning">Package versioning</a>（Microsoft Learn）: 角かっこによる版の指定</li>
+</ul>

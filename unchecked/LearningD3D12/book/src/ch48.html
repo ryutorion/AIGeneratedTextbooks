@@ -1,0 +1,557 @@
+<header>
+<h1>第48章 Aftermathと3つの手法の比較</h1>
+<p class="lead">NVIDIA専用の解析ツール、Nsight Aftermathを組み込みます。DRED、DirectX Dump Files、Aftermathを比べ、どの場面でどれを使うかを決めます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>引数<code>aftermath</code>を付けると、Nsight Aftermathが有効になります。</li>
+<li>GPUが止まったとき、<code>.nv-gpudmp</code>が保存されます。</li>
+<li>AftermathとDump Filesを、同時に設定できないことを確かめます。</li>
+<li>3つの手法を、分かること、手間、対応環境で使い分けられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch46.html">第46章</a>。コードは<a href="ch47.html">第47章</a>の続きです。</p>
+<div class="warn"><p>4.3節の演習は、<strong>GPUを止めます</strong>。画面が数秒消え、ほかのアプリの作業内容が失われることがあります。始める前に、作業中のデータをすべて保存してください。</p></div>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜2と完成コードの、DebugとRelease。SDKのない状態でのビルド。単体テスト97個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>引数<code>aftermath</code>での起動、描画、終了。デバッグレイヤーとGPU-Based Validationの警告は0件</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>GPUを止めたときに、<code>.nv-gpudmp</code>が作られること</strong>。TDRを起こすため、著者は実行していません。Nsight Graphicsの画面も、あなたの環境で確かめてください</td></tr>
+</table></div>
+
+<h3 id="sdk">SDKを用意する</h3>
+<p><a href="https://developer.nvidia.com/nsight-aftermath">NVIDIAのページ</a>から、Windows x64版のSDKを取得します。本書は2026.3.0.26197で確認しました。中身を<code>code\external\aftermath</code>に置き、<code>include</code>フォルダーが直下に来るようにします。</p>
+<p>利用条件は、SDKの<code>LICENSE</code>にあります。組み込んだアプリを配る前に、必ず読んでください。<strong>SDKがなくても、この章のコードはビルドできます。</strong> その場合、Aftermathの関数は何もしません。</p>
+
+<h2 id="concept">2. 概念: ドライバー自身が書く記録</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>Dump Filesは、どのGPUでも使える共通の形です。一方で、NVIDIAのドライバーだけが知っている情報を、もっと細かく見たいことがあります。Aftermathは、そのための専用の道です。</p>
+
+<h3 id="how">2.2 仕組み</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 180" role="img" aria-labelledby="f1t"><title id="f1t">Aftermathの流れ</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="hot" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="36" y="40" class="t">有効にする</text>
+<text x="30" y="58" class="t">デバイスの前</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="hot" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="190" y="40" class="t">初期化</text>
+<text x="172" y="58" class="t">デバイスの後</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="320" y="40" class="t">目印を置く</text>
+<text x="308" y="58" class="t">コマンドリスト</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="458" y="40" class="t">GPUが止まる</text>
+<text x="486" y="58" class="t">　</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="598" y="40" class="t">ドライバーが</text>
+<text x="598" y="58" class="t">状態を集める</text>
+<path class="ar" marker-end="url(#a1)" d="M634 74V90H66V104"/>
+<rect class="hot" x="8" y="106" width="116" height="60" rx="5"/>
+<text x="36" y="132" class="t">受け取って</text>
+<text x="42" y="150" class="t">保存する</text>
+<path class="ar" marker-end="url(#a1)" d="M124 136H148"/>
+<rect class="box" x="150" y="106" width="116" height="60" rx="5"/>
+<text x="188" y="132" class="t">Nsight</text>
+<text x="182" y="150" class="t">Graphics</text>
+</svg></div><figcaption>図48-1 色の付いた段は、アプリの仕事です。記録の中身は、ドライバーが書きます。</figcaption></figure>
+<p>順番が大事です。<code>EnableGpuCrashDumps</code>は<strong>デバイスを作る前</strong>、<code>DX12_Initialize</code>は<strong>作った後</strong>に呼びます。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h3 id="marker">2.3 目印</h3>
+<div class="scroll"><table>
+<tr><th>種類</th><th>置く相手</th><th>読む道具</th></tr>
+<tr><td>PIXの目印</td><td>コマンドリスト</td><td>PIX、Dump Files、DRED</td></tr>
+<tr><td>Aftermathの目印</td><td>コマンドリストごとの「文脈」</td><td>Nsight Graphicsのクラッシュの画面</td></tr>
+</table></div>
+<p>Aftermathの目印は、GPUの処理がそこまで進んだことを記録します。どこまで終わったかを、アプリが決めた区切りで追えます。</p>
+
+<h3 id="shader">2.4 シェーダーとの対応付け</h3>
+<p>止まった命令からHLSLの行へ戻すには、3つの対応が要ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">命令からHLSLへ</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="38" y="40" class="t">GPUの命令</text>
+<text x="54" y="58" class="t">番地</text>
+<path class="ar" marker-end="url(#a2)" d="M124 44H148"/>
+<rect class="hot" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="172" y="40" class="t">ドライバーの</text>
+<text x="190" y="58" class="t">対応表</text>
+<path class="ar" marker-end="url(#a2)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="337" y="40" class="t">DXIL</text>
+<text x="350" y="58" class="t"></text>
+<path class="ar" marker-end="url(#a2)" d="M408 44H432"/>
+<rect class="hot" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="463" y="40" class="t">.csoとPDB</text>
+<text x="492" y="58" class="t"></text>
+<path class="ar" marker-end="url(#a2)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="609" y="40" class="t">HLSLの行</text>
+<text x="634" y="58" class="t"></text>
+</svg></div><figcaption>図48-2 左から順に戻します。1つ目の対応表は、ドライバーが作ります。</figcaption></figure>
+<p><code>GenerateShaderDebugInfo</code>を付けると、ドライバーが1つ目の表を作ります。R615以降のドライバーは、必要な分を<code>.nv-gpudmp</code>の中に入れます。それより前は、別のコールバックで受け取り、自分で保存しなければなりません。 <span class="tag">NVIDIA公開情報</span> 本書の環境は621.47なので、コールバックを省きました。</p>
+<p>残りは、本書のビルドが作った<code>.cso</code>とPDBです。Nsight Graphicsに、フォルダーの場所を教えます。<code>-Zs</code>で作る小さなPDBは、行の対応付けには使えません。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>D3D12の標準ではなく、NVIDIAのライブラリの関数</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ドライバーが、目印とリソースを覚え、止まったときに集める</td></tr>
+<tr><td>GPU</td><td>Turing以降で、すべての情報が得られる</td></tr>
+<tr><td>観測</td><td>Nsight Graphicsで開く</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch47</code>を<code>code\ch48</code>へ複製して始めます。次の227個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない227個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 始めて、受け取る</h3>
+<!--code step1/Aftermath.h-->
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<h4>ライブラリの扱い</h4>
+<ul>
+<li><strong>あるときだけ組み込む。</strong> <code>Exists</code>でフォルダーを調べ、<code>USE_AFTERMATH</code>を定義します。</li>
+<li><strong>使うときだけ読む。</strong> DLLを遅延読み込みにします。引数がなければ、DLLには触れません。</li>
+</ul>
+<h4>渡す情報は1か所に集める</h4>
+<p>記録には、アプリの状態とEXEの番号を付けます。第44章でDump Filesに渡した物と同じ関数を使います。第47章で保管したビルドも、同じ番号で探せます。</p>
+<h4>Dump Filesとは、どちらか片方だけを使う</h4>
+<p>最初は、両方を設定する設計にしました。すると、デバイスを作った直後に、次のエラーで終わりました。 <span class="tag">測定</span></p>
+<p><code>ConfigureDumpFile HRESULT=0x887A0005</code></p>
+<p><code>0x887A0005</code>は、デバイスが失われたことを表します。GPUは止まっておらず、WindowsにもTDRの記録は残りませんでした。詳しい比較は6.2節に載せます。<strong>この章のコードでは、<code>aftermath</code>を付けた回だけ、Dump Filesを使いません。</strong></p>
+<h4>終わるまで待つ</h4>
+<p>デバイスが失われたことは、記録が完成するより先に分かります。<code>GetCrashDumpStatus</code>が「完成」か「失敗」になるまで待ちます。待たずに終わると、ファイルは残りません。10秒で諦めるのは、応答しない場合に終われなくなるのを防ぐためです。</p>
+<h4>誤りを見つける設定は、付けない</h4>
+<p><code>EnableShaderErrorReporting</code>は、普段は見過ごされるシェーダーの誤りも報告します。今まで動いていたアプリが、これを付けると止まることがあります。 <span class="tag">NVIDIA公開情報</span> 調べる目的で短く使う物なので、入れませんでした。</p>
+
+<h3 id="step2">3.2 ステップ2: 目印を置く</h3>
+<!--code step2/Aftermath.h-->
+<!--code step2/Aftermath.cpp-->
+<!--code step2/RenderGraph.cpp-->
+<!--code step2/CrashDrill.cpp-->
+<p>これがこの章の完成形です。</p>
+<p>レンダーグラフ（<a href="ch30.html">第30章</a>）では、パスの名前が1か所に集まっています。1行足すだけで、すべてのパスに目印が付きます。</p>
+<p>「文脈」は、コマンドリストごとに1つ作り、使い回します。本書は複数のスレッドで記録するので、表を<code>mutex</code>で守ります。目印そのものは、守らなくてかまいません。同じリストを2つのスレッドが同時に使うことは、もともとないからです。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-on">4.1 有効になったことを確かめる</h3>
+<p><code>Renderer.exe aftermath</code>で起動します。ログに、次の行が出ます。</p>
+<p><code>Aftermath     : 有効。DirectX Dump Filesは使いません</code></p>
+<p>出ない場合は、8節の表を見てください。 あなたの環境: <input aria-label="表示" data-save="i1"></p>
+
+<h3 id="observe-cost">4.2 負荷を測る</h3>
+<p>Releaseで、垂直同期なし、周波数を固定（<code>stable</code>）して、2,000フレームを3回ずつ測りました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>CPUの記録の時間（3回）</th><th>GPUの時間（3回）</th></tr>
+<tr><td>Dump Filesだけ（いつもの起動）</td><td>0.762、0.761、0.761ミリ秒</td><td>0.788、0.797、0.789ミリ秒</td></tr>
+<tr><td>Aftermathだけ</td><td>0.763、0.761、0.761ミリ秒</td><td>0.789、0.791、0.789ミリ秒</td></tr>
+</table></div>
+<p>差は、測るたびの揺れより小さい範囲です。この本のパスは10個ほどなので、目印も少なく済みます。<strong>描画のたびに目印を置くと、結果は変わります。</strong> SDKの説明書も、目印の負荷に注意するよう求めています。</p>
+<p>あなたの環境: なし <input aria-label="時間" data-save="i2">ミリ秒、あり <input aria-label="時間" data-save="i3">ミリ秒</p>
+
+<h3 id="observe-crash">4.3 記録を開く（GPUを止める演習）</h3>
+<p>第45章の演習1を、Aftermathの付いたEXEで行います。<strong>保存を済ませてから</strong>、コンソールで実行してください。前の演習からは、5分以上空けます。</p>
+<p><code>Renderer.exe drill loop aftermath</code></p>
+<p>ログの「Aftermath     : 記録が完成」と、保存先を確かめます。Nsight Graphicsの「File &gt; Open File」で開きます。版が古いと、新しい記録は開けないことがあります。2026.3以降を用意してください。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>記録が完成したか</td><td><input aria-label="はい・いいえ" data-save="i4"></td></tr>
+<tr><td>目印に「演習」の文字があったか</td><td><input aria-label="内容" data-save="i5"></td></tr>
+<tr><td>止まったシェーダーの名前</td><td><input aria-label="名前" data-save="i6"></td></tr>
+<tr><td>HLSLの行まで戻れたか</td><td><input aria-label="はい・いいえ" data-save="i7"></td></tr>
+<tr><td>同じ回に、<code>%LOCALAPPDATA%\CrashDumps</code>へ<code>.dxdmp</code>もできたか</td><td><input aria-label="はい・いいえ" data-save="i8"></td></tr>
+</table></div>
+<p>最後の行は、7.1節の2回目の答えになります。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>どれも、GPUを止めません。</p>
+
+<h3 id="break-order">5.1 デバイスを作った後に有効にする</h3>
+<p><code>Device.cpp</code>の<code>EnableAftermath</code>を、<code>D3D12CreateDevice</code>の後へ動かします。説明書では、デバイスより前に呼ぶことになっています。どんな結果コードが出るか、または出ないかを確かめます。結果: <input aria-label="結果" data-save="i9"></p>
+<p>試した後は、元に戻してください。エラーが出なくても、止まったときに記録できる保証はありません。</p>
+
+<h3 id="break-nosdk">5.2 SDKを外す</h3>
+<p><code>external\aftermath</code>の名前を変えて、ビルドし直します。ビルドは成功し、<code>aftermath</code>を付けると「SDKなしでビルドされています」と出ます。 <span class="tag">測定</span></p>
+
+<h2 id="compare">6. 3つの手法を比べる</h2>
+
+<h3 id="compare-table">6.1 比較</h3>
+<div class="scroll"><table>
+<tr><th>項目</th><th>DRED</th><th>DirectX Dump Files</th><th>Nsight Aftermath</th></tr>
+<tr><td>作る人</td><td>Microsoft</td><td>Microsoftと各社のドライバー</td><td>NVIDIA</td></tr>
+<tr><td>対応するGPU</td><td>すべて</td><td>対応したドライバー</td><td>NVIDIAだけ</td></tr>
+<tr><td>残る物</td><td>アプリが読む構造体</td><td><code>.dxdmp</code></td><td><code>.nv-gpudmp</code></td></tr>
+<tr><td>開く道具</td><td>自作のログ</td><td>PIX</td><td>Nsight Graphics</td></tr>
+<tr><td>どこまで進んだか</td><td>命令ごと</td><td>目印やDREDの記録</td><td>目印ごと</td></tr>
+<tr><td>不正な番地</td><td>番地と、近くのリソース</td><td>番地と、リソースの履歴</td><td>番地と、リソースの履歴</td></tr>
+<tr><td>止まったシェーダー</td><td>分からない</td><td>ウェーブ、レジスタ（設定による）</td><td>ウェーブと命令</td></tr>
+<tr><td>追加のDLL</td><td>要らない</td><td>Agility SDK</td><td>Aftermathのライブラリ</td></tr>
+<tr><td>組み込みの手間</td><td>小</td><td>中</td><td>中</td></tr>
+<tr><td>配るときの条件</td><td>なし</td><td>Agility SDKの条件</td><td>NVIDIAの条件</td></tr>
+</table></div>
+
+<h3 id="compare-together">6.2 同時に使えるか</h3>
+<div class="scroll"><table>
+<tr><th>組み合わせ</th><th>分かっていること</th></tr>
+<tr><td>DREDとDump Files</td><td>使える。<code>.dxdmp</code>の中に、DREDの記録が入る <span class="tag">仕様</span></td></tr>
+<tr><td>Aftermathとデバッグレイヤー</td><td>2026.3から使える <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>AftermathとPIXの記録</td><td><strong>使えない</strong> <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>AftermathとDump Files</td><td><strong><code>ConfigureDumpFile</code>とは、同時に使えなかった</strong>（下の表） <span class="tag">測定</span></td></tr>
+<tr><td>AftermathとDRED</td><td><span class="tag">要確認</span>。同時に有効にしても、普段の描画は動いた <span class="tag">測定</span>。止まったときに、両方の記録が完成するとは確かめていない</td></tr>
+</table></div>
+<p>SDKの説明書とリリースノートを2026年12月25日に確認しましたが、最後の2行について書かれた物は見つかりませんでした。そこで、呼ぶ順番と範囲を変えて試しました。どれも、GPUに仕事を送る前の設定だけで結果が決まります。</p>
+<div class="scroll"><table>
+<tr><th>試したこと</th><th>結果（RTX 3080 Ti、ドライバー621.47） <span class="tag">測定</span></th></tr>
+<tr><td>Aftermathの初期化 → <code>ConfigureDumpFile</code></td><td><code>ConfigureDumpFile</code>でデバイスが失われた</td></tr>
+<tr><td><code>ConfigureDumpFile</code> → Aftermathの初期化</td><td><code>DX12_Initialize</code>が<code>0xBAD0000B</code>（ドライバーでの初期化に失敗）を返した。描画は続けられた</td></tr>
+<tr><td><code>ConfigureDumpFile</code>を呼ばず、コールバックだけを登録</td><td>両方とも設定でき、描画も動いた。止まったときに両方が完成するかは<span class="tag no">未確認</span></td></tr>
+</table></div>
+<p>「ドライバーのデータを集めない」設定（<code>no</code>）でも、結果は同じでした。ドライバーの中で、同じ場所を取り合っていると考えられます。 <span class="tag">測定からの推測</span> 版が変われば、結果も変わりえます。</p>
+
+<h3 id="compare-choice">6.3 使い分け</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f3t"><title id="f3t">本書の答え</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="36" y="40" class="t">デバッグレイヤー</text>
+<text x="68" y="58" class="t">とGBV</text>
+<path class="ar" marker-end="url(#a3)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="248" y="40" class="t">DRED</text>
+<text x="231" y="58" class="t">どのパスか</text>
+<path class="ar" marker-end="url(#a3)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="406" y="40" class="t">Dump Files</text>
+<text x="409" y="58" class="t">標準の記録</text>
+<path class="ar" marker-end="url(#a3)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="587" y="40" class="t">Aftermath</text>
+<text x="572" y="58" class="t">NVIDIAだけの謎</text>
+</svg></div><figcaption>図48-3 左から順に試します。先の物で原因が分かれば、次へ進む必要はありません。</figcaption></figure>
+<ul>
+<li><strong>開発中</strong>: デバッグレイヤーとDREDを、いつも有効にします。</li>
+<li><strong>配った後</strong>: Dump Filesを標準にします。どの会社のGPUでも、同じ道具で開けるからです。</li>
+<li><strong>NVIDIAだけで起きる問題</strong>: Aftermathを、その利用者にだけ有効にしてもらいます。</li>
+</ul>
+<p>常にAftermathも使わない理由は、3つあります。対応するGPUが限られること、記録の種類が増えて分類の手間が2倍になること、Dump Filesと同時に設定できないことです。</p>
+
+<h2 id="deep">7. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>7.1 コールバックだけなら、併用できるのか</summary>
+<p>6.2節で、<code>ConfigureDumpFile</code>を呼ばない組み合わせは、設定まで成功しました。GPUが止まったときに、両方の記録が完成するかは分かりません。</p>
+<p>GPUが止まったとき、集められる情報は、1つのGPUの1回の状態です。同時に頼まれたドライバーが、両方に答えるのか、片方だけなのかは、外からは見えません。確かめるなら、次の3回を比べます。</p>
+<ol>
+<li>Dump Filesだけ</li>
+<li>Aftermathだけ</li>
+<li>Aftermathと、<code>ConfigureDumpFile</code>を呼ばないDump Files</li>
+</ol>
+<p>3で片方が欠けたり、情報が減ったりすれば、併用は避けるべきです。<strong>どの回もGPUを止めます。</strong> 保存を済ませ、5分以上ずつ空けてください。</p>
+<div class="scroll"><table>
+<tr><th>回</th><th><code>.dxdmp</code>の大きさ</th><th><code>.nv-gpudmp</code>の大きさ</th><th>気づいたこと</th></tr>
+<tr><td>1</td><td><input aria-label="大きさ" data-save="i10"></td><td>-</td><td><input aria-label="内容" data-save="i11"></td></tr>
+<tr><td>2</td><td><input aria-label="大きさ" data-save="i12"></td><td><input aria-label="大きさ" data-save="i13"></td><td><input aria-label="内容" data-save="i14"></td></tr>
+<tr><td>3</td><td><input aria-label="大きさ" data-save="i15"></td><td><input aria-label="大きさ" data-save="i16"></td><td><input aria-label="内容" data-save="i17"></td></tr>
+</table></div>
+<p>2の行にも<code>.dxdmp</code>の欄があるのは、アプリが何も設定しなくても、Windowsが作る場合があるためです。結果は、ドライバーの版と一緒に記録します。</p>
+</details>
+
+<details class="deep"><summary>7.2 目印の、2つの渡し方</summary>
+<p><code>SetEventMarker</code>は、大きさに0を渡すと、文字を写さずに、番地だけを覚えます。止まった後で、アプリが番地から文字を探して返します。</p>
+<div class="scroll"><table>
+<tr><th>渡し方</th><th>利点</th><th>欠点</th></tr>
+<tr><td>写す（本書）</td><td>簡単。文字の寿命を考えなくてよい</td><td>目印のたびに、写す時間がかかる</td></tr>
+<tr><td>番地だけ</td><td>速い</td><td>止まるまで、文字を残しておく仕組みが要る</td></tr>
+</table></div>
+<p>本書の目印は、1フレームに数十個です。写しても、時間は目立ちません。描画ごとに何万個も置くなら、番地だけの方法に変えます。</p>
+</details>
+
+<details class="deep"><summary>7.3 呼び出し履歴を集めない理由</summary>
+<p><code>CallStackCapturing</code>を付けると、描画の命令ごとに、CPUの呼び出し履歴を自動で残せます。便利ですが、時間がかかります。また、EXEのある場所が記録に入ります。利用者の名前が、フォルダーの名前に含まれることがあります。配るアプリでは、使わないほうが安全です。</p>
+<p>NVIDIAの指針でも、すべてを有効にするのは、利用者が選んだ「診断モード」だけにすることを勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+</details>
+
+<h2 id="checklist">8. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>SDKの利用条件を読んだ</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>aftermath</code>を付けて起動し、「有効」と出た</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>SDKがなくてもビルドできることを確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>負荷を測り、普段から使うかどうかを決めた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>3つの手法の使い分けを、自分の言葉で説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>（演習をした場合）<code>.nv-gpudmp</code>を開き、止まった場所を見つけた</span></label></li>
+</ul>
+
+<h2 id="trouble">9. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「SDKなしでビルドされています」</td><td>フォルダーの場所が違う</td><td><code>external\aftermath\include\GFSDK_Aftermath.h</code>があるか</td></tr>
+<tr><td>起動時に<code>0x887A0005</code>で終わる</td><td>Dump Filesも同時に設定した</td><td><code>StartDumpFile</code>を呼んでいないか</td></tr>
+<tr><td>結果コードが出て、有効にならない</td><td>NVIDIA以外のGPU、古いドライバー、PIXが動作中</td><td>ログの8桁の値を、<code>GFSDK_Aftermath_Defines.h</code>で探す</td></tr>
+<tr><td>起動時にDLLが見つからない</td><td>DLLがEXEの隣にない</td><td>出力フォルダーの<code>GFSDK_Aftermath_Lib.x64.dll</code></td></tr>
+<tr><td>記録はできたが、目印がない</td><td>目印を置く前に止まった</td><td>DREDの、最後に終わった命令</td></tr>
+<tr><td>HLSLの行が出ない</td><td><code>.cso</code>やPDBの場所を教えていない</td><td>Nsight Graphicsの「Search Paths」</td></tr>
+</table></div>
+
+<h2 id="summary">10. まとめ</h2>
+<ul>
+<li>Aftermathは、デバイスの前に有効にし、後に初期化します。</li>
+<li>普段はDREDとDump Filesで足ります。NVIDIAだけの問題に、Aftermathを足します。</li>
+<li>Dump Filesの設定とは、同時に使えませんでした。1回の実行で、どちらか片方を選びます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>クラッシュ解析は、ここで終わりです。第49章からは、GPUの新しい使い方に進みます。まず、番号だけでリソースを選ぶ「バインドレス」です。第46章の範囲外の番号は、そこで現実の危険になります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://developer.nvidia.com/nsight-aftermath/getting-started/release-note-v2026.3">Nsight Aftermath 2026.3 Release Notes</a>（NVIDIA）</li>
+<li><a href="https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-crash-dump-setting-up.html">How To Setup and Inspect GPU Crash Dumps</a>（NVIDIA）</li>
+<li><a href="https://docs.nvidia.com/nsight-aftermath/SDK/topics/api_usage.html">Using the Nsight Aftermath API</a>（NVIDIA）</li>
+<li>Aftermath SDK 2026.3.0.26197の<code>Readme.md</code>、ヘッダーの説明、<code>nsight-aftermath-usage-guidelines.txt</code></li>
+</ul>

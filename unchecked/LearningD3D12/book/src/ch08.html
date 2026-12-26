@@ -1,0 +1,333 @@
+<header>
+<h1>第8章 最初のコンピュート</h1>
+<p class="lead">シェーダーを、初めてGPUで動かします。GPUが計算した値をCPUで読み、「何本の列で同時に動いたのか」まで確かめます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>GPUに、各スレッドの「レーン番号」を書かせます。それをCPUで読み、表示します。</p>
+<pre class="out"><code>ウェーブ      : 対応、幅32〜32、レーンの合計 10240
+GPUの計算     : 1024個の奇数が一致 (先頭 1、末尾 2047)
+スレッド      :   0〜 31 = レーン0〜31 (幅32、ウェーブの先頭はスレッド0)
+スレッド      :  32〜 63 = レーン0〜31 (幅32、ウェーブの先頭はスレッド32)
+スレッド      :  64〜 95 = レーン0〜31 (幅32、ウェーブの先頭はスレッド64)
+スレッド      :  96〜127 = レーン0〜31 (幅32、ウェーブの先頭はスレッド96)</code></pre>
+<p>筆者の環境（RTX 3080 Ti）での実際の出力から、新しい行を抜き出しました。読み方は2.3節で説明します。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch06.html">第6章</a>（ヒープとコピー）と、<a href="ch07.html">第7章</a>（シェーダーのコンパイル）。コードは第7章の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。完成コードは、GPU-Based Validation（4.2節）を有効にしても0件です。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXのGPUキャプチャと、PIXが第7章のPDBを見つけること。画面への提示が要るので、第9章以降で確かめます</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: シェーダーを動かすのに必要なもの</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第7章で、DXILができました。しかし、これだけでは動きません。次の2つが決まっていないからです。</p>
+<ul>
+<li>シェーダーの<code>u0</code>とは、<strong>どのバッファーのことか</strong></li>
+<li>DXILを、<strong>いつGPU専用の命令に変えるのか</strong></li>
+</ul>
+<p>この2つを受け持つのが、ルートシグネチャとPSOです。</p>
+
+<h3 id="binding">2.2 ルートシグネチャとPSO</h3>
+<p><strong>ルートシグネチャ（root signature）</strong>は、シェーダーに渡すものの一覧です。C++でいえば、関数の引数の宣言にあたります。実際の値は、含みません。</p>
+<p>この章の引数は1つだけです。「<code>u0</code>に、書き込めるバッファーのアドレスを受け取る」と宣言します。</p>
+<p>シェーダーが書き込めるリソースの見せ方を、<strong>UAV（unordered access view）</strong>と呼びます。直訳は「順序のないアクセス」です。たくさんのスレッドが、順序を決めずに読み書きできます。<code>u0</code>の<code>u</code>は、UAVの印です。</p>
+<p><strong>PSO（pipeline state object、パイプラインステートオブジェクト）</strong>は、シェーダーとルートシグネチャを組にして、実行できる形にしたものです。作るときに、ドライバーがDXILをGPU専用の命令に変えます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 280" role="img" aria-labelledby="f1t"><title id="f1t">準備では、DXILとルートシグネチャからPSOを作る。記録では、ルートシグネチャ、PSO、バッファーのアドレスを設定してからDispatchを記録する</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="24" class="b">準備（1回だけ）</text><text x="380" y="24" class="b">コマンドリストに記録（毎回）</text>
+<path class="dash" d="M352 10V266"/>
+<rect class="box" x="20" y="46" width="150" height="54" rx="5"/><text x="34" y="70" class="b">DXIL</text><text x="34" y="89" class="t">u0に書く、という命令</text>
+<rect class="hot" x="20" y="170" width="150" height="70" rx="5"/><text x="34" y="194" class="b">ルートシグネチャ</text><text x="34" y="214" class="t">0番の引数 =</text><text x="34" y="231" class="t">u0のアドレス</text>
+<rect class="hot" x="226" y="100" width="104" height="70" rx="5"/><text x="240" y="128" class="b">PSO</text><text x="240" y="148" class="t">専用の命令</text>
+<rect class="box" x="380" y="46" width="300" height="38" rx="5"/><text x="394" y="70" class="m">SetComputeRootSignature</text>
+<rect class="box" x="380" y="98" width="300" height="38" rx="5"/><text x="394" y="122" class="m">SetPipelineState</text>
+<rect class="box" x="380" y="150" width="300" height="38" rx="5"/><text x="394" y="174" class="t">0番の引数に、バッファーのアドレスを渡す</text>
+<rect class="hot" x="380" y="212" width="300" height="38" rx="5"/><text x="394" y="236" class="m">Dispatch</text>
+<g class="ar" marker-end="url(#a1)"><path d="M170 73H198V122H224"/><path d="M170 196H198V148H224"/><path d="M530 84V96"/><path d="M530 136V148"/><path d="M530 188V210"/></g>
+</svg></div><figcaption>図8-1 シェーダーを動かすまで。宣言（左）と、実際の値（右）は別々に渡します。</figcaption></figure>
+<p>2つに分けたのは、重い準備を先に済ませるためです。命令の変換は、作成時に1回だけ行います。毎回の記録では、アドレスを渡すだけで済みます。</p>
+
+<h3 id="lanes">2.3 スレッド、グループ、ウェーブ、レーン</h3>
+<p>GPUは、同じ関数をたくさんのスレッドで動かします。スレッドの数は、2段階で決まります。</p>
+<ul>
+<li>HLSLの<code>[numthreads(64, 1, 1)]</code>: 64スレッドを、1つの<strong>グループ（thread group）</strong>にする</li>
+<li>C++の<code>Dispatch(2, 1, 1)</code>: グループを2つ動かす</li>
+</ul>
+<p>合わせて128スレッドです。3つの数は、縦・横・奥行きの指定です。画像を扱うときに便利ですが、この章では1つ目だけを使います。</p>
+<p>ここまでは、アプリが決める数です。GPUはこれを、自分の都合のよい幅に切って動かします。</p>
+<ul>
+<li><strong>ウェーブ（wave）</strong>: 一緒に動く、スレッドの束です。NVIDIAは<strong>ワープ（warp）</strong>と呼びます。</li>
+<li><strong>レーン（lane）</strong>: ウェーブの中の1本です。1つのスレッドが、1本のレーンで動きます。</li>
+</ul>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">Dispatch(2,1,1)で2つのグループができる。各グループの64スレッドは、32本ずつ2つのウェーブに分かれる</title>
+<text x="20" y="24" class="m">Dispatch(2, 1, 1)</text><text x="210" y="24" class="t">= 128スレッド</text>
+<rect class="box" x="20" y="40" width="325" height="150" rx="5"/><text x="34" y="64" class="b">グループ0</text><text x="130" y="64" class="t">スレッド 0〜63</text>
+<rect class="box" x="355" y="40" width="325" height="150" rx="5"/><text x="369" y="64" class="b">グループ1</text><text x="465" y="64" class="t">スレッド 64〜127</text>
+<rect class="hot" x="34" y="80" width="142" height="92" rx="5"/><text x="46" y="104" class="b">ウェーブ</text><text x="46" y="128" class="t">スレッド 0〜31</text><text x="46" y="152" class="t">レーン 0〜31</text>
+<rect class="hot" x="188" y="80" width="142" height="92" rx="5"/><text x="200" y="104" class="b">ウェーブ</text><text x="200" y="128" class="t">スレッド 32〜63</text><text x="200" y="152" class="t">レーン 0〜31</text>
+<rect class="hot" x="369" y="80" width="142" height="92" rx="5"/><text x="381" y="104" class="b">ウェーブ</text><text x="381" y="128" class="t">スレッド 64〜95</text><text x="381" y="152" class="t">レーン 0〜31</text>
+<rect class="hot" x="523" y="80" width="142" height="92" rx="5"/><text x="535" y="104" class="b">ウェーブ</text><text x="535" y="128" class="t">スレッド 96〜127</text><text x="535" y="152" class="t">レーン 0〜31</text>
+</svg></div><figcaption>図8-2 筆者の環境での分かれ方。グループの大きさはアプリが、ウェーブの幅はGPUが決めます。</figcaption></figure>
+<p>幅が32なのは、NVIDIAのGPUだからです。D3D12の規格としては、4から128までの2のべき乗がありえます。 <span class="tag">仕様</span> だから幅は決め打ちにせず、<code>WaveGetLaneCount()</code>で尋ねます。</p>
+<div class="note"><p>スレッドとレーンが番号順に並ぶことも、規格は約束していません。この並びは観測の結果です。 <span class="tag">測定</span></p></div>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章で起きること</th></tr>
+<tr><td>API</td><td>引数の宣言（ルートシグネチャ）、実行できる形（PSO）、グループの数（<code>Dispatch</code>）を指定する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>PSOを作るときに、シェーダーと引数の宣言が合うかを調べ、専用の命令に変える</td></tr>
+<tr><td>GPU</td><td>スレッドをウェーブに分け、SMという計算の単位に割り振って動かす（6.1節）</td></tr>
+<tr><td>観測</td><td>シェーダーが自分のレーン番号を書き、CPUで読む</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch07</code>を<code>code\ch08</code>へ複製して始めます。次の17個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない17個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shaders/Numbers.hlsl-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: ルートシグネチャとPSOを作る</h3>
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>実行して「PSO : 作成しました」と出れば成功です。ドライバーが、あなたのシェーダーをGPUの命令に変えました。</p>
+<h4>なぜバイト列に変換するのか</h4>
+<p>ルートシグネチャは、構造体から直接は作れません。<code>D3D12SerializeVersionedRootSignature</code>で、いったんバイト列にします。同じ形式はシェーダーの中にも埋め込めるため、入り口が1つにまとめられています。失敗の理由は、3つ目の引数に文字で返ります。捨てずに表示しましょう。</p>
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>VERSION_1_1</code></td><td>1.0では伝えられない「中身が変わるかどうか」を、ドライバーに伝えられる版。UAVでは、省略時の「変わりうる」が正しい指定になります</td></tr>
+<tr><td><code>PARAMETER_TYPE_UAV</code></td><td>アドレスを直接渡す方式。ディスクリプタヒープという置き場所を作らずに済みます。置き場所は第10章で説明します</td></tr>
+<tr><td><code>VISIBILITY_ALL</code></td><td>コンピュートには段階が1つしかありません。段階を分ける使い方は、第12章以降で扱います</td></tr>
+</table></div>
+
+<h3 id="step2">3.2 ステップ2: 動かして、読む</h3>
+<!--code step2/Buffer.h-->
+<!--code step2/Buffer.cpp-->
+<!--code step2/ComputeTest.h-->
+<!--code step2/ComputeTest.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>シェーダーから書くバッファーには、<code>ALLOW_UNORDERED_ACCESS</code>を付けます。UAVとして使うための許可です。VRAMに置くので、CPUからは読めません。第6章と同じように、リードバックヒープへコピーしてから読みます。</p>
+<p>記録する順番には、決まりが1つあります。引数のアドレスは、<code>SetComputeRootSignature</code>の<strong>後に</strong>渡します。宣言を替えると、前に渡した引数は無効になるためです。</p>
+<div class="warn"><p><strong>大きさは自分で守ります。</strong>アドレスだけを渡すこの方式では、GPUはバッファーの終わりを知りません。スレッドの数だけ要素があることを、必ず確かめてください。はみ出した書き込みは、ほかのデータの破壊や、デバイスの喪失につながります。</p></div>
+<p>ここで初めて、GPUの計算結果を手にしました。1,024個の奇数を、ループを1つも書かずに計算しています。</p>
+
+<h3 id="step3">3.3 ステップ3: レーン番号を書く</h3>
+<!--code step3/Shaders/Lanes.hlsl-->
+<!--code step3/ComputeTest.h-->
+<!--code step3/ComputeTest.cpp-->
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<!--code step3/DebugLayer.h-->
+<!--code step3/DebugLayer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<div class="scroll"><table>
+<tr><th>HLSLの関数</th><th>返す値</th></tr>
+<tr><td><code>WaveGetLaneIndex()</code></td><td>自分のレーン番号</td></tr>
+<tr><td><code>WaveGetLaneCount()</code></td><td>ウェーブの幅</td></tr>
+<tr><td><code>WaveReadLaneFirst(x)</code></td><td>動いているレーンのうち、番号が最も小さいレーンの<code>x</code></td></tr>
+</table></div>
+<p>3つ目は、ほかのスレッドの値を読んでいます。同じウェーブの中なら、メモリを通さずに値を渡せます。</p>
+<p><code>LaneInfo</code>は、HLSLとC++の両方で宣言しました。並びがずれると、エラーにならずに違う値が読めます。片方を変えたら、もう片方も変えてください。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-lanes">4.1 自分のGPUの幅を調べる</h3>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>ウェーブの幅</td><td>32〜32</td><td><input aria-label="ウェーブの幅" data-save="width"></td></tr>
+<tr><td>レーンの合計</td><td>10,240</td><td><input aria-label="レーンの合計" data-save="total"></td></tr>
+<tr><td>1行にまとまったスレッドの数</td><td>32</td><td><input aria-label="1行のスレッド数" data-save="row"></td></tr>
+</table></div>
+<p>10,240は、RTX 3080 Tiの「CUDAコア」の数と同じです。製品の表に載っている数は、レーンの数だったのです。</p>
+
+<h3 id="observe-gbv">4.2 GPU-Based Validationで確かめる</h3>
+<p>デバッグレイヤーは、CPUの呼び出しを調べます。シェーダーの中で何をしたかは見えません。それを調べるのが、<strong>GPU-Based Validation（GBV）</strong>です。シェーダーに検査の命令を足して動かします。 <span class="tag">仕様</span></p>
+<ol>
+<li><code>DebugLayer.h</code>の<code>UseGpuValidation</code>を<code>true</code>にする。</li>
+<li>Debugでビルドして実行する。</li>
+<li>「GPU側の検証 : 有効」と、「デバッグ警告 : 0件」を確かめる。</li>
+<li><code>false</code>に戻す。</li>
+</ol>
+<p>常に有効にしないのは、とても遅くなるためです。本書では、主要な章の終わりに実行します。</p>
+<p>万能でもありません。次の5章で、見逃す例を紹介します。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者がDebugで試した結果です。終わったら元に戻してください。</p>
+<div class="warn"><p><strong>試さないでください:</strong> <code>Dispatch</code>の数だけを増やすこと、<code>SetComputeRootUnorderedAccessView</code>を消すこと。バッファーの外や、でたらめなアドレスに書くことになり、GPUが止まるおそれがあります。筆者も実行していません。安全に試す方法は、第45章で扱います。</p></div>
+
+<h3 id="break-register">5.1 番号を食い違わせる</h3>
+<p><code>Numbers.hlsl</code>の<code>u0</code>を<code>u1</code>にします。</p>
+<pre class="out"><code>[D3D12 エラー ID=882] ID3D12Device::CreateComputePipelineState: Root Signature doesn't match Compute Shader: Shader UAV descriptor range (BaseShaderRegister=1, NumDescriptors=1, RegisterSpace=0) is not fully covered by any single root signature binding.</code></pre>
+<p>PSOの作成が、0x80070057で失敗します。「シェーダーが使う<code>u1</code>が、引数の宣言にない」という意味です。動かす前に見つけてくれます。</p>
+
+<h3 id="break-wave">5.2 無理な幅を要求する</h3>
+<p><code>Lanes.hlsl</code>の<code>[numthreads]</code>の上に、<code>[WaveSize(64)]</code>を足します。幅を64に固定する指定です。</p>
+<pre class="out"><code>[D3D12 エラー ID=622] ID3D12Device::CreateComputeShader: Shader wants wave lane count of 64 but maximum wave lane count for device is 32. …</code></pre>
+<p>これもPSOの作成で失敗します。幅が64のGPUでは成功するはずです。特定の幅に頼るシェーダーは、動くGPUを選びます。</p>
+
+<h3 id="break-group">5.3 グループの大きさを48にする</h3>
+<p>2つのHLSLの<code>numthreads</code>と、C++の<code>GroupSize</code>を、<strong>3か所とも</strong>48にします。1つでも忘れると、バッファーからはみ出すことがあります。</p>
+<pre class="out"><code>スレッド      :   0〜 31 = レーン0〜31 (幅32、ウェーブの先頭はスレッド0)
+スレッド      :  32〜 47 = レーン0〜15 (幅32、ウェーブの先頭はスレッド32)
+スレッド      :  48〜 79 = レーン0〜31 (幅32、ウェーブの先頭はスレッド48)
+スレッド      :  80〜 95 = レーン0〜15 (幅32、ウェーブの先頭はスレッド80)</code></pre>
+<p>エラーは出ません。しかし、2つに1つのウェーブで、16本のレーンが遊んでいます。余った場所に、隣のグループは入りませんでした。グループの大きさは、32の倍数にすると無駄が出ません。</p>
+
+<h3 id="break-barrier">5.4 計算とコピーを、1回で送る</h3>
+<p><code>ComputeTest.cpp</code>で、<code>Dispatch</code>の次の<code>queue.Wait(…)</code>の行を消し、<code>commands.Begin()-&gt;CopyBufferRegion</code>を<code>list-&gt;CopyBufferRegion</code>に変えます。</p>
+<pre class="out"><code>デバッグ警告  : 0件
+GPUの計算結果が違います: 0番目が0</code></pre>
+<p>計算が終わる前に、コピーが読んでしまいました。GPUは、頼まれない限り前の仕事を待ちません。</p>
+<p>怖いのは、<strong>警告が0件</strong>なことです。GBVを有効にしても0件でした。待つように頼む方法が、第10章のバリアです。</p>
+
+<h3 id="break-flag">5.5 許可を付け忘れる</h3>
+<p><code>ALLOW_UNORDERED_ACCESS</code>を<code>NONE</code>にします。筆者の環境では、正しい値が読め、警告も0件でした。GBVでも同じです。</p>
+<p>だからといって、省いてよいわけではありません。UAVとして使うなら付けるのが決まりです。 <span class="tag">仕様</span> 「動いた」ことと「正しい」ことは違います。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。測定は、章のコードとは別の実験用シェーダーで行いました。CPUで測った「送信から完了まで」の時間で、9回のうち最も速い値を、2回の実行で比べています。</p>
+
+<details class="deep"><summary>6.1 SMの中身</summary>
+<p>NVIDIAのGPUは、<strong>SM（Streaming Multiprocessor）</strong>という単位を並べて作られています。1つのSMは4つの区画に分かれ、区画ごとに、ワープを選ぶ<strong>ワープスケジューラー（warp scheduler）</strong>を1つ持ちます。 <span class="tag">NVIDIA公開情報</span></p>
+<div class="scroll"><table>
+<tr><th>世代</th><th>SMあたりの区画</th><th>区画あたりのFP32の計算器</th></tr>
+<tr><td>Turing</td><td>4</td><td>16（ほかにINT32用が16）</td></tr>
+<tr><td>Ampere（GA10x）</td><td>4</td><td>32（うち16はINT32と兼用）</td></tr>
+<tr><td>Ada</td><td>4</td><td>32（うち16はINT32と兼用）</td></tr>
+<tr><td>Blackwell</td><td>要確認</td><td>SMあたり128のCUDAコア。すべてINT32と兼用</td></tr>
+</table></div>
+<p>RTX 3080 Tiのレーンの合計は10,240です。SMあたり128なので、SMは80個と計算できます。区画は320個です。この320という数が、次の測定で現れます。</p>
+<p>D3D12のウェーブがワープにあたることは、幅が同じ32なことと、Microsoftの用語の説明から分かります。ただし、割り当ての詳細は公開されていません。</p>
+</details>
+
+<details class="deep"><summary>6.2 1つのワープでは、計算器が余る</summary>
+<p>ひたすら計算するだけのシェーダーを、ワープの数を変えて動かしました。1つのワープがする仕事の量は同じです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>ワープの数</th><th>1</th><th>320</th><th>1,280</th><th>2,560</th><th>5,120</th></tr>
+<tr><td>時間（ミリ秒）</td><td>0.98〜1.02</td><td>0.98〜1.01</td><td>1.14〜1.17</td><td>2.21〜2.32</td><td>4.56</td></tr>
+</table></div>
+<p>仕事が1,280倍になっても、時間はほとんど変わりません。その先は、仕事が2倍なら時間も2倍です。1,280は、320区画のちょうど4倍です。</p>
+<p>1つの命令の結果が出るまでには、数サイクルかかります。その間に別のワープの命令を出せば、計算器が遊びません。1区画に4つほどのワープがいると、すき間が埋まるようです。 <span class="tag">測定からの推測</span></p>
+<p>ワープの切り替えに、費用はかかりません。実行中のワープの状態は、すべてSMの中に置かれているためです。 <span class="tag">NVIDIA公開情報</span> CPUのスレッドの切り替えとの、大きな違いです。</p>
+</details>
+
+<details class="deep"><summary>6.3 メモリ待ちを隠す</summary>
+<p>次は、128MiBの範囲をばらばらに読むシェーダーです。読んだ値を使って次の場所を決めるので、先読みはできません。1スレッドが1,024回読みます。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>ワープの数</th><th>1</th><th>16</th><th>80</th><th>320</th><th>1,280</th><th>10,240</th></tr>
+<tr><td>時間（ミリ秒）</td><td>0.37〜0.41</td><td>0.48〜0.51</td><td>0.59〜0.62</td><td>1.39〜1.42</td><td>5.25〜5.27</td><td>43.5〜43.8</td></tr>
+</table></div>
+<p>1つのワープの0.4ミリ秒は、ほとんどが待ち時間です。80倍の仕事を頼んでも、1.6倍の時間で済みました。待っている間に、ほかのワープが進むからです。</p>
+<p>320より先では、時間が仕事の量に比例します。ここではワープを増やしても隠せません。メモリ側の何かが上限に達したと考えられますが、この測定だけでは特定できません。 <span class="tag">測定からの推測</span></p>
+<p>GPUは、待ち時間を短くするのではなく、<strong>別の仕事で埋める</strong>機械です。だから、仕事は大量にまとめて渡します。</p>
+</details>
+
+<details class="deep"><summary>6.4 分岐の割れ</summary>
+<p>1つのワープは、一度に1種類の命令しか実行しません。<code>if</code>の条件がレーンごとに違うと、両方の経路を順番に実行します。通らないレーンは、その間休みます。これを<strong>分岐の割れ（divergence）</strong>と呼びます。 <span class="tag">NVIDIA公開情報</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 180" role="img" aria-labelledby="f3t"><title id="f3t">まとまった分岐では、重いワープが1つだけで、ほかはすぐ終わる。割れた分岐では、どのワープも重いレーンを1本含み、すべてが長くかかる</title>
+<text x="20" y="24" class="b">まとまった分岐</text><text x="380" y="24" class="b">割れた分岐</text>
+<rect class="hot" x="20" y="40" width="300" height="26"/><text x="30" y="58" class="t">ワープ1: 32本とも重い</text>
+<rect class="box" x="20" y="74" width="150" height="26"/><text x="30" y="92" class="t">ワープ2: すぐ終わる</text>
+<rect class="box" x="20" y="108" width="150" height="26"/><text x="30" y="126" class="t">ワープ3: すぐ終わる</text>
+<rect class="hot" x="380" y="40" width="300" height="26"/><text x="390" y="58" class="t">ワープ1: 1本だけ重く、31本は休む</text>
+<rect class="hot" x="380" y="74" width="300" height="26"/><text x="390" y="92" class="t">ワープ2: 1本だけ重く、31本は休む</text>
+<rect class="hot" x="380" y="108" width="300" height="26"/><text x="390" y="126" class="t">ワープ3: 1本だけ重く、31本は休む</text>
+<text x="20" y="164" class="t">横の長さが時間。重いスレッドの総数は、32ワープごとに見れば左右で同じ。</text>
+</svg></div><figcaption>図8-3 同じ仕事でも、並べ方で時間が変わる。</figcaption></figure>
+<p>1,048,576スレッドのうち、32本に1本だけに重い計算をさせました。違いは、重いスレッドの並べ方だけです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>並べ方</th><th>条件</th><th>時間</th></tr>
+<tr><td>まとまっている</td><td><code>(id.x / 32) % 32 == 0</code></td><td>0.43〜0.57ミリ秒</td></tr>
+<tr><td>割れている</td><td><code>id.x % 32 == 0</code></td><td><strong>4.25〜4.62ミリ秒</strong></td></tr>
+</table></div>
+<p>7倍から11倍の差です。計算の総量は、まったく変わりません。</p>
+<p>「<code>if</code>は遅い」と言われることがありますが、正確ではありません。遅いのは、<strong>1つのワープの中で割れる<code>if</code></strong>です。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>ディスクリプタヒープを使って渡す</td><td>数を増やせる。大きさも伝わる</td><td>新しい概念がもう1つ必要になる。第10章で初めて使い、第49章で本格的に使う</td></tr>
+<tr><td>ルートシグネチャをHLSLに書く</td><td>シェーダーと食い違わない</td><td>文字列での指定になる。まずは構造体で、中身を理解する</td></tr>
+<tr><td>結果を、直接リードバックヒープに書く</td><td>コピーが要らない</td><td>リードバックヒープのバッファーは、UAVとして使えない <span class="tag">仕様</span></td></tr>
+<tr><td>グループの大きさを1にする</td><td>考えることが減る</td><td>1つのワープに1スレッドしか入らず、31本が遊ぶ</td></tr>
+</table></div>
+<p>ルートシグネチャの大きさは、最大で64 DWORD（256バイト）です。アドレスは1つで2 DWORDを使います。NVIDIAは、画面全体の処理でのグループの大きさとして、8×8や16×16から始めることを勧めています。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>1,024個の奇数が一致した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>レーン番号が表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>GPU-Based Validationを有効にしても0件だった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>ルートシグネチャとPSOの役割の違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>グループとウェーブの違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードと<code>UseGpuValidation</code>を元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>ID=882でPSOを作れない</td><td>HLSLの<code>register</code>と、ルートシグネチャが合っていない</td><td>メッセージの<code>BaseShaderRegister</code>と、<code>ShaderRegister</code>を比べる</td></tr>
+<tr><td>ID=622でPSOを作れない</td><td>GPUにない幅を要求している</td><td><code>WaveSize</code>の値と、「ウェーブ」の行の幅を比べる</td></tr>
+<tr><td>値がすべて0</td><td>コピーが、計算より先に動いた</td><td>計算とコピーを、別々に送って待っているかを見る（5.4節）</td></tr>
+<tr><td>後ろのほうだけ値がおかしい</td><td><code>numthreads</code>と<code>GroupSize</code>が違う</td><td>2つの値を比べる。シェーダーのほうが大きければ、はみ出しているので<strong>すぐ直す</strong></td></tr>
+<tr><td>構造体の値がずれる</td><td>HLSLとC++で、並びが違う</td><td>2つの<code>LaneInfo</code>を見比べる</td></tr>
+<tr><td>Debugだけ極端に遅い</td><td>GPU-Based Validationが有効なまま</td><td>「GPU側の検証」の行を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>ルートシグネチャは引数の宣言、PSOは実行できる形のシェーダーです。</li>
+<li><code>numthreads</code>とグループの数で、スレッドの数が決まります。</li>
+<li>GPUは、スレッドをウェーブに分けて動かします。NVIDIAの幅は32です。</li>
+<li>GPUは、前の仕事を自動では待ちません。警告も出ないことがあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>GPUに計算をさせ、結果を受け取れるようになりました。次は、結果を画面に出す番です。第9章では、ウィンドウに絵を届ける仕組み、スワップチェーンを作ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signatures-overview">Root signatures overview</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-version-1-1">Root signature version 1.1</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-limits">Root signature limits</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-a-root-signature">Using a root signature</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-descriptors-directly-in-the-root-signature">Using descriptors directly in the root signature</a>（Microsoft Learn）: アドレスを直接渡す方式</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_compute_pipeline_state_desc">D3D12_COMPUTE_PIPELINE_STATE_DESC</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-dispatch">Dispatch</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-attributes-numthreads">numthreads</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/hlsl-shader-model-6-0-features-for-direct3d-12">HLSL Shader Model 6.0</a>（Microsoft Learn）、<a href="https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_WaveSize.html">HLSL Wave Size</a>（DirectX-Specs）: ウェーブとレーン</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-d3d12-debug-layer-gpu-based-validation">GPU-based validation</a>（Microsoft Learn）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: 送信の境目での完了</li>
+<li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/advanced-kernel-programming.html">CUDA Programming Guide</a>（NVIDIA）: ワープ、分岐、切り替え。CUDAの文書ですが、SMの説明として参照しました</li>
+<li><a href="https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf">Turing</a>、<a href="https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf">Ampere GA102</a>、<a href="https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf">Ada</a>、<a href="https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf">Blackwell</a>のホワイトペーパー（NVIDIA）: SMの構成</li>
+<li><a href="https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3080-3080ti/">GeForce RTX 3080 Family</a>（NVIDIA）: CUDAコアの数</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-shaders/">Advanced API Performance: Shaders</a>（NVIDIA Developer）: グループの大きさ</li>
+</ul>

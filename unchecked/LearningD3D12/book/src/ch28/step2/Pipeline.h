@@ -1,0 +1,39 @@
+#pragma once
+
+#include "Device.h"
+
+#include <windows.h>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstddef>
+#include <span>
+
+// 中身を指定して、ルートシグネチャを作る。
+Microsoft::WRL::ComPtr<ID3D12RootSignature> CreateRootSignature(const Device& device,
+                                                                const D3D12_ROOT_SIGNATURE_DESC1& contents,
+                                                                const wchar_t* name);
+
+// コンピュートシェーダーのPSOを作る。ドライバーの変換はここで起きる。
+Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateComputePipeline(const Device& device,
+                                                                  ID3D12RootSignature* rootSignature,
+                                                                  std::span<const std::byte> shader,
+                                                                  const wchar_t* name);
+
+// 描画のPSOのうち、描くものによって変わる部分。
+struct GraphicsPipelineDesc
+{
+    ID3D12RootSignature* rootSignature;
+    std::span<const std::byte> vertexShader;
+    std::span<const std::byte> pixelShader; // 空なら、深度だけを描く
+    std::span<const D3D12_INPUT_ELEMENT_DESC> inputLayout;
+    DXGI_FORMAT renderTargetFormat = DXGI_FORMAT_UNKNOWN; // UNKNOWNなら、色を描かない
+    DXGI_FORMAT depthFormat = DXGI_FORMAT_UNKNOWN; // UNKNOWNなら、深度を使わない
+    D3D12_COMPARISON_FUNC depthComparison = D3D12_COMPARISON_FUNC_GREATER; // Reversed-Zでは、大きいほど手前
+    float slopeScaledDepthBias = 0.0f;             // 傾いた面ほど、奥行きを大きくずらす。負なら奥へ（Reversed-Z）
+};
+
+// 三角形を描くPSOを作る。奥行きは調べず、色を混ぜずに上書きする。
+Microsoft::WRL::ComPtr<ID3D12PipelineState> CreateGraphicsPipeline(const Device& device,
+                                                                   const GraphicsPipelineDesc& contents,
+                                                                   const wchar_t* name);

@@ -1,0 +1,91 @@
+#pragma once
+
+#include "Bloom.h"
+#include "Camera.h"
+#include "CommandContext.h"
+#include "CommandQueue.h"
+#include "DepthBuffer.h"
+#include "DescriptorHeap.h"
+#include "Device.h"
+#include "EnvironmentLight.h"
+#include "GpuModel.h"
+#include "GpuTimer.h"
+#include "Mesh.h"
+#include "MeshRenderer.h"
+#include "MipGenerator.h"
+#include "ReleaseQueue.h"
+#include "RenderQueue.h"
+#include "RenderTexture.h"
+#include "ShadowMap.h"
+#include "SkyRenderer.h"
+#include "SwapChain.h"
+#include "Texture.h"
+#include "ToneMapper.h"
+#include "UploadRing.h"
+
+#include <windows.h>
+#include <d3d12.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <span>
+#include <vector>
+
+// 1フレーム分の描画を組み立てる。何をどの順に描くかは、ここに集める。
+class SceneRenderer
+{
+public:
+    SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width, UINT height);
+
+    // 描画先の大きさが変わったら呼ぶ。GPUが何も使っていないときに限る。
+    void Resize(UINT width, UINT height);
+
+    // 画像をファイルから読み直す。古い画像は、描き終わるまでreleasesに預ける。Recordの前に呼ぶ。
+    void ReloadTextures(CommandQueue& queue, CommandContext& commands, ReleaseQueue& releases);
+
+    // バックバッファーへの描画を記録する。frameIndexはフレームの枠の番号、secondsは始めてからの秒数。
+    void Record(ID3D12GraphicsCommandList10* list, const SwapChain& swapChain, UINT frameIndex, const Camera& camera,
+                float seconds);
+
+    // 露出を変える。1段上げると、明るさが2倍になる。
+    void AdjustExposure(float stops) { exposureStops_ = std::clamp(exposureStops_ + stops, -10.0f, 6.0f); }
+    float ExposureStops() const { return exposureStops_; }
+
+    // ブルームの有無を切り替える。
+    void ToggleBloom() { bloomEnabled_ = !bloomEnabled_; }
+
+    // 直前のRecordで、描画の命令を何回出したか。
+    std::size_t DrawCount() const { return drawCount_; }
+
+    // GPUの時間。
+    std::span<const GpuTimer::Result> GpuTimes() const { return timer_.Results(); }
+
+private:
+    // 描く物を、すべて一覧に加える。
+    void AddObjects(float seconds);
+
+    const Device& device_;
+    DescriptorHeap descriptors_;
+    MipGenerator mips_;
+    MeshRenderer meshes_;
+    ToneMapper toneMapper_;
+    EnvironmentLight environment_;
+    SkyRenderer sky_;
+    Mesh cube_;
+    Mesh sphere_;
+    GpuModel vase_;
+    Texture crate_;
+    Texture floor_;
+    Texture white_;
+    UploadRing uploads_;
+    GpuTimer timer_;
+    Bloom bloom_;
+    RenderTexture sceneColor_; // シーンの光の量。1を超えてもよい
+    DepthBuffer depth_;
+    ShadowMap shadowMap_;
+    RenderQueue queue_;
+    bool bloomEnabled_ = true;
+    float exposureStops_ = -2.3f; // 2の-2.3乗で、約0.2倍
+    std::size_t drawCount_ = 0; // 直前のフレームのもの
+    std::vector<Float4x4> scattered_;
+};

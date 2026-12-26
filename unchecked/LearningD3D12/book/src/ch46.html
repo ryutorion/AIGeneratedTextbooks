@@ -1,0 +1,503 @@
+<header>
+<h1>第46章 解析演習2: 不正参照</h1>
+<p class="lead">解放したメモリや、範囲外のディスクリプタを、GPUに読ませます。止まった番地から、リソースの名前と、いつ消したかへたどります。同じ「不正」でも、GPUが止まらない場合があることも確かめます。</p>
+</header>
+
+<div class="warn"><p><strong>この章の演習1と2は、GPUを止めることがあります。</strong> 始める前に、ほかのアプリの作業をすべて保存し、GPUを使うアプリを閉じてください。演習は<strong>1回ずつ、5分以上空けて</strong>行います。演習3は、GPUを止めません。</p></div>
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>止まった番地（フォルトアドレス）から、リソースの名前と、作成から解放までの履歴を調べられます。</li>
+<li>範囲外のディスクリプタが原因の停止で、確かめるべき値を挙げられます。</li>
+<li>不正な参照でも、必ず止まるとは限らない理由を説明できます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch45.html">第45章</a>。安全装置とPIXの開き方は、そこで説明しました。ディスクリプタヒープは<a href="ch10.html">第10章</a>、リソースを後で破棄する仕組みは<a href="ch11.html">第11章</a>です。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト85個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>演習1と2を<code>safe</code>付きで、演習3はそのまま動かした結果。デバッグレイヤーとGPU-Based Validationの警告も調べた（4.6節）</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>演習1と2で実際に起きることと、PIXの画面</strong>。著者は、GPUを止める値では実行していません</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 番地から、名前へ</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>ハングのときは、「どこにいるか」が手がかりでした。不正な参照では、「<strong>どこを読もうとしたか</strong>」が手がかりになります。しかし、分かるのは<code>0x1A2B…</code>のような番地だけです。</p>
+<p>番地を名前に戻すには、「そのとき、そこに何があったか」の記録が要ります。しかも、<strong>もう解放した物</strong>の記録です。</p>
+
+<h3 id="fault">2.2 GPUのページフォルト</h3>
+<p>GPUの番地も、CPUと同じく仮想的です（<a href="ch06.html">第6章</a>）。ページの表に、実際のメモリが割り当てられていない番地を読むと、<strong>ページフォルト</strong>になります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">番地の変換が失敗するまで</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="36" y="40" class="t">シェーダー</text>
+<text x="36" y="58" class="t">番地を出す</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="178" y="40" class="t">ページの表</text>
+<text x="190" y="58" class="t">を引く</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="320" y="40" class="t">割り当てが</text>
+<text x="338" y="58" class="t">ない</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="462" y="40" class="t">番地を記録</text>
+<text x="468" y="58" class="t">して停止</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="621" y="40" class="t">OSへ</text>
+<text x="622" y="58" class="t">通知</text>
+</svg></div><figcaption>図46-1 解放した後の番地には、行き先がないことがあります。</figcaption></figure>
+<p>CPUのように、OSが後からメモリを用意して続きを動かす、という使い方は、D3D12ではしません。多くの場合、デバイスを失います。</p>
+
+<h3 id="kinds">2.3 参照の間違いと、GPUの守り</h3>
+<div class="scroll"><table>
+<tr><th>指定の仕方</th><th>GPUが知っていること</th><th>範囲を外れると <span class="tag">仕様</span></th></tr>
+<tr><td>ルートディスクリプタ（番地だけ）</td><td>始まりの番地</td><td>検査なし。結果は不定</td></tr>
+<tr><td>ディスクリプタの中の、要素の番号</td><td>始まりと大きさ</td><td>バッファーは、読むと0、書くと無視（ヒープのディスクリプタを<code>VOLATILE</code>で使う場合）</td></tr>
+<tr><td>ディスクリプタの番号そのもの</td><td>ヒープの始まり</td><td>不定。別の物を、ディスクリプタとして読むこともある</td></tr>
+</table></div>
+<p>仕様は3番目を、「プロセスの中の無関係なメモリを、ディスクリプタとして読む可能性がある」と説明しています。デバイスのリセットは起こりえますが、それより悪いこと（ブルースクリーンなど）は起きないとしています。</p>
+
+<h3 id="history">2.4 リソースの履歴</h3>
+<div class="scroll"><table>
+<tr><th>記録</th><th>覚えている物</th></tr>
+<tr><td>DRED</td><td>今ある物と、直近に消した65,000個の、名前と種類。番地に合う物だけを返す</td></tr>
+<tr><td>Dump Files</td><td>ドライバーが集めた一覧と、作成、常駐、解放の順番。<code>RESOURCES</code>の設定で増える</td></tr>
+</table></div>
+<p>どちらも、名前がなければ役に立ちません。本書は、すべてのオブジェクトに名前を付けてきました。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>解放の誤りは、呼んだ時点ではエラーにならない</td></tr>
+<tr><td>ランタイムとドライバー</td><td>番地の範囲と名前を記録する。解放した番地を、しばらく残すこともある</td></tr>
+<tr><td>GPU</td><td>ページの表を引き、失敗すれば番地を記録して止まる</td></tr>
+<tr><td>観測</td><td>PIXの「Page Faults」と「Resources」。DREDのログ</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch45</code>を<code>code\ch46</code>へ複製して始めます。次の215個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない215個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+<!--code step1/main.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 解放した番地を読む</h3>
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>記録した後、送る前に<code>source</code>を解放します。<strong>GPUが使い終わるまで待つ</strong>という、第11章の約束を破っています。</p>
+<p>ルートディスクリプタで番地だけを渡すので、GPUには大きさも、有効かどうかも分かりません。16MBのバッファーを4KBおきに読むのは、どこかのページで確実に外れるようにするためです。</p>
+<p>ログには、使った番地の範囲を残します。後で、止まった番地と見比べます。</p>
+
+<h3 id="step2">3.2 ステップ2: 範囲外のディスクリプタ</h3>
+<!--code step2/Shaders/DrillTable.hlsl-->
+<!--code step2/CrashDrill.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>ヒープは4,096個分です。50万個以上先の番号を使います。</p>
+<p><code>VOLATILE</code>の指定がないと、「並んでいるディスクリプタは、すべて有効」という約束になります。番号で選ぶ場合は、使わない場所が空いているので、この指定が必要です。第49章でも使います。</p>
+
+<h3 id="step3">3.3 ステップ3: 止まらない範囲外</h3>
+<!--code step3/Shaders/DrillRange.hlsl-->
+<!--code step3/CrashDrill.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<p>正しいディスクリプタを使い、要素の番号だけを範囲外にします。仕様で結果が決まっている、安全な間違いです。読めた値に1を足して書くので、0を読んだのか、シェーダーが動かなかったのかを区別できます。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-range">4.1 演習3から始める</h3>
+<p>止まらない演習から行います。確認の入力は要りません。</p>
+<p><code>Renderer.exe drill range</code></p>
+<p>筆者の結果は「読めた値+1 : 最小 1、最大 1」でした。 <span class="tag">測定</span> 64個とも、0を読んでいます。あなたの結果: <input aria-label="値" data-save="i1"></p>
+<p><strong>画面が黒い、値が0になる、という不具合だけで、GPUは止まりません。</strong> 警告も出ませんでした。</p>
+
+<h3 id="observe-freed">4.2 演習1: 解放した番地</h3>
+<p>第45章と同じ準備をしてから実行します。</p>
+<p><code>Renderer.exe drill freed dred dump=resources dump=markers</code></p>
+<p>止まらずに終わることもあります。理由は6.1節で説明します。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>止まったか</td><td><input aria-label="はい・いいえ" data-save="i2"></td></tr>
+<tr><td>ログの「番地」の範囲</td><td><input aria-label="範囲" data-save="i3"></td></tr>
+<tr><td>「ページフォルト」のアドレス</td><td><input aria-label="アドレス" data-save="i4"></td></tr>
+<tr><td>「解放済み」に出た名前</td><td><input aria-label="名前" data-save="i5"></td></tr>
+<tr><td>エラーコード（9ならページフォルト）</td><td><input aria-label="コード" data-save="i6"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.3 PIXで、番地をたどる</h3>
+<div class="scroll"><table>
+<tr><th>順番</th><th>画面</th><th>見ること</th><th>見えた内容</th></tr>
+<tr><td>1</td><td>Summary</td><td>種類と、疑わしいリソース</td><td><input aria-label="Summary" data-save="i7"></td></tr>
+<tr><td>2</td><td>Page Faults</td><td>番地。DriverとDREDを切り替える</td><td><input aria-label="番地" data-save="i8"></td></tr>
+<tr><td>3</td><td>Resource Timeline</td><td>作成、常駐、解放の順番</td><td><input aria-label="履歴" data-save="i9"></td></tr>
+<tr><td>4</td><td>Event List</td><td>終わっていない<code>Dispatch</code>の目印</td><td><input aria-label="目印" data-save="i10"></td></tr>
+<tr><td>5</td><td>Shader Waves</td><td>どのシェーダーが読んでいたか</td><td><input aria-label="シェーダー" data-save="i11"></td></tr>
+</table></div>
+<p>履歴で、<strong>解放が<code>Dispatch</code>の完了より前</strong>にあれば、アプリの寿命管理の誤りです。解放されていない、正しいリソースの番地で止まっていたら、別の原因を疑います。</p>
+<p>コマンドでも調べられます。</p>
+<div class="scroll"><table>
+<tr><th>命令</th><th>分かること</th></tr>
+<tr><td><code>DxDmp.exe page-faults ファイル</code></td><td>番地の一覧</td></tr>
+<tr><td><code>DxDmp.exe resources ファイル --address 0x…</code></td><td>その番地を含むリソース</td></tr>
+</table></div>
+
+<h3 id="observe-descriptor">4.4 演習2: 範囲外のディスクリプタ</h3>
+<p>5分以上空けてから行います。</p>
+<p><code>Renderer.exe drill descriptor dred dump=resources dump=markers</code></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>止まったか</td><td><input aria-label="はい・いいえ" data-save="i12"></td></tr>
+<tr><td>理由とエラーコード</td><td><input aria-label="理由" data-save="i13"></td></tr>
+<tr><td>ページフォルトの番地</td><td><input aria-label="番地" data-save="i14"></td></tr>
+<tr><td>その番地に合うリソース</td><td><input aria-label="名前・なし" data-save="i15"></td></tr>
+</table></div>
+<p>番地に合うリソースが<strong>1つもない</strong>ことが、この間違いの特徴です。でたらめなメモリをディスクリプタとして読むので、番地もでたらめになります。 <span class="tag">測定からの推測</span></p>
+<p>こうなったら、「Shaders」でディスクリプタを選ぶ番号を探します。番号の元になる定数とバッファーを疑ってください。</p>
+
+<h3 id="observe-decide">4.5 番地から、原因を絞る</h3>
+<div class="scroll"><table>
+<tr><th>番地に合う物</th><th>最初に疑うこと</th></tr>
+<tr><td>解放済みのリソース</td><td>GPUの完了を待たずに解放した</td></tr>
+<tr><td>今あるリソースの、範囲の少し外</td><td>大きさや要素の数の計算</td></tr>
+<tr><td>今ある、正しい範囲</td><td>常駐していない（<code>Evict</code>）、タイルに実体がない</td></tr>
+<tr><td>何もない。0に近い</td><td>番地を設定していない</td></tr>
+<tr><td>何もない。でたらめな値</td><td>ディスクリプタの番号、壊れたデータ</td></tr>
+</table></div>
+
+<h3 id="observe-gbv">4.6 先に見つけられたか</h3>
+<p>実際のアプリなら、止まる前に見つけたいところです。</p>
+<div class="scroll"><table>
+<tr><th>演習</th><th>デバッグレイヤーとGPU-Based Validation</th></tr>
+<tr><td>3: 範囲外の要素</td><td>どちらも<strong>警告0件</strong> <span class="tag">測定</span>。仕様で結果が決まっているので、誤りとは扱われない</td></tr>
+<tr><td>1: 解放した番地</td><td><span class="tag no">未確認</span>。GPUを止めるおそれがあるため、著者は実行していません</td></tr>
+<tr><td>2: 範囲外のディスクリプタ</td><td>同じく<span class="tag no">未確認</span></td></tr>
+</table></div>
+<p>演習1と2を、Debugでも行う場合は、結果を記録してください。検査が先に見つければ、止まらずに警告だけが出ることもあります。これも5分以上空けます。</p>
+<div class="scroll"><table>
+<tr><th>演習</th><th>警告の内容</th></tr>
+<tr><td>1</td><td><input aria-label="内容" data-save="i16"></td></tr>
+<tr><td>2</td><td><input aria-label="内容" data-save="i17"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-name">5.1 名前を消す</h3>
+<p><code>Drill Freed Buffer</code>の名前を空文字にして、演習1を行います。DREDの「解放済み」の行から、どのリソースかを当てられますか。5分以上空けます。</p>
+
+<h3 id="break-after">5.2 正しく解放する</h3>
+<p><code>source.Reset()</code>を、<code>stage.Run</code>の後ろへ移します。<code>Run</code>は完了を待つので、<code>safe</code>なしでも止まりません。1行の位置だけが、違いです。結果: <input aria-label="結果" data-save="i18"></p>
+
+<h3 id="break-check">5.3 番号を、シェーダーで確かめる</h3>
+<p><strong>GPUは止まりません。</strong> <code>DrillTable.hlsl</code>に、<code>DescriptorIndex</code>が4,096以上なら0を書いて終わる、という<code>if</code>を足します。<code>safe</code>なしで動かしても、止まらずに終わるはずです。結果: <input aria-label="結果" data-save="i19"></p>
+<p>開発中のビルドだけに、この検査を入れる方法もあります。見つけたら番号をバッファーに残すと、原因を調べやすくなります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 不正でも、止まらない場合</summary>
+<div class="scroll"><table>
+<tr><th>理由</th><th>起きること</th></tr>
+<tr><td>まだ実体が残っている</td><td>解放した直後は、ドライバーやOSが、ページの割り当てをすぐに外さないことがある</td></tr>
+<tr><td>別の物が、同じ場所に入った</td><td>新しいリソースの中身を読む。絵が乱れるだけ</td></tr>
+<tr><td>大きなヒープの一部だった</td><td>第32章のように、ヒープが残っていれば、番地は有効なまま</td></tr>
+<tr><td>GPUの守りが働いた</td><td>ディスクリプタの大きさを超えた読み取りは0</td></tr>
+<tr><td>GPUがページフォルトに対応しない</td><td>仕様は「書き込みを捨てる、0などを読む、ただ止まる」場合を挙げている <span class="tag">仕様</span></td></tr>
+</table></div>
+<p>本書の<code>GpuMemory</code>（第32章）は、1つのヒープを分けて使います。その中の1つを早く解放しても、ページフォルトにはなりません。<strong>隣のデータを読む</strong>だけです。止まらない不正参照のほうが、見つけにくくなります。</p>
+<p>だから、「止まらなかったので正しい」とは言えません。デバッグレイヤー、第32章の<code>Unused</code>のバリア、遅延破棄の仕組みで、先に防ぎます。</p>
+</details>
+
+<details class="deep"><summary>6.2 フォルトの通知は、少し遅れる</summary>
+<p>GPUは、読み取りを頼んでから答えが来るまでの間も、ほかの命令を進めます。番地の変換に失敗したと分かるのは、頼んだ後です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f2t"><title id="f2t">頼んでから、止まるまで</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">シェーダー</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="75" height="28" rx="3"/><text x="175" y="36" class="t">読む</text>
+<rect class="box" x="225" y="18" width="203" height="28" rx="3"/><text x="279" y="36" class="t">別の計算を続ける</text>
+<rect class="hot" x="428" y="18" width="64" height="28" rx="3"/><text x="449" y="36" class="t">停止</text>
+<text x="8" y="80" class="t">メモリ</text><path class="dash" d="M150 96H690"/>
+<rect class="box" x="225" y="62" width="193" height="28" rx="3"/><text x="267" y="80" class="t">番地の変換を試みる</text>
+<rect class="hot" x="418" y="62" width="75" height="28" rx="3"/><text x="443" y="80" class="t">失敗</text>
+<path class="ar" marker-end="url(#a2)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図46-2 止まったときには、シェーダーは先の行へ進んでいることがあります。</figcaption></figure>
+<p>止まった命令ではなく、<strong>少し前の読み書き</strong>が原因のことがあります。NVIDIAのGPUで、どれだけ正確に命令が分かるかは、公開資料では確認できませんでした。 <span class="tag">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.3 演習1が、止まらなかったら</summary>
+<p>演習1で止まらなかった場合も、失敗ではありません。次の変更で、割り当てが外れやすくなります。どれも、止まるおそれが増える変更です。準備をしてから行ってください。</p>
+<div class="scroll"><table>
+<tr><th>変更</th><th>ねらい</th></tr>
+<tr><td>バッファーを256MBにする</td><td>OSが、早く取り戻したくなる</td></tr>
+<tr><td>解放の後、送る前に、別の大きなバッファーを作って消す</td><td>解放の処理を進めさせる</td></tr>
+<tr><td>解放の後、1秒待ってから送る</td><td>後回しの処理を終わらせる</td></tr>
+</table></div>
+<p>何度も試さないでください。止まらない例を1つ見た、ということ自体が、この章の大事な結果です。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>解放したリソースの番地を、アプリでも記録する</td><td>配布版でも名前が分かる</td><td>DREDとダンプが同じことをする。配布版で名前が足りないと分かったら、第47章の独自の情報に足す</td></tr>
+<tr><td>範囲外への<strong>書き込み</strong>も演習にする</td><td>実際の不具合に近い</td><td>無関係なメモリを壊すおそれがある</td></tr>
+<tr><td>すべてのディスクリプタの番号を、いつも検査する</td><td>止まらなくなる</td><td>毎回の比較が費用になる。開発用のビルドに限る</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが85個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>演習3で、範囲外を読んでも止まらないことを確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>演習1と2を、safeで動かした</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>作業を保存してから演習1を行い、結果を記録した</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>番地に合うリソースがない場合に、疑う物を言える</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>止まらなくても正しいとは限らない理由を、2つ挙げられる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>演習1が、止まらずに終わる</td><td>実体がまだ残っている</td><td>6.1節と6.3節</td></tr>
+<tr><td>ページフォルトの番地が0</td><td>停止の種類が、ページフォルトではない</td><td>エラーコード。7なら、ハング</td></tr>
+<tr><td>「解放済み」に何も出ない</td><td>DREDが無効か、65,000個より前に消した</td><td>ログの「DRED」の行</td></tr>
+<tr><td>名前が「(名前なし)」</td><td><code>SetName</code>を呼んでいない</td><td>リソースを作る場所</td></tr>
+<tr><td>「Resource Timeline」が空</td><td><code>RESOURCES</code>の設定がない</td><td>ログの「ダンプの設定」</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>不正な参照では、番地が手がかりです。解放した物の名前と履歴があれば、原因に近づけます。</li>
+<li>番地に合う物がなければ、ディスクリプタの番号やデータの破損を疑います。</li>
+<li>不正な参照は、止まるとは限りません。止まらないほうが、見つけにくいこともあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ここまでは、自分のPCで起きた停止でした。第47章では、利用者のPCで起きた<code>.dxdmp</code>を集め、種類ごとに自動で分ける流れを作ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/ResourceBinding.html">Resource Binding</a>（DirectX-Specs）: 範囲外の番号の扱い、<code>VOLATILE</code></li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/DeviceRemovedExtendedData.html">D3D12 Device Removed Extended Data</a>（DirectX-Specs）: ページフォルトの記録と、GPUによる違い</li>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/analyze-dump-files-in-pix">Analyze DirectX Dump Files in PIX</a>（Microsoft Learn）</li>
+<li>PIX 2612.15に付属する<code>DxDmp.exe</code>と、解析の知識集（<code>Tools\DxDmp\agent-kit</code>）</li>
+</ul>

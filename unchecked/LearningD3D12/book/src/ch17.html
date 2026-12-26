@@ -1,0 +1,261 @@
+<header>
+<h1>第17章 深度とReversed-Z</h1>
+<p class="lead">描く順番に関係なく、手前の物が手前に見えるようにします。そして、手前を1にすると遠くまで正確になる理由を、数で確かめます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>3つの立方体が、互いの前や後ろ、床の上を正しく通ります。</li>
+<li>深度の精度が、なぜ手前と奥で違うのかを説明できます。</li>
+<li>奥の限界（farの面）をなくします。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch16.html">第16章</a>（投影行列とw）。バリアのレイアウトは<a href="ch10.html">第10章</a>で導入しました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。テスト14個が成功</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 画素ごとに奥行きを覚える</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>GPUは、頼まれた順に描きます。後から描いた物が、前の物を塗りつぶします。奥の物を後で描くと、手前に見えてしまいます。</p>
+<p>奥から順に描けば直りそうですが、うまくいきません。毎フレーム並べ替えが要るうえ、互いに食い込んだ2つの形は、どちらを先に描いても間違うからです。</p>
+
+<h3 id="buffer">2.2 深度バッファー</h3>
+<p>解決策は、<strong>画素ごとに</strong>比べることです。色とは別に、いちばん手前の奥行きを覚えるテクスチャを用意します。これが<strong>深度バッファー（depth buffer）</strong>です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">画素の奥行きを、覚えている値と比べ、手前なら色と奥行きを書き、奥なら捨てる</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="60" y="40" class="t">三角形が</text>
+<text x="54" y="58" class="t">画素を覆う</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="231" y="40" class="t">覚えた値と</text>
+<text x="243" y="58" class="t">比べる</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="box" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="415" y="40" class="t">手前なら</text>
+<text x="415" y="58" class="t">色を書く</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="592" y="40" class="t">奥行きも</text>
+<text x="586" y="58" class="t">書き換える</text>
+</svg></div><figcaption>図17-1 1画素ごとの処理。この比較を深度テストと呼びます。</figcaption></figure>
+<p>奥だった画素は、何も書かずに捨てます。食い込んだ形も、画素ごとに正しく分かれます。</p>
+<p>深度バッファーを描画先につなぐには、<strong>DSV（depth stencil view）</strong>というディスクリプタを使います。色のRTVと同じ役目です。</p>
+
+<h3 id="precision">2.3 奥行きの目盛りは、均等ではない</h3>
+<p>第16章の割り算で、奥行きは<code>near / z</code>の形になりました。zが小さい（手前の）うちは大きく変わり、遠くではほとんど変わりません。目盛りが、手前に集まっているのです。</p>
+<p>一方、深度に使う<code>float</code>にも癖があります。<strong>0に近いほど、細かい値を表せます。</strong> 1の近くでは約6千万分の1が限界ですが、0の近くならはるかに細かく刻めます。</p>
+<div class="scroll"><table>
+<tr><th></th><th>手前</th><th>奥</th><th>遠くでの組み合わせ</th></tr>
+<tr><td>普通の向き</td><td>0</td><td>1</td><td>目盛りが粗く、<code>float</code>も粗い</td></tr>
+<tr><td><strong>Reversed-Z</strong></td><td>1</td><td>0</td><td>目盛りは粗いが、<code>float</code>が細かい</td></tr>
+</table></div>
+<p>Reversed-Zは、2つの癖を打ち消し合わせます。逆にするだけで、コストは増えません。</p>
+<p>筆者が、区別できる最小の間隔を計算した結果です。near = 0.1、普通の向きではfar = 10,000としました。</p>
+<div class="scroll"><table>
+<tr><th>カメラからの距離</th><th>普通の向き</th><th>Reversed-Z</th></tr>
+<tr><td>10</td><td>0.000034</td><td>0.0000007</td></tr>
+<tr><td>100</td><td>0.00067</td><td>0.0000011</td></tr>
+<tr><td>1,000</td><td>0.29</td><td>0.000065</td></tr>
+<tr><td>9,000</td><td>7.1</td><td>0.00028</td></tr>
+</table></div>
+<p>1単位を1メートルとすると、9キロメートル先で、7メートルと0.3ミリメートルの差です。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>深度テクスチャとDSVを作り、比べ方をパイプラインに書く</td></tr>
+<tr><td>ランタイムとドライバー</td><td>消す値の約束をもとに、速い消し方や圧縮を選ぶ</td></tr>
+<tr><td>GPU</td><td>画素ごとに比べる。大きなまとまりごとの判定もする（6.1節）</td></tr>
+<tr><td>観測</td><td>PIXで深度バッファーを開くと、手前が明るく、奥が暗い</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch16</code>を<code>code\ch17</code>へ複製して始めます。次の37個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない37個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameConstantBuffer.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Cube.hlsli-->
+<!--code step1/Shaders/CubePS.hlsl-->
+<!--code step1/Shaders/CubeVS.hlsl-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Text.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 問題を目で見る</h3>
+<!--code step1/SceneRenderer.cpp-->
+<p>3つの立方体を描いた後に、床を描きます。床の上に浮いているはずの立方体が、床に塗りつぶされます。</p>
+<p>カメラの行列も少し進化しました。カメラを「下を向けてから、(0, 2, -4)へ置く」変換の逆を、行列の積で書いています。逆にするには、順番も向きも逆にします。</p>
+
+<h3 id="step2">3.2 ステップ2: 深度バッファー</h3>
+<!--code step2/DepthBuffer.h-->
+<!--code step2/DepthBuffer.cpp-->
+<!--code step2/Pipeline.h-->
+<!--code step2/Pipeline.cpp-->
+<!--code step2/Cube.h-->
+<!--code step2/Cube.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>立方体が床の上に戻り、互いの前後も正しくなります。</p>
+<p>設定は4か所あり、どれも「大きいほど手前」にそろえます。</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>値</th><th>理由</th></tr>
+<tr><td>消す値</td><td>0</td><td>いちばん奥。何を描いても、これより手前になる</td></tr>
+<tr><td>比べ方</td><td><code>GREATER</code></td><td>大きければ手前</td></tr>
+<tr><td>投影行列</td><td>nearが1</td><td>第16章で作ったもの</td></tr>
+<tr><td>作るときの<code>D3D12_CLEAR_VALUE</code></td><td>0</td><td>消す値と同じにしておくと、速い方法で消せる</td></tr>
+</table></div>
+<p>NVIDIAも、<code>GREATER</code>で比べるなら0以上0.5未満で消すことを勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+<h4>深度バッファーは、なぜ1枚でよいのか</h4>
+<p>定数バッファーは、枠の数だけ用意しました。深度は1枚です。CPUは深度に触らず、GPUは2つのフレームを順番に描くので、前のフレームの値が要るのは、そのフレームの間だけだからです。</p>
+
+<h3 id="step3">3.3 ステップ3: 奥の限界をなくす</h3>
+<!--code step3/LinearMath.h-->
+<!--code step3/Tests/LinearMathTests.cpp-->
+<!--code step3/SceneRenderer.cpp-->
+<p>第16章のaとbで、farを無限に大きくすると、aは0、bはnearに近づきます。奥行きは<code>near / z</code>だけになり、式も短くなります。</p>
+<p>普通の向きでは、farを遠くすると精度が目に見えて落ちます。Reversed-Zでは、無限にしても2.3節の表とほぼ同じです。これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>立方体と床の前後</td><td>正しい</td><td><input aria-label="前後の結果" data-save="i1"></td></tr>
+<tr><td>ウィンドウを広げても、前後が正しい</td><td>未確認（警告は0件）</td><td><input aria-label="広げた結果" data-save="i2"></td></tr>
+<tr><td>成功したテスト</td><td>14個</td><td><input aria-label="成功したテスト" data-save="i3"></td></tr>
+<tr><td>PIXで見た、深度バッファーの床の値</td><td>未確認</td><td><input aria-label="床の深度" data-save="i4"></td></tr>
+</table></div>
+
+<h3 id="observe-fight">4.1 遠くの2枚の板で比べる</h3>
+<p>距離1,000の場所に、緑の板と、その0.1だけ奥に赤い板を置き、赤、緑の順に描きました。正しければ、緑だけが見えます。</p>
+<div class="scroll"><table>
+<tr><th>向き</th><th>緑の画素</th><th>赤の画素</th></tr>
+<tr><td>普通の向き</td><td>1,207</td><td>167,817</td></tr>
+<tr><td>Reversed-Z</td><td>169,024</td><td>0</td></tr>
+</table></div>
+<p>普通の向きでは、2枚がほとんど同じ深度に丸められました。同じ値なら、後から来た緑は「手前ではない」と判定され、奥の赤が残ります。ところどころに緑の筋が混ざり、カメラが動くと筋も動きます。この現象を<strong>Zファイティング（z-fighting）</strong>と呼びます。 <span class="tag">測定</span></p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-clear">5.1 消す値を間違える</h3>
+<p><code>ClearValue</code>を1にすると、何も見えなくなりました。1より大きい深度はないので、全画素が「奥」と判定されます。比べ方を<code>LESS</code>にした場合も同じです。どちらも、デバッグ警告は<strong>0件</strong>でした。</p>
+
+<h3 id="break-dsv">5.2 深度バッファーをつながない</h3>
+<p><code>OMSetRenderTargets</code>の最後を<code>nullptr</code>にします。</p>
+<pre class="out"><code>[D3D12 エラー ID=615] ID3D12CommandList::DrawInstanced: The depth stencil format does not match that specified by the current pipeline state. A null depth stencil view may only be bound when the pipeline state depth stencil format is UNKNOWN. (pipeline state = D32_FLOAT, …)</code></pre>
+<p>絵は、ステップ1と同じように床が塗りつぶしました。</p>
+
+<h3 id="break-size">5.3 大きさをそろえない</h3>
+<p><code>main.cpp</code>の<code>renderer.Resize</code>を消して、ウィンドウを広げます。</p>
+<pre class="out"><code>[D3D12 警告 ID=1378] ID3D12CommandList::DrawInstanced: The viewport and scissor at index 0 specify a render area with dimensions (1784 x 1161), but the render target(s) and/or depth stencil resource have different effective dimensions, with the smallest at (1280 x 720). If this viewport is selected, results are undefined.</code></pre>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 描く前に捨てる: 早期深度テスト</summary>
+<p>図17-1では、色を決めてから比べるように見えます。実際のGPUは、結果が変わらない限り、<strong>ピクセルシェーダーを動かす前に</strong>比べます。これが早期深度テスト（early depth test）です。Microsoftの資料は、シェーダーが深度やUAVを書かないときに、ハードウェアが早期に行ってよいと説明しています。 <span class="tag">仕様</span></p>
+<p>効果を測りました。画面全体を覆う板を64枚、奥行きをずらして描きます。ピクセルシェーダーには、わざと重い計算（sinを300回）を入れました。Release、30回の最速です。 <span class="tag">測定</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 120" role="img" aria-labelledby="f2t"><title id="f2t">手前から描くと0.20ミリ秒、奥から描くと7.68ミリ秒、手前から描いても深度を書くシェーダーでは7.73ミリ秒</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">手前から順に</text><rect class="hot" x="165" y="14" width="10.7" height="24"/><text x="184" y="30" class="t">0.2ms</text>
+<text x="8" y="64" class="t">奥から順に</text><rect class="hot" x="165" y="48" width="412.5" height="24"/><text x="585" y="64" class="t">7.68ms</text>
+<text x="8" y="98" class="t">手前から、SV_Depthを書く</text><rect class="hot" x="165" y="82" width="415.2" height="24"/><text x="588" y="98" class="t">7.73ms</text>
+</svg></div><figcaption>図17-2 描く順番と、かかった時間。同じ絵になります。</figcaption></figure>
+<p>手前から描くと、2枚目以降は比べるだけで捨てられます。約38倍の差です。シェーダーで<code>SV_Depth</code>に値を書くと、動かすまで深度が分からないので、先に捨てられなくなります。書いた値が同じでも、効果は消えました。</p>
+<p>だから、不透明な物は、だいたい手前から描きます。第23章の並べ替えで使います。</p>
+</details>
+
+<details class="deep"><summary>6.2 まとめて捨てる: 階層型深度カリング</summary>
+<p>1画素ずつ比べるのも、画面が大きければ負担です。そこでGPUは、画素のまとまりごとに「この範囲で最も奥の深度」のような要約を持ち、三角形がまとまりごと奥にあれば、一度に捨てます。NVIDIAは、この仕組みをZCullと呼んでいます。</p>
+<p>6.1節の速さに、この仕組みがどれだけ効いているかは、測定だけでは分けられません。まとまりの大きさや、比べる向きを途中で変えたときの影響も、筆者が確認した資料には書かれていないので、<span class="tag">要確認</span>とします。</p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td><code>D24_UNORM_S8_UINT</code></td><td>ステンシル（型抜き用の値）も持てる</td><td>整数の目盛りは均等なので、Reversed-Zの効果がない</td></tr>
+<tr><td><code>D16_UNORM</code></td><td>メモリが半分</td><td>遠くの精度が足りない。影などの限られた範囲では使える</td></tr>
+<tr><td>普通の向きで、nearを大きくする</td><td>資料が多い</td><td>カメラの近くの物が切れる。逆にするほうが、代償がない</td></tr>
+<tr><td>対数の深度</td><td>精度を自由に配分できる</td><td>画素ごとに<code>SV_Depth</code>を書くので、早期深度テストが効かない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>立方体の前後が、正しく入れ替わった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>14個のテストが成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Reversed-Zで遠くの精度が上がる理由を、2つの癖で説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>手前から描くと速い理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>背景しか見えない</td><td>消す値、比べ方、投影の向きが、そろっていない</td><td>3.2節の表の4か所を順に見る</td></tr>
+<tr><td>奥の物が手前に見える</td><td>深度バッファーがつながっていない</td><td>エラーのID=615を見る</td></tr>
+<tr><td>前のフレームの跡が残る</td><td>深度を消していない</td><td><code>ClearDepthStencilView</code>を見る</td></tr>
+<tr><td>重なった面がちらつく</td><td>2つの面が同じ位置にある</td><td>面を少し離す。精度では解決しない</td></tr>
+<tr><td>広げた部分だけ描かれない</td><td>深度バッファーが古い大きさのまま</td><td>警告のID=1378を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>深度バッファーは、画素ごとに最も手前の奥行きを覚えます。</li>
+<li>Reversed-Zは、目盛りの癖と<code>float</code>の癖を打ち消し、遠くの精度を大きく上げます。</li>
+<li>不透明な物は手前から描くと、シェーダーの仕事が減ります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>正しい3次元の世界ができました。第18章では、キーボードとマウスで、その中を歩き回れるようにします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://developer.nvidia.com/blog/visualizing-depth-precision/">Visualizing Depth Precision</a>（NVIDIA Developer）: Reversed-Zの精度の比較</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-clears/">Advanced API Performance: Clears</a>（NVIDIA Developer）: 消す値の選び方</li>
+<li><a href="https://developer.nvidia.com/blog/the-peak-performance-analysis-method-for-optimizing-any-gpu-workload/">The Peak-Performance-Percentage Analysis Method</a>（NVIDIA Developer）: ZCULLと、手前から描く効果</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-attributes-earlydepthstencil">earlydepthstencil</a>（Microsoft Learn）: 早期深度テストの条件</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: 深度のレイアウト</li>
+</ul>

@@ -1,0 +1,431 @@
+<header>
+<h1>第40章 GPU Trace</h1>
+<p class="lead">GPU律速だと分かっても、GPUの中のどこが遅いのかは、時間だけでは分かりません。狙ったユニットだけを忙しくする負荷を5つ作り、Nsight GraphicsのGPU Traceで「答えの分かっているトレース」を読む練習をします。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>GPU Traceの<strong>Unit Throughputs</strong>から、いちばん詰まっているユニットを指摘できます。</li>
+<li>上から順に指標をたどり、「仕事を減らす」のか「効率を上げる」のかを選べます。</li>
+<li>トレースがなくても、条件を1つ変えて測るだけで、ユニットを推測できます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch39.html">第39章</a>。GPUのユニットの名前は、<a href="ch17.html">第17章</a>と<a href="ch20.html">第20章</a>、<a href="ch25.html">第25章</a>で登場しました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1・2と完成コードの、DebugとRelease。単体テスト74個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。負荷を足した画面は、GPU-Based Validationでも0件。ユニットごとの速さの測定</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>Nsight Graphicsの画面。筆者のPCにはNsight Graphics 2023.1.0があるが、ドライバー621.47と組み合わせて動くかは要確認。動かなければ、新しい版を使う</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: ユニットの混み具合</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>「シーンのパスが2ミリ秒」だと分かっても、直し方は決まりません。シェーダーの計算が多いなら計算を減らします。描画先への書き込みが遅いなら、計算を減らしても変わりません。<strong>詰まっているユニット</strong>を知る必要があります。</p>
+
+<h3 id="units">2.2 ユニットの一覧</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 200" role="img" aria-labelledby="f1t"><title id="f1t">描画の流れと、ユニットの名前</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="10" y="20" width="90" height="44"/><text x="22" y="47" class="t">PD・VAF</text><rect class="box" x="130" y="20" width="90" height="44"/><text x="142" y="47" class="t">PES+VPC</text><rect class="box" x="250" y="20" width="90" height="44"/><text x="264" y="47" class="t">RASTER</text><rect class="box" x="370" y="20" width="80" height="44"/><text x="390" y="47" class="t">PROP</text><rect class="hot" x="490" y="20" width="130" height="44"/><text x="502" y="47" class="t">CROP・ZROP</text><rect class="hot" x="130" y="100" width="210" height="36"/><text x="150" y="123" class="t">SM（シェーダー）＋L1TEX</text><rect class="hot" x="370" y="100" width="80" height="36"/><text x="398" y="123" class="t">L2</text><rect class="hot" x="490" y="100" width="130" height="36"/><text x="532" y="123" class="t">VRAM</text><path class="ar" marker-end="url(#a1)" d="M100 42H127"/><path class="ar" marker-end="url(#a1)" d="M220 42H247"/><path class="ar" marker-end="url(#a1)" d="M340 42H367"/><path class="ar" marker-end="url(#a1)" d="M450 42H487"/><path class="ar" marker-end="url(#a1)" d="M175 64V97"/><path class="ar" marker-end="url(#a1)" d="M295 64V97"/><path class="ar" marker-end="url(#a1)" d="M340 118H367"/><path class="ar" marker-end="url(#a1)" d="M450 118H487"/><path class="ar" marker-end="url(#a1)" d="M540 64L430 97"/><text x="10" y="170" class="t">左上の3つが幾何の処理、右上の2つが画素の処理です。</text>
+</svg></div><figcaption>図40-1 矢印は、おもな仕事の流れです。SMとL1TEXは、L2を通してVRAMを読みます。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>ユニット</th><th>仕事 <span class="tag">NVIDIA公開情報</span></th><th>忙しくなる例</th></tr>
+<tr><td><strong>PD</strong>、<strong>VAF</strong></td><td>インデックスと頂点の読み込み</td><td>三角形が多い</td></tr>
+<tr><td><strong>PES+VPC</strong></td><td>三角形の組み立て、カリング、切り取り</td><td>見えない三角形が多い</td></tr>
+<tr><td><strong>RASTER</strong></td><td>三角形を画素に分ける</td><td>小さな三角形が多い</td></tr>
+<tr><td><strong>SM</strong></td><td>シェーダーを動かす</td><td>計算が長い</td></tr>
+<tr><td><strong>L1TEX</strong></td><td>テクスチャとバッファーの読み取り、L1キャッシュ</td><td>サンプルの回数が多い</td></tr>
+<tr><td><strong>L2</strong>、<strong>VRAM</strong></td><td>全ユニットが使うキャッシュとメモリ</td><td>キャッシュに入らない読み書き</td></tr>
+<tr><td><strong>PROP</strong>、<strong>CROP</strong></td><td>画素の順番の管理、色の書き込みと混ぜ合わせ</td><td>塗り重ね、大きい形式</td></tr>
+<tr><td><strong>ZROP</strong></td><td>深度の比較と書き込み</td><td>影の描画</td></tr>
+</table></div>
+
+<h3 id="throughput">2.3 上限に対する割合</h3>
+<p>GPU Traceの<strong>Unit Throughputs</strong>は、ユニットごとに「そのユニットの上限の、何%で働いたか」を示します。上限が違うユニットどうしを、同じ目盛りで比べられます。NVIDIAは、いちばん高いユニットの値で、次のように分けることを勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+<div class="scroll"><table>
+<tr><th>いちばん高い値</th><th>意味</th><th>すること</th></tr>
+<tr><td>80%を超える</td><td>上限の近くで、よく働いている</td><td>そのユニットの<strong>仕事を減らす</strong></td></tr>
+<tr><td>60%を下回る</td><td>どのユニットも、力を出し切れていない</td><td><strong>待っている理由</strong>を探す</td></tr>
+<tr><td>60〜80%</td><td>中間</td><td>両方を試す</td></tr>
+</table></div>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>GPU Traceで見えること</th></tr>
+<tr><td>API</td><td>目印と、描画・ディスパッチの区間</td></tr>
+<tr><td>ランタイムとドライバー</td><td>バリアで、GPUが空になるまで待った場所</td></tr>
+<tr><td>GPU</td><td>ユニットの混み具合。SMの中のウェーブの数</td></tr>
+<tr><td>観測</td><td>時間の軸。D3D12の時刻では分からない、区間の内側</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch39</code>を<code>code\ch40</code>へ複製して始めます。次の168個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない168個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 狙ったユニットだけを忙しくする</h3>
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitLoad.cpp-->
+<p>塗り重ねのために、色を混ぜる設定をPSOに足します。</p>
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<p>2キーで量、3キーで種類を変えます。</p>
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<h4>ほかのユニットを忙しくしない工夫</h4>
+<div class="scroll"><table>
+<tr><th>負荷</th><th>工夫</th></tr>
+<tr><td>計算</td><td>メモリを読まない</td></tr>
+<tr><td>キャッシュとVRAM</td><td>同じシェーダーで、読む範囲だけを変える。違いは、データの届く場所だけになる</td></tr>
+<tr><td>塗り重ね</td><td>ピクセルシェーダーは、決まった色を返すだけ。頂点は3つ</td></tr>
+<tr><td>三角形</td><td>裏向きにして捨てさせる。画素の処理は動かない</td></tr>
+</table></div>
+<h4>描画先を、いつも同じレイアウトに置く</h4>
+<p>塗り重ねの描画先は、読まないテクスチャです。<code>RENDER_TARGET</code>のレイアウトで作り、ずっとそのまま使うので、バリアは要りません。</p>
+
+<h3 id="step2">3.2 ステップ2: 1秒あたりの量を求める</h3>
+<p><code>Renderer.exe units stable</code>で、負荷を1つずつ50回動かします。時間だけでなく、仕事の量で割った速さを出します。</p>
+<!--code step2/UnitReport.h-->
+<!--code step2/UnitReport.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-units">4.1 トレースなしで、上限を測る</h3>
+<p>Releaseの<code>Renderer.exe units stable</code>の結果です。GPUは1,365MHzに固定しています。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>負荷</th><th>時間</th><th>1秒あたり</th></tr>
+<tr><td>計算</td><td>2.692ミリ秒</td><td>7,977億回の繰り返し</td></tr>
+<tr><td>計算、量を2倍</td><td>5.277ミリ秒</td><td>8,140億回の繰り返し</td></tr>
+<tr><td>16KBの範囲を読む</td><td>0.197ミリ秒</td><td>853億回（16バイトずつ）</td></tr>
+<tr><td>256MBの範囲を読む</td><td>4.010ミリ秒</td><td>42億回（16バイトずつ）</td></tr>
+<tr><td>塗り重ね、RGBA16F</td><td>1.905ミリ秒</td><td>705億画素</td></tr>
+<tr><td>塗り重ね、RGBA8</td><td>0.999ミリ秒</td><td>1,343億画素</td></tr>
+<tr><td>捨てられる三角形</td><td>0.700ミリ秒</td><td>60億個</td></tr>
+</table></div>
+<p><strong>同じ回数を読んでも、20倍違います。</strong> 読む範囲がL1キャッシュに入るかどうかだけの差です。第18章でミップマップが速かった理由が、ここにあります。</p>
+<p><strong>塗り重ねは、形式で決まります。</strong> 1,343億画素を1,365MHzで割ると、1クロックに98画素です。RTX 3080 TiのROPは112個なので、上限の88%に当たります。RGBA16Fでは、ほぼ半分の52画素です。1画素の大きさが2倍になると、書き込みに2倍かかると考えられます。 <span class="tag">測定からの推測</span></p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>16KBと256MBの、時間の比</td><td><input aria-label="読み取りの比" data-save="i1"></td></tr>
+<tr><td>塗り重ねの、形式による比</td><td><input aria-label="塗り重ねの比" data-save="i2"></td></tr>
+</table></div>
+
+<h3 id="observe-trace">4.2 GPU Traceを記録する</h3>
+<ol>
+<li>Nsight Graphicsを<strong>管理者として</strong>起動します。性能カウンターは、標準では管理者だけが読めます。 <span class="tag">NVIDIA公開情報</span></li>
+<li>GPU Traceのアクティビティーを選び、<code>Renderer.exe</code>（Release）を指定します。</li>
+<li><strong>Lock Clocks to Base</strong>を有効にします。</li>
+<li>起動して、Vキーで垂直同期を切り、2キーと3キーで負荷を選びます。</li>
+<li>記録を始め、時間の軸で「負荷」の区間を選びます。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>負荷</th><th>予想</th><th>いちばん高いユニットと値</th><th>2番目</th></tr>
+<tr><td>計算</td><td>SM</td><td><input aria-label="計算1" data-save="i3"></td><td><input aria-label="計算2" data-save="i4"></td></tr>
+<tr><td>キャッシュ</td><td>L1TEX</td><td><input aria-label="キャッシュ1" data-save="i5"></td><td><input aria-label="キャッシュ2" data-save="i6"></td></tr>
+<tr><td>VRAM</td><td>VRAMかL2</td><td><input aria-label="VRAM1" data-save="i7"></td><td><input aria-label="VRAM2" data-save="i8"></td></tr>
+<tr><td>塗り重ね</td><td>CROP</td><td><input aria-label="塗り1" data-save="i9"></td><td><input aria-label="塗り2" data-save="i10"></td></tr>
+<tr><td>三角形</td><td>PDかPES+VPC</td><td><input aria-label="三角形1" data-save="i11"></td><td><input aria-label="三角形2" data-save="i12"></td></tr>
+</table></div>
+<p>予想と違った行こそ、学べる所です。理由を考えてください。</p>
+
+<h3 id="observe-scene">4.3 自分のレンダラーを見る</h3>
+<p>負荷を0に戻し、「影」「シーン」「ブルーム」「トーン」を順に見ます。</p>
+<div class="scroll"><table>
+<tr><th>区間</th><th>予想</th><th>結果</th></tr>
+<tr><td>影</td><td>ZROP、または幾何のユニット。SMはほとんど空いている</td><td><input aria-label="影" data-save="i13"></td></tr>
+<tr><td>シーン</td><td>SMかL1TEX</td><td><input aria-label="シーン" data-save="i14"></td></tr>
+<tr><td>ブルーム</td><td>L1TEX。パスの間に、バリアの隙間がある</td><td><input aria-label="ブルーム" data-save="i15"></td></tr>
+<tr><td>トーン</td><td>CROPかL1TEX</td><td><input aria-label="トーン" data-save="i16"></td></tr>
+</table></div>
+<p>「影」のSMの空きは、次章で使います。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-half">5.1 詰まっていない所を直す</h3>
+<p>塗り重ねの負荷を1段にして、<code>UnitFillPS.hlsl</code>に、短い計算を足します。<code>float x = 0.5; for (int i = 0; i &lt; 4; ++i) x = x * 1.01 + 0.01;</code>のような式で、結果を色に使ってください。CROPで詰まっている間は、時間がほとんど変わらないはずです。どこまで足すと変わるかを調べます: <input aria-label="計算を足せた量" data-save="i17"></p>
+
+<h3 id="break-index">5.2 キャッシュの境目を探す</h3>
+<p><code>CacheBytes</code>を、16KBから2倍ずつ増やします。時間が増える場所が、キャッシュの大きさの手がかりです。L1の境目とL2の境目で、2回増えるはずです: <input aria-label="境目" data-save="i18"></p>
+
+<h3 id="break-lock">5.3 周波数を固定しない</h3>
+<p><code>stable</code>を付けずに<code>units</code>を実行します。筆者の環境では、計算と塗り重ねが約1.45倍速くなりました。ところが、256MBの範囲の読み取りだけは、4.0ミリ秒から5.4ミリ秒に<strong>遅く</strong>なりました。3回測っても同じでした。 <span class="tag">測定</span> 理由は、筆者にも分かっていません。GPU Traceで、L2とVRAMの値を比べると、手がかりが見つかるかもしれません: <input aria-label="固定の有無の違い" data-save="i19"></p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 上から下へ、指標をたどる</summary>
+<p>NVIDIAの方法は、いちばん高いユニットから始めて、理由を1段ずつ掘り下げます。 <span class="tag">NVIDIA公開情報</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">指標のたどり方</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="54" y="40" class="t">区間を選ぶ</text>
+<text x="42" y="58" class="t">いちばん長い所</text>
+<path class="ar" marker-end="url(#a2)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="213" y="40" class="t">最も高いユニット</text>
+<text x="211" y="58" class="t">80%と60%で分ける</text>
+<path class="ar" marker-end="url(#a2)" d="M337 44H361"/>
+<rect class="box" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="385" y="40" class="t">そのユニットの内訳</text>
+<text x="390" y="58" class="t">SMなら待ちの理由</text>
+<path class="ar" marker-end="url(#a2)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="583" y="40" class="t">1つだけ直す</text>
+<text x="580" y="58" class="t">もう一度測る</text>
+</svg></div><figcaption>図40-2 先に「何が」を決め、次に「なぜ」を調べます。</figcaption></figure>
+<p>SMがいちばん高い場合は、次に「SMが動いている間に、命令をどれだけ出せたか」を見ます。</p>
+<div class="scroll"><table>
+<tr><th>SMが命令を出せた割合</th><th>意味</th><th>次の手</th></tr>
+<tr><td>80%を超える</td><td>命令の数で詰まっている</td><td>計算を減らす。16ビットの型を使う</td></tr>
+<tr><td>60%を下回る</td><td>ウェーブが、何かを待っている</td><td>待つ理由を見る</td></tr>
+</table></div>
+<p>待つ理由で多いのは、L1TEXの結果待ちです。このときは、SMに置くウェーブを増やすか、待ち時間を縮めます。ウェーブの数は、1スレッドが使う<strong>レジスター</strong>の数で決まります。変数を長く持ち続けるシェーダーほど、置けるウェーブが減ります。</p>
+<p>見出しの数字だけで判断しない理由も、ここにあります。「SMが90%の時間で動いていた」というのは、「待っているウェーブが、1つでもあった」という意味にすぎません。</p>
+</details>
+
+<details class="deep"><summary>6.2 どのユニットも低いとき</summary>
+<p>いちばん高いユニットが60%を下回ったら、次を順に疑います。 <span class="tag">NVIDIA公開情報</span></p>
+<div class="scroll"><table>
+<tr><th>原因</th><th>GPU Traceでの見え方</th></tr>
+<tr><td>CPUからの命令が間に合わない</td><td>GPUが、完全に空いている区間がある</td></tr>
+<tr><td>バリアや、描画と計算の切り替え</td><td>区間の境目で、SMのウェーブが0に落ちる</td></tr>
+<tr><td>小さなディスパッチの連続</td><td>SMの一部だけが動いている</td></tr>
+<tr><td>キャッシュのヒット率が低い</td><td>L2のヒット率が下がり、VRAMの値も高くない</td></tr>
+<tr><td>システムメモリからの読み取り</td><td>PCIeの値が高い</td></tr>
+</table></div>
+<p>2番目の隙間は、非同期コンピュートで埋められることがあります。</p>
+</details>
+
+<details class="deep"><summary>6.3 世代による違い</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>GPU Traceでの違い</th></tr>
+<tr><td>Turing</td><td>GPU Traceが使える、最初の世代 <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ampere</td><td>描画と計算のキューで、計算どうしを同時に動かせる <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Ada</td><td>要確認</td></tr>
+<tr><td>Blackwell</td><td><strong>Hardware Events</strong>で、計算の始まりと終わりを、より正確に記録できる <span class="tag">NVIDIA公開情報</span></td></tr>
+</table></div>
+<p>ユニットの数と周波数は、同じ世代でも製品ごとに違います。割合で見る理由は、そこにもあります。</p>
+</details>
+
+<details class="deep"><summary>6.4 Range ProfilerやPIXとの関係</summary>
+<p>古いNVIDIAの記事には、<strong>Range Profiler</strong>が出てきます。区間を何度も再生し、多くの指標を集める道具です。GPU Traceは、動いているアプリを1回で記録します。非同期コンピュートのような、時間の重なりを見るのに向いています。</p>
+<p>PIXのGPU Captureにも、NVIDIAのカウンターを表示する機能があります。ただし、別々のキューの仕事を重ねずに分析します。重なりを見たいときは、GPU TraceかPIXのTiming Captureを使います。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>Renderer.exe units stable</code>で、7行の結果が出た</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>5つの負荷について、いちばん高いユニットを書き込んだ</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>予想と違ったユニットについて、理由を1つ考えた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>最も高い値が85%のときと40%のときで、次にすることの違いを言える</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>性能カウンターの権限のエラー</td><td>管理者として動いていない</td><td>右クリックの「管理者として実行」。または、NVIDIA Appの開発者向けの設定</td></tr>
+<tr><td>目印の区間が出ない</td><td><code>USE_PIX</code>がない</td><td>第39章の<code>Markers.h</code></td></tr>
+<tr><td>起動したアプリがすぐ終わる</td><td>Nsight Graphicsの版が、ドライバーやAgility SDKより古い</td><td>新しい版で試す</td></tr>
+<tr><td>「負荷」の区間が見つからない</td><td>2キーを押していない</td><td>タイトルの「負荷 ○ ms」</td></tr>
+<tr><td>値が毎回違う</td><td>周波数が固定されていない</td><td>Lock Clocks to Base</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>いちばん混んでいるユニットを直します。ほかを軽くしても、時間は変わりません。</li>
+<li>80%を超えたら仕事を減らし、60%を下回ったら待つ理由を探します。</li>
+<li>道具の読み方は、答えの分かっている負荷で練習できます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>「影」のパスでは、SMがほとんど空いているはずです。第41章では、その空きにブルームの計算を重ねます。重ねると本当に速くなるのかを、この章の見方で判定します。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-trace-overview.html">GPU Trace Overview</a>、<a href="https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-trace-ui.html">GPU Trace UI Reference</a>、<a href="https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-trace-system-architecture.html">System Architecture Guide</a>（NVIDIA）</li>
+<li><a href="https://developer.nvidia.com/blog/the-peak-performance-analysis-method-for-optimizing-any-gpu-workload/">The Peak-Performance-Percentage Analysis Method for Optimizing Any GPU Workload</a>（NVIDIA）</li>
+<li><a href="https://developer.nvidia.com/nvidia-development-tools-solutions-err_nvgpuctrperm-permission-issue-performance-counters">性能カウンターの権限</a>（NVIDIA）</li>
+<li><a href="https://devblogs.microsoft.com/pix/gpu-captures/">GPU Captures</a>（PIX on Windows）</li>
+</ul>

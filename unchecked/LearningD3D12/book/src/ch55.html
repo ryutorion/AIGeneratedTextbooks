@@ -1,0 +1,547 @@
+<header>
+<h1>第55章 Opacity Micromaps</h1>
+<p class="lead">葉のように穴のある三角形を、レイで描きます。穴の形を先にGPUへ教えて、シェーダーに聞く回数を減らします。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>穴のある三角形を、すべての当たり（any hit）のシェーダーで描きます。</li>
+<li>三角形を細かく分け、それぞれが透明か不透明かを、CPUで調べます。</li>
+<li>その地図をGPUに渡し、シェーダーが動いた回数と時間を比べます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch53.html">第53章</a>（当たりのシェーダー）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト106個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>地図なしと、4つの細かさで描画。デバッグレイヤーとGPU-Based Validationの警告は0件。3か所とも、5つの絵の全画素が一致</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Graphicsの画面。RTX 40以降での速さ</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 穴の形を、先に教えておく</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>葉の1枚1枚を三角形で作ると、数が多くなりすぎます。そこで、四角形に葉の絵を貼り、絵の外側を「穴」とみなします。</p>
+<p>困るのは、レイが四角形に当たっても、そこが葉か穴か分からないことです。RTコアは画像を読めません。当たるたびに、シェーダーへ聞きに戻ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">地図がないとき</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="211" height="60" rx="5"/>
+<text x="95" y="40" class="t">RTコア</text>
+<text x="65" y="58" class="t">四角形に当たった</text>
+<path class="ar" marker-end="url(#a1)" d="M219 44H243"/>
+<rect class="hot" x="245" y="14" width="211" height="60" rx="5"/>
+<text x="327" y="40" class="t">any hit</text>
+<text x="320" y="58" class="t">画像を読む</text>
+<path class="ar" marker-end="url(#a1)" d="M455 44H479"/>
+<rect class="box" x="481" y="14" width="211" height="60" rx="5"/>
+<text x="568" y="40" class="t">RTコア</text>
+<text x="539" y="58" class="t">穴なら続きを探す</text>
+</svg></div><figcaption>図55-1 当たりの候補が出るたびに、RTコアとシェーダーを往復します。</figcaption></figure>
+<p>葉が重なっていると、1本のレイで何回も往復します。</p>
+
+<h3 id="map">2.2 三角形を、細かい三角形に分ける</h3>
+<p><strong>Opacity Micromap（OMM）</strong>は、三角形を小さな三角形に分け、1つずつに状態を付けた地図です。1回分けると4つ、N回分けると4のN乗個になります。小さな三角形を<strong>マイクロ三角形</strong>と呼びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f2t"><title id="f2t">分ける順番</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<path fill="none" stroke="currentColor" d="M60 215 L300 215 L60 25 Z"/><path fill="none" stroke="currentColor" d="M180 215 L180 120 L60 120 Z"/>
+<text x="92" y="190">0</text><text x="140" y="158">1</text><text x="212" y="190">2</text><text x="92" y="94">3</text>
+<text x="44" y="236">角0</text><text x="290" y="236">角1</text><text x="66" y="24">角2</text>
+<rect class="box" x="360" y="40" width="150" height="40"/><text x="376" y="66">透明: 通り抜ける</text>
+<rect class="box" x="360" y="92" width="150" height="40"/><text x="376" y="118">不透明: 必ず当たる</text>
+<rect class="hot" x="360" y="144" width="250" height="40"/><text x="376" y="170">不明: シェーダーに聞く</text>
+</svg></div><figcaption>図55-2 番号は、GPUが決めた順番です。次の番号とは、必ず辺か角でつながります。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>状態</th><th>GPUの動き</th></tr>
+<tr><td>透明</td><td>当たらなかったことにして、先へ進む</td></tr>
+<tr><td>不透明</td><td>当たりと決める。シェーダーは動かない</td></tr>
+<tr><td>不明（中央は透明）</td><td>シェーダーに聞く</td></tr>
+<tr><td>不明（中央は不透明）</td><td>シェーダーに聞く</td></tr>
+</table></div>
+<p>「不明」が2種類あるのは、聞かずに済ませる使い方もあるからです。印を付けたレイでは、中央の状態をそのまま答えにします。影のように、縁が少しずれてもよい所で使います。</p>
+
+<h3 id="layers">2.3 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>地図の並び（OMM Array）を作り、BLASから番号で指す</td></tr>
+<tr><td>ランタイムとドライバー</td><td>地図を、GPUが読める形に作り直す</td></tr>
+<tr><td>GPU</td><td>木をたどりながら地図を引き、決まらない所だけシェーダーを動かす</td></tr>
+<tr><td>観測</td><td>any hitが動いた回数と、時間</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch54</code>を<code>code\ch55</code>へ複製して始めます。次の250個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない250個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Culling.cpp-->
+<!--code step1/Culling.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/GeometryCounter.cpp-->
+<!--code step1/GeometryCounter.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Meshlet.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Cull.hlsl-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshAS.hlsl-->
+<!--code step1/Shaders/MeshMS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Meshlet.hlsli-->
+<!--code step1/Shaders/MeshletCull.hlsli-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/Scene.hlsli-->
+<!--code step1/Shaders/ShadowAS.hlsl-->
+<!--code step1/Shaders/ShadowMS.hlsl-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/Transform.hlsli-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/Shaders/Visibility.hlsli-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 地図を焼く</h3>
+<!--code step1/Leaves.h-->
+<!--code step1/Leaves.cpp-->
+<!--code step1/OpacityMap.h-->
+<!--code step1/OpacityMap.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/OpacityMapTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<p>この段階では、絵は変わりません。単体テストで確かめます。</p>
+<h4>葉の絵を、式で作る</h4>
+<p>絵のファイルは使わず、<code>MakeLeafImage</code>で作ります。大きさは512×512です。透明な所にも緑を入れました。縁で色が混ざったとき、黒ずまないようにするためです。</p>
+<h4>分ける順番を合わせる</h4>
+<p>小さな三角形の順番は、仕様の図で決まっています。 <span class="tag">仕様</span> <code>Subdivide</code>は、4つに分けることを繰り返して、その順番を作ります。子の三角形の角を入れ替えるのが要点です。間違えると、地図の中身が別の場所に付きます。</p>
+<h4>迷ったら、必ず「不明」にする</h4>
+<p>「透明」か「不透明」と答えた所では、二度とシェーダーに聞きません。間違えると、葉に穴が開くか、穴がふさがります。</p>
+<p>そこで<code>Classify</code>は、次のようにします。</p>
+<ul>
+<li>三角形を囲む長方形の中の、すべての画素を調べる。長方形なので、少し広めに見る。</li>
+<li>画像の読み取りでは、隣の画素と混ざる。混ざる相手まで含める。</li>
+<li>GPUの位置の丸めのために、画素の1/64の余裕を足す。</li>
+<li>全部が同じ側なら言い切る。そうでなければ「不明」にする。</li>
+</ul>
+<p>単体テストは、言い切った所を45点ずつ読んで、うそがないことを確かめます。</p>
+
+<h3 id="step2">3.2 ステップ2: シェーダーで葉を描く</h3>
+<!--code step2/BushShape.h-->
+<!--code step2/BushShape.cpp-->
+<!--code step2/ObjectList.h-->
+<!--code step2/RayScene.h-->
+<!--code step2/RayScene.cpp-->
+<!--code step2/Reflections.h-->
+<!--code step2/Reflections.cpp-->
+<!--code step2/Shaders/Reflections.hlsl-->
+<!--code step2/Shaders/Shading.hlsli-->
+<!--code step2/StructureBuffer.h-->
+<!--code step2/StructureBuffer.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>壺の間に、64個の茂みが現れます。茂みは、絵を貼った四角形48枚でできています。</p>
+<h4>不透明の印を外す</h4>
+<p>これまでのBLASは、すべての三角形に「不透明」の印を付けていました。印があると、any hitは動きません。茂みだけ、印のないBLASを作ります。</p>
+<p>代わりに<code>NO_DUPLICATE_ANYHIT_INVOCATION</code>を付けます。1つの三角形について、any hitが2回以上動かないことを約束する印です。 <span class="tag">仕様</span> 回数を数えるために付けました。</p>
+<h4>目に見える茂みも、レイで描く</h4>
+<p>この章の茂みは、画面に見える分もレイで描きます。<code>RayGenerationBush</code>が、画素ごとに1本飛ばします。深度バッファーより手前だけを調べるので、壺に隠れた葉は描かれません。</p>
+<p>深度には書きません。そのため、茂みの陰になった物は、次のフレームでも間引かれません。</p>
+
+<h3 id="step3">3.3 ステップ3: 地図をGPUに渡す</h3>
+<!--code step3/Barrier.h-->
+<!--code step3/BushShape.h-->
+<!--code step3/BushShape.cpp-->
+<!--code step3/Device.cpp-->
+<!--code step3/RayScene.h-->
+<!--code step3/RayScene.cpp-->
+<!--code step3/Reflections.cpp-->
+<!--code step3/Shaders/Shading.hlsli-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。Uキーで、地図の細かさが変わります。</p>
+<h4>3つを順に作る</h4>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f3t"><title id="f3t">地図とBLASを作る</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="211" height="60" rx="5"/>
+<text x="95" y="40" class="t">元の値</text>
+<text x="80" y="58" class="t">2ビットずつ</text>
+<path class="ar" marker-end="url(#a3)" d="M219 44H243"/>
+<rect class="hot" x="245" y="14" width="211" height="60" rx="5"/>
+<text x="320" y="40" class="t">OMM Array</text>
+<text x="302" y="58" class="t">ドライバーが作る</text>
+<path class="ar" marker-end="url(#a3)" d="M455 44H479"/>
+<rect class="box" x="481" y="14" width="211" height="60" rx="5"/>
+<text x="573" y="40" class="t">BLAS</text>
+<text x="533" y="58" class="t">三角形と番号で結ぶ</text>
+</svg></div><figcaption>図55-3 地図を作り終えてから、BLASを作ります。間にバリアが要ります。</figcaption></figure>
+<p>茂みの四角形は、どれも同じ絵を貼っています。地図は、四角形を分けた2つの三角形の分だけで足ります。96個の三角形は、番号で0か1を指します。</p>
+<p>BLASは地図の場所を覚えます。<strong>レイを飛ばす間も地図は読まれる</strong>ので、BLASを作った後も捨てられません。 <span class="tag">仕様</span> 元の値と番号のバッファーは、作り終えれば要りません。</p>
+<h4>影には、2状態の地図を使う</h4>
+<p>影のレイ（<code>RayQuery</code>）は、any hitを動かせません。そこで「不明」を中央の状態とみなす印<code>FORCE_OMM_2_STATE</code>を付けます。画像を読まずに、葉の形の影が落ちます。</p>
+<p>影のために、茂みをもう1つずつ、TLASに置きました。影の細かさは、いつも8にしたいからです。目に見える茂みの細かさを変えても、影は変わりません。どちらの茂みに当てるかは、マスクで選びます。<strong>見えるレイのマスクに影用を含めると、同じ葉を2回調べてしまいます。</strong></p>
+<p>ピクセルシェーダーは、このためにシェーダーモデル6.9へ上げました。<code>RayQuery</code>で地図を使うには、6.9の新しい指定が必要です。 <span class="tag">仕様</span></p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-states">4.1 細かさと、「不明」の割合</h3>
+<p>起動時のログです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>細かさ</th><th>マイクロ三角形（1つの三角形につき）</th><th>透明</th><th>不透明</th><th>不明</th><th>元の値</th><th>焼く時間（Release）</th></tr>
+<tr><td>2</td><td>16</td><td>12.5%</td><td>0.0%</td><td>87.5%</td><td>8バイト</td><td>1.4</td></tr>
+<tr><td>4</td><td>256</td><td>58.6%</td><td>7.8%</td><td>33.6%</td><td>128バイト</td><td>1.6</td></tr>
+<tr><td>6</td><td>4,096</td><td>69.2%</td><td>20.9%</td><td>10.0%</td><td>2KB</td><td>2.3</td></tr>
+<tr><td>8</td><td>65,536</td><td>72.1%</td><td>24.5%</td><td>3.4%</td><td>32KB</td><td>7.4</td></tr>
+</table></div>
+<p>焼く時間はミリ秒で、GPUに作らせる前までの値です。1回細かくすると数は4倍になりますが、「不明」は葉の縁にしか残らないので、割合は減っていきます。</p>
+
+<h3 id="observe-count">4.2 any hitの回数と、時間</h3>
+<p>Release、垂直同期なし、<code>stable</code>で、1,500フレームを2回ずつ測りました。1280×720です。場所は、茂みの前（x=0、y=1.2、z=1.5）です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>地図</th><th>any hitの回数</th><th>茂み</th><th>あなたの環境</th></tr>
+<tr><td>なし</td><td>1,645,098</td><td>0.453</td><td><input aria-label="a" data-save="i1"></td></tr>
+<tr><td>細かさ2</td><td>1,409,122</td><td>0.429</td><td><input aria-label="b" data-save="i2"></td></tr>
+<tr><td>細かさ4</td><td>484,232</td><td>0.364</td><td><input aria-label="c" data-save="i3"></td></tr>
+<tr><td>細かさ6</td><td>143,533</td><td>0.351</td><td><input aria-label="d" data-save="i4"></td></tr>
+<tr><td>細かさ8</td><td>48,415</td><td>0.348</td><td><input aria-label="e" data-save="i5"></td></tr>
+</table></div>
+<p>時間はミリ秒です。</p>
+<ul>
+<li><strong>回数は34分の1になりました。</strong> 絵は、1画素も変わりません。</li>
+<li>時間は23%減りました。回数ほどは減りません。木をたどる時間と、当たった後に光を計算する時間が残るからです。</li>
+<li>細かさ4で、減らせる時間のほとんどが減りました。</li>
+</ul>
+<p>壺のすぐ後ろ（z=3.5）では、映り込みにも葉が映ります。映り込みの時間は、0.595から0.502ミリ秒になりました。 <span class="tag">測定</span></p>
+
+<h3 id="observe-pix">4.3 PIXで、地図を見る</h3>
+<p>PIXの加速構造の表示は、OMMに対応しています。茂みのBLASを選んで、地図の色分けを探します。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>表示の場所</td><td><input aria-label="場所" data-save="i6"></td></tr>
+<tr><td>細かさ2と8の見え方の違い</td><td><input aria-label="違い" data-save="i7"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>どれも、地図の大きさは変えません。GPUが範囲の外を読むことはありません。</p>
+
+<h3 id="break-order">5.1 順番を間違える</h3>
+<p><code>OpacityMap.cpp</code>の<code>Subdivide</code>で、2番目の子の角を入れ替えます。<code>UvTriangle{ca, bc, ab}</code>を<code>UvTriangle{ab, bc, ca}</code>にします。警告は1つも出ません。茂みの前では、293,450画素が変わりました。 <span class="tag">測定</span> 葉が、ちぎれた模様になります。「透明」と言い切った所が、別の場所に付いたからです。単体テストでは、順番のテストが失敗します。</p>
+
+<h3 id="break-two">5.2 見える葉も、2状態で済ませる</h3>
+<p><code>RayGenerationBush</code>の<code>RAY_FLAG_NONE</code>を<code>RAY_FLAG_FORCE_OMM_2_STATE</code>に変えて、Uキーで細かさを変えます。</p>
+<div class="scroll"><table>
+<tr><th>細かさ</th><th>変わった画素（921,600のうち）</th><th>茂みの時間</th></tr>
+<tr><td>2</td><td>218,811</td><td>0.414</td></tr>
+<tr><td>4</td><td>102,855</td><td>0.362</td></tr>
+<tr><td>8</td><td>11,243</td><td>0.348</td></tr>
+</table></div>
+<p><span class="tag">測定</span> 細かさ2では、葉が三角形の紙切れになります。8では、縁が少しぎざぎざになるだけです。それでも時間は減りませんでした。<strong>細かさ8では、残った3%を消しても得がありません。</strong> 影で使ったのは、速さのためではなく、<code>RayQuery</code>から画像を読まずに済ませるためです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 細かくしすぎると、遅くなる</summary>
+<p>仕様の上限は12です。<code>Levels</code>を<code>{9, 10, 11, 12}</code>に変えて、茂みの前で比べました。この変更では、影の地図も細かさ12になります。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>細かさ</th><th>GPUが作った地図</th><th>焼く時間</th><th>不明</th><th>any hitの回数</th><th>茂み</th></tr>
+<tr><td>9</td><td>128.5KB</td><td>20</td><td>2.3%</td><td>33,146</td><td>0.391</td></tr>
+<tr><td>10</td><td>512.5KB</td><td>78</td><td>2.3%</td><td>33,272</td><td>0.502</td></tr>
+<tr><td>11</td><td>2,048.5KB</td><td>246</td><td>1.7%</td><td>25,115</td><td>0.503</td></tr>
+<tr><td>12</td><td>8,192.5KB</td><td>902</td><td>1.5%</td><td>20,836</td><td>0.502</td></tr>
+</table></div>
+<ul>
+<li><strong>回数は減ったのに、時間は増えました。</strong> 細かさ10からは、地図なしより遅くなっています。</li>
+<li>地図は、レイをたどる間に読まれます。大きくなるとキャッシュに入りきらず、読む時間が増えたと考えられます。 <span class="tag">測定からの推測</span></li>
+<li>細かさ9より先では、マイクロ三角形が画像の1画素より小さくなります。葉の縁では、どれだけ分けても「不明」が残ります。</li>
+</ul>
+<p>目安は、<strong>マイクロ三角形が、画像の画素より小さくならない範囲</strong>です。この絵は512画素なので、9回分けると1画素になります。時間を見ると、6で十分でした。1つの三角形が大きいほど、細かくする意味があります。</p>
+<p>地図の大きさは、元の値とほぼ同じ（＋0.5KB）でした。4のN乗×2ビットで見積もれます。</p>
+</details>
+
+<details class="deep"><summary>6.2 世代による違い</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>OMMの動き</th></tr>
+<tr><td>Turing（RTX 20）</td><td>使える</td></tr>
+<tr><td>Ampere（RTX 30）</td><td>使える。本書で測ったのは、この世代</td></tr>
+<tr><td>Ada（RTX 40）</td><td>RTコアに、OMMを調べる専用の部分がある <span class="tag">NVIDIA公開情報</span></td></tr>
+<tr><td>Blackwell（RTX 50）</td><td>同じ。詳しい違いは要確認 <span class="tag">要確認</span></td></tr>
+</table></div>
+<p>Microsoftの記事は「すべてのGeForce RTXで加速される」と書いています。NVIDIAは、Adaの新しい機能として専用の回路を説明しています。2つの資料から、Adaより前では、別の方法で処理していると考えられます。どこで何をしているかは、公開されていません。 <span class="tag">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった案</summary>
+<div class="scroll"><table>
+<tr><th>採用しなかった案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>NVIDIAのOMM SDKで焼く</td><td>速い。同じ地図を自動でまとめる</td><td>本書では、焼く手順そのものを見せる</td></tr>
+<tr><td>1ビットの地図だけを使う</td><td>大きさが半分</td><td>縁が崩れる。絵を変えずに比べられない</td></tr>
+<tr><td>全部が同じ状態の三角形に、特別な番号を使う</td><td>地図が要らない</td><td>2つの三角形は、どちらも葉と穴の両方を含む</td></tr>
+<tr><td>葉を、本物の三角形で作る</td><td>穴がない</td><td>三角形が増え、木も大きくなる。細かい葉には向かない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Uキーで細かさを変えても、絵が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>終了時のログで、any hitの回数が減ることを確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>「不明」が必要な理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>細かくしすぎると遅くなる理由を、測定の値で説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>葉がちぎれて見える</td><td>分ける順番か、画像の座標が合っていない</td><td>単体テスト。<code>LeafTriangles</code>と<code>MakeBush</code>の角の順番を見比べる</td></tr>
+<tr><td>地図を使っても、回数が減らない</td><td>パイプラインの<code>ALLOW_OPACITY_MICROMAPS</code>がない</td><td><code>Reflections.cpp</code>の<code>Flags</code></td></tr>
+<tr><td>四角い葉になる</td><td>any hitが動いていない。不透明の印が付いたまま</td><td><code>BushShape.cpp</code>の<code>Flags</code></td></tr>
+<tr><td>回数が2倍になる</td><td>影用の茂みにも当たっている</td><td>レイのマスクが<code>VisibleMask</code>か<code>BushMask</code>か</td></tr>
+<tr><td>葉の影が落ちない</td><td>シャドウマップを使っている</td><td>Tキーで、影をレイに切り替える</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>穴のある三角形では、RTコアとシェーダーの往復が増えます。</li>
+<li>OMMは、往復しなくても決まる所を先に教えます。迷う所は「不明」にすれば、絵は変わりません。</li>
+<li>細かさには、ちょうどよい所があります。画像の画素より細かくしません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>これまで、GPUの仕事の順番は、CPUがコマンドリストに書いていました。第56章では、GPUの中のシェーダーが、次に動かすシェーダーと、その量を決めます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/hlsl-specs/proposals/0024-opacity-micromaps/">Opacity Micromaps（HLSL proposal 0024）</a>（Microsoft）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html">DirectX Raytracing (DXR) Functional Spec</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/directx/omm/">D3D12 Opacity Micromaps</a>（DirectX Developer Blog）</li>
+<li><a href="https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf">NVIDIA Ada GPU Architecture</a>（NVIDIA）</li>
+</ul>

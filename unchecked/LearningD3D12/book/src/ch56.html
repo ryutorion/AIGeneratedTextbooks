@@ -1,0 +1,555 @@
+<header>
+<h1>第56章 Work Graphs</h1>
+<p class="lead">GPUの中のシェーダーが、次に動かすシェーダーとその量を決めます。物とメッシュレットの選別を、1つのグラフにまとめます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>写るメッシュレットの一覧を、<code>ExecuteIndirect</code>で作ります。</li>
+<li>同じ一覧を、ワークグラフで作ります。</li>
+<li>2つの方法の時間と、増幅シェーダーの時間を比べます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch50.html">第50章</a>（GPU駆動描画）と、<a href="ch51.html">第51章</a>（メッシュシェーダー）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜2と完成コードの、DebugとRelease。単体テスト106個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>4つの作り方で描画。デバッグレイヤーの警告は0件。GPU-Based Validationは、Windowsのソフトウェア実装（WARP）で、3つの作り方とも警告0件</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>一覧を使う作り方の、NVIDIA GPUでのGPU-Based Validation。</strong> 筆者の環境では、GPUが止まりました（3.3節）。PIXとNsight Graphicsの画面も未確認</td></tr>
+</table></div>
+<div class="note"><p>ワークグラフは、GeForce RTX 30シリーズから使えます。 <span class="tag">NVIDIA公開情報</span> RTX 20シリーズでは、ステップ1までが動き、ワークグラフの選択肢は出ません。</p></div>
+
+<h2 id="concept">2. 概念: 仕事が、次の仕事を作る</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第50章では、コンピュートシェーダーが命令を書き、<code>ExecuteIndirect</code>がそれを読みました。段階が増えると、次のことが困ります。</p>
+<ul>
+<li>段階の間に、必ずバリアが入る。前の段階がすべて終わるまで、次を始められない。</li>
+<li>途中の結果を置くバッファーを、いちばん多い場合に合わせて用意する。</li>
+<li>段階の数は、CPUがコマンドリストに書いた分だけ。</li>
+</ul>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 214" role="img" aria-labelledby="f1t"><title id="f1t">2つの進め方</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">物（間接）</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="182" height="28" rx="3"/><text x="217" y="36" class="t">物を選ぶ</text>
+<text x="8" y="80" class="t">メッシュ（間接）</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="385" y="62" width="257" height="28" rx="3"/><text x="454" y="80" class="t">メッシュレットを選ぶ</text>
+<text x="8" y="124" class="t">物（グラフ）</text><path class="dash" d="M150 140H690"/>
+<rect class="box" x="150" y="106" width="182" height="28" rx="3"/><text x="217" y="124" class="t">物を選ぶ</text>
+<text x="8" y="168" class="t">メッシュ（グラフ）</text><path class="dash" d="M150 184H690"/>
+<rect class="hot" x="204" y="150" width="278" height="28" rx="3"/><text x="283" y="168" class="t">メッシュレットを選ぶ</text>
+<path class="ar" marker-end="url(#a1)" d="M150 198H690"/><text x="8" y="202" class="t">時間</text>
+</svg></div><figcaption>図56-1 左から右へ時間が進みます。ワークグラフでは、選ばれた物から順に、次の処理が始まります。長さは説明のための図で、測定値ではありません。</figcaption></figure>
+
+<h3 id="graph">2.2 ノードとレコード</h3>
+<p><strong>ワークグラフ</strong>は、シェーダーを矢印でつないだ物です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">この章のグラフ</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="74" y="40" class="t">CPU</text>
+<text x="50" y="58" class="t">レコード1つ</text>
+<path class="ar" marker-end="url(#a2)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="237" y="40" class="t">物を選ぶ</text>
+<text x="237" y="58" class="t">64個ずつ</text>
+<path class="ar" marker-end="url(#a2)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="379" y="40" class="t">メッシュレットを選ぶ</text>
+<text x="414" y="58" class="t">32個ずつ</text>
+<path class="ar" marker-end="url(#a2)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="604" y="40" class="t">一覧</text>
+<text x="588" y="58" class="t">UAVに書く</text>
+</svg></div><figcaption>図56-2 四角がノードです。矢印の上を、小さなデータが流れます。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>言葉</th><th>意味</th></tr>
+<tr><td>ノード</td><td>グラフの中の、1つのシェーダー</td></tr>
+<tr><td>レコード</td><td>ノードへ渡す、小さなデータ。届くと、ノードが動く</td></tr>
+<tr><td>バッキングメモリ</td><td>レコードなどを置く作業場所。アプリが用意し、中身はGPUが管理する</td></tr>
+</table></div>
+<p>レコードは、書き終えて送り出すと、次のノードを動かせるようになります。ほかのスレッドが終わるのを待ちません。</p>
+
+<h3 id="launch">2.3 ノードの動き方</h3>
+<div class="scroll"><table>
+<tr><th>種類</th><th>動き方</th></tr>
+<tr><td>broadcasting</td><td>1つのレコードで、いくつものグループを動かす。この章で使う</td></tr>
+<tr><td>coalescing</td><td>いくつかのレコードをまとめて、1つのグループが受け取る</td></tr>
+<tr><td>thread</td><td>1つのレコードで、1つのスレッドを動かす</td></tr>
+</table></div>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>状態オブジェクトを作り、<code>SetProgram</code>で選び、<code>DispatchGraph</code>で始める</td></tr>
+<tr><td>ランタイムとドライバー</td><td>要るメモリの量を計算する</td></tr>
+<tr><td>GPU</td><td>レコードがたまった所から、ノードを動かす</td></tr>
+<tr><td>観測</td><td>選んだ数、段階ごとの時間</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch55</code>を<code>code\ch56</code>へ複製して始めます。次の257個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない257個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BushShape.cpp-->
+<!--code step1/BushShape.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/GeometryCounter.cpp-->
+<!--code step1/GeometryCounter.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/Leaves.cpp-->
+<!--code step1/Leaves.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Meshlet.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/ObjectList.h-->
+<!--code step1/OpacityMap.cpp-->
+<!--code step1/OpacityMap.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/RayScene.cpp-->
+<!--code step1/RayScene.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/Reflections.cpp-->
+<!--code step1/Reflections.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshAS.hlsl-->
+<!--code step1/Shaders/MeshMS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Reflections.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/Scene.hlsli-->
+<!--code step1/Shaders/Shading.hlsli-->
+<!--code step1/Shaders/ShadowAS.hlsl-->
+<!--code step1/Shaders/ShadowMS.hlsl-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/Transform.hlsli-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/Shaders/Visibility.hlsli-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/StructureBuffer.cpp-->
+<!--code step1/StructureBuffer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/OpacityMapTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 一覧をExecuteIndirectで作る</h3>
+<!--code step1/Barrier.h-->
+<!--code step1/Culling.h-->
+<!--code step1/Culling.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/Shaders/Cull.hlsl-->
+<!--code step1/Shaders/CullObject.hlsli-->
+<!--code step1/Shaders/ListMS.hlsl-->
+<!--code step1/Shaders/Meshlet.hlsli-->
+<!--code step1/Shaders/MeshletCull.hlsli-->
+<!--code step1/Shaders/MeshletList.hlsli-->
+<!--code step1/Shaders/SelectMeshlet.hlsli-->
+<!--code step1/Shaders/SelectMeshlets.hlsl-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>Jキーを押すと、三角形の作り方が順に変わります。</p>
+<div class="scroll"><table>
+<tr><th>作り方</th><th>メッシュレットを選ぶ所</th></tr>
+<tr><td>頂点シェーダー</td><td>選ばない</td></tr>
+<tr><td>増幅シェーダー</td><td>描画の中（第51章）</td></tr>
+<tr><td><code>ExecuteIndirect</code>の一覧</td><td>描画の前。物ごとに1つの<code>Dispatch</code></td></tr>
+</table></div>
+<h4>一覧にする理由</h4>
+<p>増幅シェーダーは、1つの物につき、少なくとも1グループが動きます。木の箱はメッシュレットが1つしかないので、もったいない使い方です。選んだ結果を1本の一覧に詰めれば、描画は「一覧の長さ分のメッシュシェーダー」だけで済みます。</p>
+<h4>数を、必ず範囲に収める</h4>
+<p>GPUが書いた数で描くときは、歯止めが要ります。</p>
+<ul>
+<li>一覧に入る数<code>MaxListed</code>を超えたら、書かない。</li>
+<li>動かすグループの数は、入った分だけにする。</li>
+<li>メッシュシェーダーの1つの向きは、65,535グループまで。 <span class="tag">仕様</span> 横を256に固定し、縦を増やす。最後の行の余りは、三角形0個にする。</li>
+</ul>
+<h4>まとめて数を足す</h4>
+<p><code>InterlockedAdd</code>を1つずつ呼ぶと、全スレッドが同じ場所を奪い合います。一緒に動いているスレッドの分をまとめ、代表の1つだけが足します（第40章の方法）。</p>
+
+<h3 id="step2">3.2 ステップ2: ワークグラフにする</h3>
+<!--code step2/Culling.h-->
+<!--code step2/Culling.cpp-->
+<!--code step2/Device.h-->
+<!--code step2/Device.cpp-->
+<!--code step2/Mesh.h-->
+<!--code step2/Mesh.cpp-->
+<!--code step2/MeshRenderer.h-->
+<!--code step2/MeshRenderer.cpp-->
+<!--code step2/Shaders/CullGraph.hlsl-->
+<!--code step2/WorkGraph.h-->
+<!--code step2/WorkGraph.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/Renderer.vcxproj-->
+<p>これがこの章の完成形です。Jキーに、ワークグラフの一覧が加わります。</p>
+<h4>判定のシェーダーは、同じ物を使う</h4>
+<p><code>SelectObject</code>と<code>SelectMeshlet</code>は、ステップ1のままです。変わったのは、つなぎ方だけです。だから、時間の差は、つなぎ方の差と見なせます。</p>
+<h4>つなぎ方は、名前で決まる</h4>
+<p><code>SelectObjects</code>の出力の引数名<code>SelectMeshletsOfObject</code>が、次のノードの関数名と同じです。C++側では、<code>INCLUDE_ALL_AVAILABLE_NODES</code>を付けるだけで、2つがつながります。</p>
+<h4>出力は、全員で呼ぶ</h4>
+<p><code>GetThreadNodeOutputRecords</code>は、グループの全スレッドが必ず呼びます。要らないスレッドは0個を頼みます。<code>if</code>の中で呼ぶのは、間違った使い方です。 <span class="tag">仕様</span></p>
+<h4>上限を宣言する</h4>
+<p><code>NodeMaxDispatchGrid</code>と<code>MaxRecords</code>は、守る約束です。<strong>超えたときの動きは、決められていません。</strong> <span class="tag">仕様</span> そこで、シェーダーで<code>min</code>を取り、C++でも起動時に確かめて例外にします。</p>
+<h4>作業場所を、2つ用意する</h4>
+<p>バッキングメモリは、最初の1回だけ<code>INITIALIZE</code>を付けて準備します。1回目と2回目の間引きは、別のコマンドリストに、別のスレッドが記録することがあります。どちらが先に<code>INITIALIZE</code>を付けるかが入れ替わらないよう、作業場所を分けました。</p>
+
+<h3 id="danger">3.3 GPU側の検証と、一覧の組み合わせ</h3>
+<div class="warn"><p>GPU-Based Validationを有効にしたまま、一覧を使う描き方を動かさないでください。筆者の環境（RTX 3080 Ti、ドライバー621.47）では、GPUの応答が止まりました（0x887A0006）。</p></div>
+<ul>
+<li>起きたのは、検証を有効にしたDebug版だけです。検証なしのDebug版とRelease版では、起きていません。 <span class="tag">測定</span></li>
+<li>直前に、ピクセルシェーダーが<code>Objects</code>の範囲外を読んだという記録が残りました。ただし、記録の中の命令の番号は、あり得ない値でした。</li>
+<li>同じ検証を、GPUを使わないWARPで行うと、警告は0件でした。絵も、3つの作り方で全画素が一致しました。レイの処理はWARPが対応していないので、外して試しています。 <span class="tag">測定</span></li>
+</ul>
+<p>アプリ側の誤りは見つかっていません。検証のために書き換えられたシェーダーと、ドライバーの組み合わせの問題だと考えられます。 <span class="tag">測定からの推測</span> 完成コードでは、検証が有効な間、Jキーで一覧の描き方を選べないようにしました。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-time">4.1 3つの作り方を比べる</h3>
+<p>Release、垂直同期なし、<code>stable</code>で、1,500フレームを3回ずつ測りました。1280×720で、値は中央値です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>作り方</th><th>選んだ数</th><th>1回目の選別</th><th>2回目の選別</th><th>シーン</th><th>フレーム</th></tr>
+<tr><td>始まりの場所</td><td>増幅シェーダー</td><td>—</td><td>0.007</td><td>0.061</td><td>0.466</td><td>1.128</td></tr>
+<tr><td>始まりの場所</td><td>ExecuteIndirect</td><td>25,023</td><td>0.226</td><td>0.077</td><td>0.491</td><td>1.388</td></tr>
+<tr><td>始まりの場所</td><td>ワークグラフ</td><td>25,023</td><td>0.063</td><td>0.095</td><td>0.489</td><td>1.240</td></tr>
+<tr><td>壁の前</td><td>増幅シェーダー</td><td>—</td><td>0.008</td><td>0.060</td><td>0.148</td><td>0.628</td></tr>
+<tr><td>壁の前</td><td>ExecuteIndirect</td><td>538</td><td>0.242</td><td>0.076</td><td>0.119</td><td>0.850</td></tr>
+<tr><td>壁の前</td><td>ワークグラフ</td><td>538</td><td>0.052</td><td>0.094</td><td>0.107</td><td>0.666</td></tr>
+<tr><td>高い所</td><td>増幅シェーダー</td><td>—</td><td>0.009</td><td>0.062</td><td>0.562</td><td>1.319</td></tr>
+<tr><td>高い所</td><td>ExecuteIndirect</td><td>25,170</td><td>0.324</td><td>0.077</td><td>0.550</td><td>1.637</td></tr>
+<tr><td>高い所</td><td>ワークグラフ</td><td>25,170</td><td>0.065</td><td>0.095</td><td>0.530</td><td>1.374</td></tr>
+</table></div>
+<p>時間はミリ秒です。「高い所」は、x=0、y=3、z=-3から少し下を向いた位置です。</p>
+<ul>
+<li><strong>一覧を作る1回目の時間は、ワークグラフが<code>ExecuteIndirect</code>の約4分の1でした。</strong> 物が481〜731個しか写らないのに、<code>ExecuteIndirect</code>では、その数だけ<code>Dispatch</code>が並びます。壁の前では、538個の物に、メッシュレットが1つずつしかありません。それでも0.242ミリ秒かかりました。</li>
+<li>2回目の選別では、新しく描く物が0個でした。このときは、ワークグラフのほうが0.02ミリ秒ほど遅くなります。始めるだけでも、時間がかかるからです。</li>
+<li>描画だけを見ると、壁の前では一覧が速くなりました。箱ごとに増幅シェーダーを動かさずに済むからです。</li>
+<li><strong>それでも、フレーム全体では、増幅シェーダーがいちばん速いままでした。</strong> 完成コードの初めの設定は、変えません。</li>
+</ul>
+<p>あなたの環境（始まりの場所のフレーム）: 増幅シェーダー <input aria-label="a" data-save="i1">、ExecuteIndirect <input aria-label="b" data-save="i2">、ワークグラフ <input aria-label="c" data-save="i3"></p>
+
+<h3 id="observe-memory">4.2 作業場所の大きさ</h3>
+<p>起動時のログは「最小20,418KB、最大20,418KB」でした。 <span class="tag">測定</span> 流れるレコードは1つ8バイトなのに、1つの作業場所に約20MBを使います。この章では2つなので、約40MBです。</p>
+
+<h3 id="observe-pix">4.3 PIXで、ノードごとに見る</h3>
+<p>PIXで1フレームを記録し、<code>DispatchGraph</code>を選びます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>ノードの名前が見える場所</td><td><input aria-label="場所" data-save="i4"></td></tr>
+<tr><td>それぞれのノードが動いた回数</td><td><input aria-label="回数" data-save="i5"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<div class="note"><p>この章では、GPUが受け取る数を変える実験はしません。上限の約束を破ると、何が起きるか決められていないからです。</p></div>
+
+<h3 id="break-bounds">5.1 上限を、ゆるく宣言する</h3>
+<p>宣言だけを大きくします。実際に流す量は変えないので、安全です。始まりの場所で測りました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>変えた所</th><th>作業場所</th><th>1回目の選別</th></tr>
+<tr><td>元のまま</td><td>20,418KB</td><td>0.063</td></tr>
+<tr><td><code>MaxMeshletGroups</code>を32から1024に</td><td>25,520KB</td><td>0.062</td></tr>
+<tr><td><code>MaxRecords</code>を64から256に</td><td>30,618KB</td><td>0.062</td></tr>
+<tr><td><code>NodeMaxDispatchGrid(128, …)</code>を4096に</td><td>25,521KB</td><td>0.062</td></tr>
+</table></div>
+<p>時間は変わらず、メモリだけが増えました。NVIDIAの資料も、上限をできるだけ実際に近づけることを勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h3 id="break-init">5.2 毎フレーム、作業場所を準備し直す</h3>
+<p><code>WorkGraph.cpp</code>の<code>used.isReady = true;</code>を消します。絵は正しいままです。時間も、測れるほどは変わりませんでした（0.063ミリ秒）。 <span class="tag">測定</span> このグラフとGPUでは、準備は軽い仕事でした。</p>
+
+<h3 id="break-forget">5.3 準備を忘れる（やってはいけない）</h3>
+<div class="warn"><p><code>INITIALIZE</code>を1度も付けずに動かさないでください。中身の分からないメモリを、GPUが仕事の一覧として読みます。本書でも実行していません。</p></div>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 ExecuteIndirectとの比較</summary>
+<div class="scroll"><table>
+<tr><th></th><th>ExecuteIndirect</th><th>ワークグラフ</th></tr>
+<tr><td>段階の間</td><td>バリアで待つ</td><td>待たない</td></tr>
+<tr><td>途中の置き場所</td><td>アプリが管理する</td><td>GPUが管理する。大きさはドライバーが決める</td></tr>
+<tr><td>シェーダーの切り替え</td><td>1回の呼び出しでは、基本は1種類</td><td>ノードごとに違うシェーダーを選べる</td></tr>
+<tr><td>段階の数</td><td>CPUが決める</td><td>32段まで。自分自身へ戻る再帰もできる</td></tr>
+<tr><td>三角形を描く</td><td>できる</td><td>この版ではできない</td></tr>
+<tr><td>後で全員を待つ処理</td><td>バリアを置けばよい</td><td>苦手。グラフの外に出して、バリアで待つ</td></tr>
+</table></div>
+<p>この章の<code>ExecuteIndirect</code>は、物ごとに<code>Dispatch</code>を1つ書く、素直な作り方です。小さな仕事をまとめて、少ない<code>Dispatch</code>に詰め直せば、差は縮まるはずです。 <span class="tag">要確認</span> ただし、詰め直すための処理を、自分で書くことになります。<strong>ワークグラフの利点は、その詰め直しをGPUに任せられることです。</strong></p>
+<p>NVIDIAの資料は、次の使い方を勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+<ul>
+<li>1つのノードに、ある程度の量の仕事をさせる。小さすぎると、流すための費用が目立つ。</li>
+<li>条件ごとに、小さなシェーダーへ分ける。何でもできる大きなシェーダーを避ける。</li>
+<li>データはレコードで渡す。同じUAVを読み書きして渡さない。</li>
+</ul>
+</details>
+
+<details class="deep"><summary>6.2 仕事が見つからないとき</summary>
+<p>2回目の選別では、隠れていた物が新しく見えたときだけ、仕事が生まれます。止まったカメラでは0個です。それでも、物を調べる処理と、グラフを始める費用は残ります。</p>
+<p>この場面なら、1回目だけをワークグラフにする設計もあります。1回目と2回目で違う方法を使うと、確かめる組み合わせが増えます。本書では、同じ方法にそろえました。</p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった案</summary>
+<div class="scroll"><table>
+<tr><th>採用しなかった案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>グラフの中から三角形を描く</td><td>一覧も要らない</td><td>メッシュノードは、仕様で「提案中」とされている <span class="tag">仕様</span></td></tr>
+<tr><td>一覧を、coalescingのノードでまとめて書く</td><td>書き込みの奪い合いが減る</td><td>ウェーブの命令で、すでにまとめている</td></tr>
+<tr><td>影の描画にも使う</td><td>影も速くなるかもしれない</td><td>完成形ではレイの影を使う。確かめる組み合わせを増やさない</td></tr>
+<tr><td>作業場所を1つにする</td><td>メモリが半分</td><td>並列に記録すると、準備の順番を保証できない</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Jキーで作り方を変えても、絵が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>終了時のログで、一覧の数を確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>レコードが届くとノードが動く流れを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span><code>ExecuteIndirect</code>より速くなる場合と、ならない場合を、1つずつ挙げられる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>Jキーに、ワークグラフが出ない</td><td>GPUかドライバーが対応していない。または、GPU側の検証が有効</td><td><code>WorkGraphsTier</code>と、<code>UseGpuValidation</code></td></tr>
+<tr><td>状態オブジェクトを作れない</td><td>ノードの名前か、レコードの型が合っていない</td><td>デバッグレイヤーの文。出力の引数名と関数名</td></tr>
+<tr><td>物が欠ける</td><td>上限を超えて、<code>min</code>で切られた</td><td>一覧の数と、<code>MaxListed</code></td></tr>
+<tr><td>三角形が何も出ない</td><td><code>DispatchMesh</code>の引数の並びが違う</td><td><code>ListState</code>と<code>MeshletList.hlsli</code>を見比べる</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>ワークグラフは、レコードが届いた所から次の処理を始めます。段階の間で、全員を待ちません。</li>
+<li>小さな仕事がたくさんあるとき、<code>ExecuteIndirect</code>より大きく速くなりました。</li>
+<li>新しい仕組みが、いつも全体を速くするとは限りません。この場面では、増幅シェーダーが最速でした。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>これで、本書で扱う仕組みがそろいました。最後の第57章では、要件から始めて、どれを使い、どれを使わないかを自分で決めます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/WorkGraphs.html">D3D12 Work Graphs</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/directx/d3d12-work-graphs/">D3D12 Work Graphs</a>（DirectX Developer Blog）</li>
+<li><a href="https://developer.nvidia.com/blog/work-graphs-in-direct3d-12-a-case-study-of-deferred-shading/">Work Graphs in Direct3D 12: A Case Study of Deferred Shading</a>（NVIDIA）</li>
+</ul>

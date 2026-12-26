@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>binlens</AssemblyName>
+    <RootNamespace>Binlens.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Binlens.Core/Binlens.Core.csproj" />
+  </ItemGroup>
+</Project>

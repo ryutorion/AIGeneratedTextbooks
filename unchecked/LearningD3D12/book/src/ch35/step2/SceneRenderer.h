@@ -1,0 +1,110 @@
+#pragma once
+
+#include "Bloom.h"
+#include "Camera.h"
+#include "CommandContext.h"
+#include "CommandQueue.h"
+#include "DescriptorHeap.h"
+#include "Device.h"
+#include "EnvironmentLight.h"
+#include "FrameRing.h"
+#include "Gallery.h"
+#include "GpuMemory.h"
+#include "GpuModel.h"
+#include "GpuTimer.h"
+#include "Mesh.h"
+#include "MeshRenderer.h"
+#include "MipGenerator.h"
+#include "ReleaseQueue.h"
+#include "RenderGraph.h"
+#include "RenderQueue.h"
+#include "RenderTexture.h"
+#include "SkyRenderer.h"
+#include "SwapChain.h"
+#include "Texture.h"
+#include "ToneMapper.h"
+#include "UploadRing.h"
+#include "WorkerPool.h"
+
+#include <windows.h>
+#include <d3d12.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <span>
+#include <vector>
+
+// 1フレーム分の描画を組み立てる。何をどの順に描くかは、ここに集める。
+class SceneRenderer
+{
+public:
+    SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width, UINT height);
+
+    // 描画先の大きさが変わったら呼ぶ。GPUが何も使っていないときに限る。
+    void Resize(UINT width, UINT height);
+
+    // 画像をファイルから読み直す。古い画像は、描き終わるまでreleasesに預ける。Renderの前に呼ぶ。
+    void ReloadTextures(CommandQueue& queue, CommandContext& commands, ReleaseQueue& releases);
+
+    // バックバッファーへの描画を記録する。送るのは、FrameRing::EndFrame。secondsは始めてからの秒数。
+    void Render(FrameRing& ring, const SwapChain& swapChain, const Camera& camera, float seconds);
+
+    // 露出を変える。1段上げると、明るさが2倍になる。
+    void AdjustExposure(float stops) { exposureStops_ = std::clamp(exposureStops_ + stops, -10.0f, 6.0f); }
+    float ExposureStops() const { return exposureStops_; }
+
+    // ブルームの有無を切り替える。
+    // 絵に使うVRAMを、256MBに制限するかどうか。
+    void TogglePictureLimit() { pictureLimitEnabled_ = !pictureLimitEnabled_; }
+    // 絵を、ファイルから読み直す。
+    void ReloadPictures() { gallery_.Reload(); }
+    // 絵を読む方法を、次の物に切り替える。
+    void NextPictureLoader() { gallery_.NextLoader(); }
+    const Gallery::Usage& PictureUsage() const { return gallery_.LastUsage(); }
+
+    void ToggleBloom() { bloomEnabled_ = !bloomEnabled_; }
+
+    // 直前のRenderで、描画の命令を何回出したか。
+    std::size_t DrawCount() const { return drawCount_; }
+
+    // GPUの時間。
+    std::span<const GpuTimer::Result> GpuTimes() const { return timer_.Results(); }
+
+private:
+    // 描く物を、すべて一覧に加える。
+    void AddObjects(float seconds, const Float4x4& viewProjection, const Float3& cameraPosition,
+                    ReleaseQueue& releases);
+
+    // Assetsフォルダーの画像を読む。
+    Texture LoadTexture(CommandQueue& queue, CommandContext& commands, const wchar_t* file);
+
+    const Device& device_;
+    GpuMemory memory_;
+    DescriptorHeap descriptors_;
+    MipGenerator mips_;
+    MeshRenderer meshes_;
+    ToneMapper toneMapper_;
+    EnvironmentLight environment_;
+    SkyRenderer sky_;
+    Mesh cube_;
+    Mesh sphere_;
+    GpuModel vase_;
+    Texture crate_;
+    Texture floor_;
+    Texture white_;
+    WorkerPool workers_{2}; // 呼び出し側と合わせて、3つのスレッドで記録する
+    Gallery gallery_;
+    UploadRing uploads_;
+    GpuTimer timer_;
+    RenderGraph graph_;
+    Bloom bloom_;
+    RenderTexture sceneColor_; // シーンの光の量。1を超えてもよい
+    RenderTexture depth_;
+    RenderTexture shadowMap_; // 光の側から見た奥行き
+    RenderQueue queue_;
+    bool bloomEnabled_ = true;
+    bool pictureLimitEnabled_ = false;
+    float exposureStops_ = -2.3f; // 2の-2.3乗で、約0.2倍
+    std::size_t drawCount_ = 0; // 直前のフレームのもの
+    std::vector<Float4x4> scattered_;
+};

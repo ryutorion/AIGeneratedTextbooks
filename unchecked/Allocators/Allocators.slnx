@@ -1,0 +1,21 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Profile" />
+    <BuildType Name="Release" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/Build/">
+    <File Path="Build/Common.props" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="vcpkg-configuration.json" />
+    <File Path="vcpkg.json" />
+  </Folder>
+  <Project Path="Allocators/Allocators.vcxproj" />
+  <Project Path="Benchmarks/Benchmarks.vcxproj" />
+  <Folder Name="/Samples/">
+    <Project Path="Samples/MiniEngine/MiniEngine.vcxproj" />
+  </Folder>
+  <Project Path="Tests/Tests.vcxproj" />
+</Solution>

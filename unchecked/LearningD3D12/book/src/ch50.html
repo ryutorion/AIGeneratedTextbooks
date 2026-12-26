@@ -1,0 +1,534 @@
+<header>
+<h1>第50章 GPU駆動描画</h1>
+<p class="lead">何を描くかを、GPUが決めます。CPUは「場面にある物」を渡すだけです。画面の外の物も、壁に隠れた物も、GPUが自分で省きます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>すべての形を、1組の頂点バッファーと番号のバッファーにまとめます。</li>
+<li>コンピュートシェーダーが、写る物だけを選んで、描く命令を書きます。</li>
+<li><code>ExecuteIndirect</code>で、その命令をまとめて実行します。</li>
+<li>ほかの物に完全に隠れた物も、描く前に省きます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch41.html">第41章</a>（コンピュートシェーダーのパス）と、<a href="ch49.html">第49章</a>（番号で画像を選ぶ）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト97個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>起動、描画、終了。デバッグレイヤーとGPU-Based Validationの警告は0件。3つの場所で、描いた絵が第49章と画素単位で一致。省く設定を7フレームごとに切り替えても、警告なし</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Graphicsの画面</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 命令を、GPUに書かせる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>これまでは、CPUが物を並べ替え、写る物を選び、描画の命令を1つずつ記録していました。物が増えると、CPUの時間が増えます。</p>
+<p>それに、CPUは「隠れているかどうか」を知りません。深度バッファーは、GPUにあります。CPUへ読み戻すと、第11章で見たとおり、何フレームも遅れます。<strong>答えを持っているGPUに、選ばせます。</strong></p>
+
+<h3 id="how">2.2 間接描画の仕組み</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">1フレームの流れ</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="54" y="40" class="t">物の一覧を</text>
+<text x="72" y="58" class="t">渡す</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="237" y="40" class="t">写る物を</text>
+<text x="249" y="58" class="t">選ぶ</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="409" y="40" class="t">命令と数を</text>
+<text x="403" y="58" class="t">バッファーへ</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="hot" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="592" y="40" class="t">まとめて</text>
+<text x="604" y="58" class="t">描く</text>
+</svg></div><figcaption>図50-1 CPUは、最初の箱だけを書きます。残りは、すべてGPUの中で進みます。</figcaption></figure>
+<p><code>ExecuteIndirect</code>は、バッファーの中の命令を読んで描く命令です。3つの物を使います。</p>
+<div class="scroll"><table>
+<tr><th>物</th><th>役割</th></tr>
+<tr><td>引数バッファー</td><td>描く命令の並び。中身は、<code>DrawIndexedInstanced</code>の引数と同じ</td></tr>
+<tr><td>数のバッファー</td><td>何個実行するか</td></tr>
+<tr><td>コマンドシグネチャ</td><td>1個の命令の中に、何がどの順で入っているか</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 150" role="img" aria-labelledby="f2t"><title id="f2t">1つの命令の並び方</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="hot" x="20" y="40" width="100" height="50"/><text x="70" y="62" text-anchor="middle">物の番号</text><text x="70" y="80" text-anchor="middle">b0へ</text>
+<rect class="box" x="120" y="40" width="100" height="50"/><text x="170" y="70" text-anchor="middle">番号の数</text>
+<rect class="box" x="220" y="40" width="100" height="50"/><text x="270" y="70" text-anchor="middle">1</text>
+<rect class="box" x="320" y="40" width="100" height="50"/><text x="370" y="70" text-anchor="middle">番号の先頭</text>
+<rect class="box" x="420" y="40" width="100" height="50"/><text x="470" y="70" text-anchor="middle">頂点の先頭</text>
+<rect class="box" x="520" y="40" width="100" height="50"/><text x="570" y="70" text-anchor="middle">0</text>
+<text x="20" y="118">0バイト目</text><text x="120" y="118">4バイト目</text><text x="560" y="118">24まで</text>
+</svg></div><figcaption>図50-2 1つは24バイトです。先頭の番号が、ルート定数に入ります。残りの20バイトが、描画の引数です。</figcaption></figure>
+<p><strong>間接描画の途中では、頂点バッファーを変えないのがいちばん簡単です。</strong> そこで、すべての形を1つのバッファーにまとめます。どの形かは、「先頭の位置」と「数」だけで決まります。画像は、前章で番号になりました。</p>
+
+<h3 id="occlusion">2.3 隠れた物を、どう見つけるか</h3>
+<p>深度バッファーを、半分ずつ縮めた画像を作ります。1つの画素には、覆う範囲の<strong>いちばん遠い</strong>奥行きを残します。物のいちばん手前が、それより奥なら、その物は完全に隠れています。</p>
+<p>ただし、深度バッファーは、何かを描くまで空です。そこで、2回に分けて描きます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f3t"><title id="f3t">2回に分けて描く</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="54" y="40" class="t">前に見えた</text>
+<text x="60" y="58" class="t">物を描く</text>
+<path class="ar" marker-end="url(#a3)" d="M160 44H184"/>
+<rect class="hot" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="243" y="40" class="t">深度を</text>
+<text x="243" y="58" class="t">縮める</text>
+<path class="ar" marker-end="url(#a3)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="421" y="40" class="t">残りを</text>
+<text x="421" y="58" class="t">調べる</text>
+<path class="ar" marker-end="url(#a3)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="580" y="40" class="t">新しく見えた</text>
+<text x="592" y="58" class="t">物を描く</text>
+</svg></div><figcaption>図50-3 前のフレームで見えた物は、今も見える可能性が高い、という性質を使います。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>物</th><th>どう扱われるか</th></tr>
+<tr><td>前も今も見える</td><td>1回目で描く</td></tr>
+<tr><td>前は隠れ、今は見える</td><td>2回目で描く。<strong>その日のうちに現れる</strong>ので、欠けない</td></tr>
+<tr><td>前は見え、今は隠れた</td><td>1回目で描いてしまう。次のフレームから省く</td></tr>
+</table></div>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td><code>ExecuteIndirect</code>とコマンドシグネチャ。バリアで「命令として読む」と宣言する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>シグネチャから、命令を読む方法を用意する</td></tr>
+<tr><td>GPU</td><td>コンピュートシェーダーが命令を書き、コマンドプロセッサが読む</td></tr>
+<tr><td>観測</td><td>描いた物の数を読み戻す。CPUとGPUの時間</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch49</code>を<code>code\ch50</code>へ複製して始めます。次の219個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない219個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 形を1つのバッファーに詰める</h3>
+<!--code step1/Mesh.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<p><code>Mesh</code>クラスをやめて、形を番号で呼びます。頂点の番号は、形の中での番号のままです。描くときに<code>BaseVertexLocation</code>を足してもらいます。</p>
+<p>番号は、すべて32ビットにそろえました。16ビットの形と混ざると、番号のバッファーの設定を切り替えることになるからです。頂点が65,536個より少ない形では、番号のメモリが2倍になります。</p>
+
+<h3 id="step2">3.2 ステップ2: GPUが選んで、GPUが描く</h3>
+<!--code step2/Shaders/Scene.hlsli-->
+<!--code step2/Shaders/Mesh.hlsli-->
+<!--code step2/Shaders/MeshVS.hlsl-->
+<!--code step2/Shaders/ShadowVS.hlsl-->
+<!--code step2/Shaders/Cull.hlsl-->
+<!--code step2/Barrier.h-->
+<!--code step2/Mesh.h-->
+<!--code step2/Mesh.cpp-->
+<!--code step2/ObjectList.h-->
+<!--code step2/Culling.h-->
+<!--code step2/Culling.cpp-->
+<!--code step2/MeshRenderer.h-->
+<!--code step2/MeshRenderer.cpp-->
+<!--code step2/MaterialShow.cpp-->
+<!--code step2/GpuModel.h-->
+<!--code step2/GpuModel.cpp-->
+<!--code step2/Gallery.h-->
+<!--code step2/Gallery.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p><code>RenderQueue.h</code>と<code>RenderQueue.cpp</code>は、もう使いません。プロジェクトから外して、削除します。</p>
+<h4>書く場所のもらい方</h4>
+<p>何千もの物を、同時に調べます。写る物は、<code>InterlockedAdd</code>で数を1つ増やし、<strong>増やす前の値</strong>を自分の置き場所にします。2つのスレッドが同じ値を受け取ることはありません。</p>
+<p>終わったとき、数のバッファーには、書いた命令の数が残っています。</p>
+<h4>バリアを忘れない</h4>
+<p>数と命令は、「コンピュートシェーダーが書く」から「命令として読む」へ、使い方が変わります。<code>SYNC_EXECUTE_INDIRECT</code>と<code>ACCESS_INDIRECT_ARGUMENT</code>を指定します。</p>
+<p>バリアがないと、コマンドプロセッサは、書きかけの命令を読むかもしれません。でたらめな数の描画は、GPUを止めることがあります。</p>
+<h4>失った物</h4>
+<p>まとめ描きを、いったん手放しました。写る物の数だけ、描画の命令があります。並べ替えも、していません。命令はGPUの中で作られるので、CPUの負荷は増えません。GPUの負荷は、4.1節で測ります。</p>
+
+<h3 id="step3">3.3 ステップ3: 隠れた物を省く</h3>
+<!--code step3/Shaders/DepthReduce.hlsl-->
+<!--code step3/DepthPyramid.h-->
+<!--code step3/DepthPyramid.cpp-->
+<!--code step3/Shaders/Cull.hlsl-->
+<!--code step3/Culling.h-->
+<!--code step3/Culling.cpp-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。Gキーで、隠れた物を省くかどうかを切り替えられます。</p>
+<h4>2の累乗にそろえる理由</h4>
+<p>縮めた画像の大きさは、1024×512のような2の累乗にします。すると、どの段もちょうど半分になり、「4画素が1画素に対応する」関係が崩れません。画面の大きさから最初の段へ写すときだけ、重なる画素をすべて見ます。</p>
+<h4>4画素だけ見れば済む理由</h4>
+<p>物の範囲が1画素以下になる段を選びます。1画素以下の幅なら、またぐ画素は、縦も横も2つまでです。どんなに大きな物でも、読むのは4回で済みます。</p>
+<h4>迷ったら描く</h4>
+<p>この判定は、間違えるなら「見える」の側に間違えます。球で囲み、その球を箱で囲むので、実際より大きく見積もります。描きすぎても、絵は正しいままです。<strong>省きすぎると、物が消えます。</strong></p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-time">4.1 描いた物の数と時間</h3>
+<p>Releaseで、垂直同期なし、周波数を固定（<code>stable</code>）して、1,500フレームを2回ずつ測りました。物は全部で2,327個です。 <span class="tag">測定</span></p>
+<p>写ると判断された物の数:</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>画面の範囲だけで選ぶ</th><th>隠れた物も省く</th></tr>
+<tr><td>始まりの場所</td><td>481個</td><td>481個</td></tr>
+<tr><td>絵の壁の前</td><td>1,433個</td><td>538個</td></tr>
+<tr><td>壺のすぐ前</td><td>561個</td><td>446個</td></tr>
+</table></div>
+<p>時間（ミリ秒。2回の平均）:</p>
+<div class="scroll"><table>
+<tr><th>場所と設定</th><th>CPUの記録</th><th>シーンを描く</th><th>間引きの合計</th><th>フレーム全体</th></tr>
+<tr><td>始まりの場所: 第49章</td><td>0.265</td><td>0.398</td><td>-</td><td>0.812</td></tr>
+<tr><td>始まりの場所: 範囲だけ</td><td>0.150</td><td>0.374</td><td>0.022</td><td>0.811</td></tr>
+<tr><td>始まりの場所: 隠れた物も</td><td>0.158</td><td>0.399</td><td>0.081</td><td>0.901</td></tr>
+<tr><td>絵の壁の前: 第49章</td><td>0.249</td><td>0.222</td><td>-</td><td>0.636</td></tr>
+<tr><td>絵の壁の前: 範囲だけ</td><td>0.144</td><td>0.200</td><td>0.022</td><td>0.642</td></tr>
+<tr><td>絵の壁の前: 隠れた物も</td><td>0.143</td><td>0.063</td><td>0.081</td><td><strong>0.564</strong></td></tr>
+<tr><td>壺のすぐ前: 第49章</td><td>0.250</td><td>0.349</td><td>-</td><td>0.763</td></tr>
+<tr><td>壺のすぐ前: 範囲だけ</td><td>0.144</td><td>0.298</td><td>0.022</td><td>0.737</td></tr>
+<tr><td>壺のすぐ前: 隠れた物も</td><td>0.154</td><td>0.298</td><td>0.082</td><td>0.798</td></tr>
+</table></div>
+<p>読み取れることは4つです。</p>
+<ul>
+<li><strong>CPUの記録の時間は、4割ほど減りました。</strong> 並べ替えと、写るかどうかの判定がなくなったからです。</li>
+<li>選ぶだけなら、GPUの負荷は0.022ミリ秒です。</li>
+<li>隠れた物を省く仕組みには、約0.06ミリ秒かかります。画面の大きさで決まるので、物が少なくても減りません。</li>
+<li><strong>元が取れたのは、壁の前だけでした。</strong> ほかの2か所では、かえって遅くなっています。</li>
+</ul>
+<p>隠れた物を省く仕組みは、「隠れた物が多く、描くのが重い」場面のための物です。箱は三角形が12個しかないので、描いても安く済みます。仕組みを入れたら、必ず測ってください。あなたの環境: 始まりの場所 <input aria-label="時間" data-save="i1">ミリ秒、壁の前 <input aria-label="時間" data-save="i2">ミリ秒</p>
+
+<h3 id="observe-wall">4.2 自分の目で確かめる</h3>
+<p>Gキーを押して、<code>描いた物</code>の数を見比べます。絵は変わらないはずです。</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>省かない</th><th>省く</th></tr>
+<tr><td>始まりの場所</td><td><input aria-label="数" data-save="i3"></td><td><input aria-label="数" data-save="i4"></td></tr>
+<tr><td>壺のすぐ前</td><td><input aria-label="数" data-save="i5"></td><td><input aria-label="数" data-save="i6"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.3 PIXで、GPUが書いた命令を見る</h3>
+<p>PIXで1フレームを記録し、<code>ExecuteIndirect</code>を開きます。引数バッファーの中身と、展開された描画を見比べてください。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>展開された描画の数</td><td><input aria-label="数" data-save="i7"></td></tr>
+<tr><td>数のバッファーの値</td><td><input aria-label="値" data-save="i8"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>どれも、命令の置き場所の外には書きません。GPUは止まりません。</p>
+
+<h3 id="break-first">5.1 2回目をやめる</h3>
+<p><code>SceneRenderer.cpp</code>の<code>drawScene(list, Culling::Second);</code>を消します。止まって見ている間は、正しい絵と1画素も違いませんでした。違いが出るのは、新しく見えるようになったフレームだけです。起動して最初の1フレームを保存すると、物が1つもなく、空だけが写りました。前のフレームで見えた物が、まだないからです。 <span class="tag">測定</span></p>
+<p>カメラを素早く回すと、画面の端の物が、1フレーム遅れて現れます。60Hzなら、約17ミリ秒です。気づきますか: <input aria-label="はい・いいえ" data-save="i9"></p>
+
+<h3 id="break-near">5.2 近い値を残す</h3>
+<p><code>DepthReduce.hlsl</code>の<code>min</code>を<code>max</code>に、最初の値を<code>0.0</code>に変えます。縮めた画像に、いちばん<strong>近い</strong>奥行きが残ります。始まりの場所で、描く物が481個から172個に減り、画面の約46%の画素が変わりました。 <span class="tag">測定</span> 少しでも手前に何かがあれば、「隠れた」と判断してしまうからです。物の縁や、すき間から見える物が消えます。</p>
+<p><strong>縮めるときにどの値を残すかは、好みの問題ではありません。</strong> 「迷ったら描く」の側に倒れる値を選びます。</p>
+
+<h3 id="break-count">5.3 数を0に戻さない</h3>
+<p><code>Culling::Select</code>の<code>WriteBufferImmediate</code>を消すと、何が起きるかを<strong>考えてください。実行はしません。</strong> 数は増え続け、数フレームで置き場所の終わりを超えます。範囲の外への書き込みは、<a href="ch46.html">第46章</a>で見た事故です。<code>ExecuteIndirect</code>の最大の数が、最後の歯止めになります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 間接描画の中で起きていること</summary>
+<p>仕様が決めているのは、「引数バッファーの命令を、順番に実行したのと同じ結果になる」ことです。 <span class="tag">仕様</span> 中の仕組みは、公開されていません。わかる範囲で整理します。</p>
+<div class="scroll"><table>
+<tr><th>命令の中身</th><th>ドライバーに必要な仕事</th></tr>
+<tr><td>描画だけ</td><td>コマンドプロセッサが、引数をそのまま読める</td></tr>
+<tr><td>ルート定数やビューも変える</td><td>命令ごとに、シェーダーへ渡す値を書き換える</td></tr>
+<tr><td>頂点バッファーも変える</td><td>さらに、設定も書き換える</td></tr>
+</table></div>
+<p>下へ行くほど、仕事が増えます。ドライバーが、引数バッファーをGPUが直接読める命令列に変換する場合もあると考えられます。 <span class="tag">測定からの推測</span> そのため、<strong>シグネチャは小さいほど有利</strong>です。本書では、ルート定数1つだけにしました。</p>
+<p>Vulkanには、この変換をアプリが明示的に行う拡張があります（<code>VK_NV_device_generated_commands</code>）。NVIDIAの資料は、D3D12では<code>ExecuteIndirect</code>の数のバッファーを使い、使わない命令を並べないよう勧めています。 <span class="tag">NVIDIA公開情報</span></p>
+</details>
+
+<details class="deep"><summary>6.2 物の番号を、渡さずに済ませる</summary>
+<p>シグネチャの種類には、「何番目の命令か」をルート定数に入れてくれる物もあります（<code>INCREMENTING_CONSTANT</code>）。 <span class="tag">仕様</span> ExecuteIndirectのTier 1.1で使えます。命令の中の番号が要らなくなり、描画の引数だけが並びます。</p>
+<p>代わりに、「何番目の命令が、どの物か」の表が、別に要ります。命令は4バイト小さくなりますが、読む場所が1つ増えます。</p>
+</details>
+
+<details class="deep"><summary>6.3 小さい三角形と、まとめ描き</summary>
+<p>箱は、三角形が12個しかありません。1つずつ描画の命令にすると、GPUは「小さい描画」をたくさん処理します。命令の区切りごとに、設定の確認が入ります。</p>
+<p>形ごとに数を数えて、まとめ描きの命令を作る方法もあります。1回目のシェーダーで数え、2回目で詰めるので、パスが増えます。次章のメッシュシェーダーは、別の答えです。小さなかたまりを単位にして、描画という区切りをなくします。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>前のフレームの深度で判定する</td><td>1回で済む</td><td>新しく現れた物が、1フレーム欠ける</td></tr>
+<tr><td>大きな物をCPUが選び、先に描く</td><td>前のフレームに頼らない</td><td>遮る物を、人が選ぶ必要がある</td></tr>
+<tr><td><code>SetPredication</code>で描画を止める</td><td>仕組みが単純</td><td>命令は残る。NVIDIAの資料も、数で減らすよう勧めている</td></tr>
+<tr><td>同じ物を使い回すヒントを付ける</td><td>並び替えを減らせる</td><td>まず、いちばん素直な形で測る</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドでき、テストが97個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Gキーで切り替えても、絵が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>描いた物</code>の数が、カメラの向きで変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>書く場所が重ならない理由を、自分の言葉で説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>2回に分けて描く理由を、自分の言葉で説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>何も描かれない</td><td>数のバッファーが0のまま</td><td><code>描いた物</code>の数。バリアの順番</td></tr>
+<tr><td>形が崩れる</td><td><code>baseVertex</code>を足していない</td><td>命令の5番目の値</td></tr>
+<tr><td>すべての物が、同じ場所に出る</td><td>ルート定数の番号が違う</td><td><code>DrawParameter</code>と、シグネチャの<code>RootParameterIndex</code></td></tr>
+<tr><td>カメラを動かすと、物がちらつく</td><td>2回目を描いていない。または、判定が厳しすぎる</td><td>Gキーで、省かない状態と比べる</td></tr>
+<tr><td><code>CreateCommandSignature</code>が失敗する</td><td>大きさが、引数の合計より小さい</td><td><code>ByteStride</code>と<code>sizeof(DrawCommand)</code></td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>形、画像、物の値を大きな表にまとめると、描画の間の設定がなくなります。</li>
+<li>コンピュートシェーダーが命令を書き、<code>ExecuteIndirect</code>が実行します。</li>
+<li>隠れた物は、縮めた深度で見つけます。2回に分けて描けば、欠けません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>物ごとに省けるようになりました。でも、大きな物は、一部だけが見えることがあります。第51章では、物を小さなかたまりに分けて、かたまりごとに省きます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/IndirectDrawing.html">Indirect Drawing</a>（DirectX-Specs）</li>
+<li><a href="https://learn.microsoft.com/windows/win32/direct3d12/indirect-drawing">Indirect Drawing</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-command-buffers/">Advanced API Performance: Command Buffers</a>（NVIDIA）</li>
+</ul>

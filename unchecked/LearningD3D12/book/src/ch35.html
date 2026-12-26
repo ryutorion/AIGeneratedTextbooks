@@ -1,0 +1,371 @@
+<header>
+<h1>第35章 圧縮とGPU展開</h1>
+<p class="lead">1,025MBの絵を、GDeflateで314MB、Zstdで273MBに縮め、GPUで展開します。GDeflateは圧縮なしの2倍の速さになりました。Zstdは、いちばん小さく縮むのに、GPUではいちばん遅くなりました。理由も調べます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>絵を、256KBごとに圧縮したファイルに変えられます。</li>
+<li>GDeflateとZstdを切り替え、GPUとCPUのどちらで展開するかを選べます。</li>
+<li>圧縮率、読み込み時間、CPU時間の3つで、形式を比べられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch34.html">第34章</a>（DirectStorage）、<a href="ch20.html">第20章</a>（ウェーブ）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1・2と完成コードの、DebugとRelease。単体テスト57個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。GDeflateとZstdのGPU展開は、GPU-Based Validationでも0件。CPU展開とGPU展開の画面は、1画素も違わなかった</td></tr>
+</table></div>
+<div class="warn"><p>壊れたGDeflateのデータをGPUに展開させると、TDRが起きます。DirectStorageのREADMEに、そう書かれています。 <span class="tag">仕様</span> この章のファイルを、手で書き換えて実行しないでください。変換ツールは、圧縮した直後に必ず展開し、元と同じことを確かめます。</p></div>
+
+<h2 id="concept">2. 概念: 読む量を減らし、展開をGPUに任せる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>前章の速さは、ディスクの限界の近くで止まりました。データを3分の1に縮めれば、同じ時間で3倍の絵を読めます。ただし、展開にも時間がかかります。CPUで展開すると、ゲームのほかの処理と、コアを取り合います。</p>
+
+<h3 id="lossless">2.2 圧縮の2つの柱</h3>
+<p>この章の圧縮は、元と完全に同じに戻る<strong>可逆圧縮</strong>です。どちらの形式も、次の2つを組み合わせます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 140" role="img" aria-labelledby="f1t"><title id="f1t">前に出た並びへの参照と、よく出る値を短い符号にする方法</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="10" y="24" class="t">参照: 「12バイト前から、5バイト写す」</text><rect class="hot" x="10" y="40" width="70" height="30"/><rect class="box" x="80" y="40" width="90" height="30"/><rect class="bad" x="170" y="40" width="70" height="30"/><text x="26" y="60" class="t">ABCDE</text><text x="96" y="60" class="t">1234567</text><text x="186" y="60" class="t">参照</text><path class="ar" marker-end="url(#a1)" d="M205 72C205 110 45 110 45 74"/>
+<text x="350" y="24" class="t">符号: よく出る値ほど、短いビット</text><rect class="hot" x="350" y="40" width="40" height="26"/><rect class="box" x="350" y="70" width="90" height="26"/><rect class="box" x="350" y="100" width="180" height="26"/><text x="358" y="58" class="t">A 1</text><text x="358" y="88" class="t">B 01</text><text x="358" y="118" class="t">Z 0000101</text>
+</svg></div><figcaption>図35-1 左で「同じ並び」を消し、右で残った値を短く書きます。</figcaption></figure>
+<p>参照があると、前の部分を展開し終えるまで、後の部分を展開できません。符号の長さがまちまちだと、途中のビットから読み始められません。どちらも、<strong>順番に処理すること</strong>を前提にしています。GPUの1万本のレーンとは、相性がよくありません。</p>
+
+<h3 id="formats">2.3 2つの形式の違い</h3>
+<div class="scroll"><table>
+<tr><th></th><th>GDeflate</th><th>Zstd</th></tr>
+<tr><td>元になった方式</td><td>DEFLATE（zipと同じ）</td><td>2016年にFacebookが公開した方式。RFC 8878</td></tr>
+<tr><td>独立した単位</td><td>64KBの<strong>タイル</strong>。1つの要求の中でも分かれる</td><td>要求1つが丸ごと1単位</td></tr>
+<tr><td>参照の届く範囲</td><td>タイルの中だけ</td><td>要求の先頭まで</td></tr>
+<tr><td>CPU向けの普及</td><td>ほぼDirectStorage専用</td><td>OSや通信でも広く使われる</td></tr>
+<tr><td>GPU展開（筆者の環境）</td><td>ドライバーの実装 <span class="tag">測定</span></td><td>DirectStorageのシェーダー <span class="tag">測定</span></td></tr>
+</table></div>
+<p>GDeflateは、GPUで展開するために作られました。64KBのタイルで粗く分け、タイルの中もさらに32本の流れに分けて、並列に読めるようにしています。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>要求に、圧縮形式と、展開した後の大きさを書く</td></tr>
+<tr><td>ランタイム</td><td>圧縮したデータをVRAMの入力用バッファーへ送り、展開の仕事を自分のキューに送る</td></tr>
+<tr><td>ドライバーとGPU</td><td>ドライバーが専用の実装（<strong>メタコマンド</strong>）を持っていれば使う。なければ、DirectStorageの計算シェーダーが動く</td></tr>
+<tr><td>観測</td><td>「展開する場所」の行。PIXでは、DirectStorageのキューの<code>Dispatch</code> <span class="tag no">未確認</span></td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">圧縮した要求がたどる道</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="42" y="40" class="t">ディスク</text>
+<text x="54" y="58" class="t">圧縮</text>
+<path class="ar" marker-end="url(#a2)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="160" y="40" class="t">途中のバッファー</text>
+<text x="172" y="58" class="t">メインメモリ</text>
+<path class="ar" marker-end="url(#a2)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="313" y="40" class="t">VRAMの入力用</text>
+<text x="338" y="58" class="t">圧縮</text>
+<path class="ar" marker-end="url(#a2)" d="M408 44H432"/>
+<rect class="hot" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="464" y="40" class="t">GPUで展開</text>
+<text x="455" y="58" class="t">VRAMの出力用</text>
+<path class="ar" marker-end="url(#a2)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="598" y="40" class="t">テクスチャへ</text>
+<text x="622" y="58" class="t">写す</text>
+</svg></div><figcaption>図35-2 ディスクとPCI Expressを通るのは、圧縮したデータだけです。</figcaption></figure>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch34</code>を<code>code\ch35</code>へ複製して始めます。次の130個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない130個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/ResidencyPlan.cpp-->
+<!--code step1/ResidencyPlan.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/ResidencyPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 圧縮したファイルを作る</h3>
+<p>変換ツールに、圧縮を加えます。圧縮と確認用の展開には、DirectStorageに付いている<code>IDStorageCompressionCodec</code>を使います。</p>
+<!--code step1/PackedTexture.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/Tests.vcxproj-->
+<p>最初のビルドで、<code>code\pictures</code>に<code>.gdeflate</code>と<code>.zstd</code>が48個ずつ増えます。合わせて約590MBです。</p>
+<h4>縮まない範囲は、そのまま入れる</h4>
+<p>雑音のような絵は、圧縮すると逆に長くなることがあります。そのときは元のデータを入れ、<code>Compression::None</code>と記録します。圧縮用のキューは、圧縮していない要求も受け付けます。 <span class="tag">仕様</span></p>
+
+<h3 id="step2">3.2 ステップ2: GPUで展開する</h3>
+<!--code step2/DirectStorageLoader.h-->
+<!--code step2/DirectStorageLoader.cpp-->
+<!--code step2/Gallery.h-->
+<!--code step2/Gallery.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/main.cpp-->
+<p>これがこの章の完成形です。Fキーで、次の6つを順に切り替えます。GDeflate（GPU、CPU）、Zstd（GPU、CPU）、圧縮なし、<code>ReadFile</code>です。</p>
+<h4><code>CreateQueue1</code>で形式を宣言する</h4>
+<p>展開には、VRAMのバッファーと準備が要ります。キューに形式を1つだけ宣言すると、使う分だけが用意されます。宣言しない古い<code>CreateQueue</code>では、Zstdを使えません。 <span class="tag">仕様</span></p>
+<h4>CPUに切り替える設定</h4>
+<p><code>DisableGpuDecompression</code>は開発用の設定で、ファクトリを作る前にしか変えられません。そこで、切り替えのたびにファクトリごと作り直します。製品では、DirectStorageの判断に任せてください。GPUが対応しない場合は、自動でCPUに切り替わります。</p>
+
+<h2 id="observe">4. 観測</h2>
+<p>RTX 3080 Ti、ドライバー621.47、DirectStorage 1.4.0で、5回ずつ測りました。CPU時間は、描画も含む全スレッドの合計です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>ディスク上の大きさ</th><th>読み込み時間</th><th>CPU時間</th></tr>
+<tr><td><code>ReadFile</code>（圧縮なし）</td><td>1,025MB</td><td>170〜186ミリ秒</td><td>47〜156ミリ秒</td></tr>
+<tr><td>DirectStorage（圧縮なし）</td><td>1,025MB</td><td>218〜227ミリ秒</td><td>125〜203ミリ秒</td></tr>
+<tr><td><strong>GDeflate、GPU</strong></td><td>314MB</td><td><strong>103〜115ミリ秒</strong></td><td>31〜141ミリ秒</td></tr>
+<tr><td>GDeflate、CPU</td><td>314MB</td><td>264〜278ミリ秒</td><td>4,625〜5,141ミリ秒</td></tr>
+<tr><td>Zstd、GPU</td><td><strong>273MB</strong></td><td>342〜366ミリ秒</td><td>47〜250ミリ秒</td></tr>
+<tr><td>Zstd、CPU</td><td><strong>273MB</strong></td><td>149〜165ミリ秒</td><td>2,031〜2,422ミリ秒</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 222" role="img" aria-labelledby="f3t"><title id="f3t">48枚の読み込み時間（中央の値）</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">GDeflate GPU</text><rect class="hot" x="95" y="14" width="152.1" height="24"/><text x="255" y="30" class="t">112ミリ秒</text>
+<text x="8" y="64" class="t">Zstd CPU</text><rect class="hot" x="95" y="48" width="210.5" height="24"/><text x="314" y="64" class="t">155ミリ秒</text>
+<text x="8" y="98" class="t">ReadFile</text><rect class="hot" x="95" y="82" width="233.6" height="24"/><text x="337" y="98" class="t">172ミリ秒</text>
+<text x="8" y="132" class="t">圧縮なし</text><rect class="hot" x="95" y="116" width="298.8" height="24"/><text x="402" y="132" class="t">220ミリ秒</text>
+<text x="8" y="166" class="t">GDeflate CPU</text><rect class="hot" x="95" y="150" width="374.8" height="24"/><text x="478" y="166" class="t">276ミリ秒</text>
+<text x="8" y="200" class="t">Zstd GPU</text><rect class="hot" x="95" y="184" width="484.8" height="24"/><text x="588" y="200" class="t">357ミリ秒</text>
+</svg></div><figcaption>図35-3 短いほど速い。GDeflateのGPU展開だけが、ReadFileに勝ちました。</figcaption></figure>
+<ul>
+<li>GDeflateのGPU展開は、時間も、CPU時間も、もっとも小さくなりました。</li>
+<li>CPU展開は、24スレッドをほぼ全部使います。Zstdの150ミリ秒は、その間ほかの仕事ができない150ミリ秒です。</li>
+<li>ZstdのGPU展開は、圧縮なしより遅くなりました。CPUは空きますが、代わりにGPUを長く使います。</li>
+</ul>
+<p>Zstdの結果は、今の時点の値です。この環境では、ドライバー専用の実装が使われていません。NVIDIAは、2026年の後半に最適化を提供すると述べています。 <span class="tag">NVIDIA公開情報</span> 新しいドライバーでは、「展開する場所」の行が変わるかもしれません。 <span class="tag">要確認</span></p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>「展開する場所」（GDeflate）</td><td>GPU、ドライバーの実装 (0x19)</td><td><input aria-label="GDeflateの場所" data-save="i1"></td></tr>
+<tr><td>「展開する場所」（Zstd）</td><td>GPU、DirectStorageのシェーダー (0x1A)</td><td><input aria-label="Zstdの場所" data-save="i2"></td></tr>
+<tr><td>読み込み時間（GDeflate、Zstd）</td><td>112、357ミリ秒</td><td><input aria-label="読み込み時間" data-save="i3"></td></tr>
+<tr><td>ドライバーの版</td><td>621.47</td><td><input aria-label="ドライバー" data-save="i4"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-cut">5.1 途中で切れたファイル</h3>
+<p><code>PackedTextureTests</code>の<code>RejectsTruncatedPackedFile</code>は、ファイルを1バイトだけ短くします。<code>LoadPackedTexture</code>は、GPUに渡す前に例外を投げます。圧縮したデータでは、この確認が安全の要です。</p>
+
+<h3 id="break-queue">5.2 宣言していない形式を頼む</h3>
+<p>これは、コードを読んで考えてください。GDeflateを宣言したキューに、Zstdの要求を積むと、その要求は失敗します。 <span class="tag">仕様</span> 失敗はステータスで分かるので、前章の<code>ThrowFailure</code>が、ファイル名と位置を記録します。 <span class="tag no">未確認</span></p>
+
+<h3 id="break-corrupt">5.3 圧縮したデータを書き換える</h3>
+<div class="warn"><p>実行しないでください。GPUでの展開中に、TDRが起きます。</p></div>
+<p>CPUでの展開なら、壊れたデータは失敗として返ります。GPUは、確かめながら進むと遅くなるので、正しいデータを前提にしています。配布するゲームでは、ダウンロードや修復のときに、ファイルの<strong>ハッシュ値</strong>を確かめておきます。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 並列に展開しやすいデータの構造</summary>
+<p>区切りの大きさ（<code>TextureChunkSize</code>）を変えて、変換し直しました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>区切り</th><th>GDeflate 大きさ</th><th>GPU展開</th><th>Zstd 大きさ</th><th>GPU展開</th><th>CPU展開</th></tr>
+<tr><td>64KB</td><td>313MB</td><td>150〜215ミリ秒</td><td>316MB</td><td>313〜348</td><td>195〜226</td></tr>
+<tr><td><strong>256KB</strong></td><td>314MB</td><td>104〜113</td><td>273MB</td><td>338〜359</td><td>147〜159</td></tr>
+<tr><td>1MB</td><td>312MB</td><td>109〜132</td><td>253MB</td><td><strong>682〜704</strong></td><td>164〜171</td></tr>
+</table></div>
+<p>表から、2つの設計の違いが読み取れます。</p>
+<ul>
+<li><strong>GDeflateの大きさは変わりません。</strong> もともと64KBのタイルで独立しているからです。要求を大きくしても、中のタイルは並列に展開できます。</li>
+<li><strong>Zstdは、区切るほど大きくなります。</strong> 参照が区切りを越えられないからです。逆に1MBにすると小さくなりますが、GPUで同時に進む仕事の数が4分の1に減り、時間は2倍になりました。</li>
+</ul>
+<p>GPUを速く動かすには、独立した仕事がたくさん必要です。独立させるほど、参照できる範囲が狭まり、縮みにくくなります。256KBは、その折り合いの大きさです。</p>
+</details>
+
+<details class="deep"><summary>6.2 Zstdは、なぜGPUに向かないのか</summary>
+<p>Zstdの符号化は、<strong>FSE</strong>という方法を使います。前の値を読むと、次に読むビット数と状態が決まります。1つの流れの中では、1つずつしか進めません。前に使った参照の距離を、番号だけで呼び出すしくみもあります。これも、順番に処理しないと値が決まりません。 <span class="tag">仕様</span></p>
+<p>その代わり、無駄がありません。同じ区切りの大きさで、GDeflateより1割以上縮みました。CPUには速いコアがあるので、1つの流れを高速に進められます。</p>
+<p>形式の優劣ではなく、<strong>何を並列にするか</strong>の違いです。Zstdを使う場合は、要求をたくさん同時に出すことが重要になります。</p>
+</details>
+
+<details class="deep"><summary>6.3 GPUで展開すると、描画は遅くなるのか</summary>
+<p>なります。展開は、描画と同じGPUのコアで動くからです。筆者の環境では、GDeflateもZstdも、計算用のキューを使うという報告（0x08）でした。描画と重なる間、どちらも遅くなります。どれだけ影響するかは、第41章で、キューの重なりを学んだ後に確かめられます。</p>
+<p>ロード画面なら、GPUは空いています。遊んでいる最中の読み込みでは、1フレームに読む量を抑えます。第37章のストリーミングで扱います。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>Zstdの本家のライブラリで圧縮する</td><td>圧縮の段階を細かく選べる</td><td>付属の<code>IDStorageCompressionCodec</code>で足りる。第36章では、本家を使う</td></tr>
+<tr><td>圧縮しにくい絵を、別のファイルにする</td><td>キューの宣言を減らせる</td><td>圧縮なしの要求は、どのキューでも受け付ける</td></tr>
+<tr><td>自分で展開のスレッドを用意する（<code>IDStorageCustomDecompressionQueue</code>）</td><td>独自の形式を使える</td><td>標準の形式で足りる</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが57個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>code\pictures</code>に、<code>.gdeflate</code>と<code>.zstd</code>が48個ずつできた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Fキーで6つの方法に切り替わり、どれも同じ絵が出た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>「展開する場所」の行を読み取れた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>区切りを大きくすると、Zstdだけが小さくなる理由を説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td><code>DStorageSetConfiguration1</code>が失敗する</td><td>前のファクトリが残っている</td><td><code>loader_.reset()</code>を、作る前に呼んでいるか</td></tr>
+<tr><td>「範囲の表が壊れています」と出る</td><td>古い形式か、途中で切れたファイル</td><td>該当するファイルを消して、ビルドし直す</td></tr>
+<tr><td>「展開する場所」がCPUになる</td><td>GPUかドライバーが対応していない</td><td>16進の値と、<code>DSTORAGE_COMPRESSION_SUPPORT</code>の一覧</td></tr>
+<tr><td>絵が崩れる</td><td>展開した後の大きさか位置が違う</td><td><code>UncompressedSize</code>。先にCPU展開で試す</td></tr>
+<tr><td>ビルドがとても遅い</td><td>最初の圧縮をしている</td><td>2回目からは速い</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>圧縮すると、ディスクから読む量と、転送する量がどちらも減ります。</li>
+<li>GDeflateは独立したタイルでGPUに合わせ、Zstdは無駄のなさでファイルを小さくします。</li>
+<li>最速の形式は、GPU、ドライバー、区切りの大きさで変わります。必ず測ってください。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>今の絵は、1画素に4バイトを使っています。VRAMでも、そのままの大きさです。GPUは、4×4画素のまとまりを、圧縮したまま読むことができます。第36章では、その<strong>ブロック圧縮</strong>を加え、可逆圧縮がさらに効くように並べ替えます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><code>dstorage.h</code>、README.md（NuGetパッケージMicrosoft.Direct3D.DirectStorage 1.4.0）</li>
+<li><a href="https://github.com/microsoft/DirectStorage/blob/main/Docs/DeveloperGuidance.md">Using DirectStorage</a>（Microsoft）: 要求の大きさ、CreateQueue1</li>
+<li><a href="https://developer.nvidia.com/blog/accelerating-load-times-for-directx-games-and-apps-with-gdeflate-for-directstorage/">Accelerating Load Times for DirectX Games and Apps with GDeflate for DirectStorage</a>（NVIDIA）</li>
+<li><a href="https://github.com/microsoft/DirectStorage/blob/main/GDeflate/shaders/GDeflate.hlsl">GDeflate.hlsl</a>（Microsoft）: タイルの中の32本の流れ</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8878.html">RFC 8878: Zstandard Compression</a>（IETF）</li>
+<li><a href="https://devblogs.microsoft.com/directx/directstorage-1-4-release-adds-support-for-zstandard/">DirectStorage 1.4 release adds support for Zstandard</a>（DirectX Developer Blog）</li>
+</ul>

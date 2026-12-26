@@ -1,0 +1,58 @@
+#include "SceneRenderer.h"
+
+#include "Barrier.h"
+#include "LinearMath.h"
+
+#include <array>
+#include <numbers>
+
+SceneRenderer::SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width,
+                             UINT height)
+    : device_(device), cube_(device, queue, commands, SwapChain::Format, DepthBuffer::Format),
+      frameConstants_(device, L"Frame Constants"), depth_(device, width, height)
+{
+}
+
+void SceneRenderer::Record(ID3D12GraphicsCommandList10* list, const SwapChain& swapChain, UINT frameIndex,
+                           float seconds) const
+{
+    constexpr std::array<float, 4> color{0.10f, 0.25f, 0.45f, 1.0f}; // 赤、緑、青、不透明度
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE target = swapChain.CurrentRenderTarget();
+    const D3D12_VIEWPORT viewport{
+        .Width = static_cast<float>(swapChain.Width()),
+        .Height = static_cast<float>(swapChain.Height()),
+        .MinDepth = 0.0f,
+        .MaxDepth = 1.0f,
+    };
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(swapChain.Width()), static_cast<LONG>(swapChain.Height())};
+
+    TextureBarrier(list, swapChain.CurrentBuffer(), Presentation, RenderTarget);
+    list->ClearRenderTargetView(target, color.data(), 0, nullptr);
+    const D3D12_CPU_DESCRIPTOR_HANDLE depth = depth_.View();
+    list->ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, DepthBuffer::ClearValue, 0, 0, nullptr);
+
+    // これらの設定は、コマンドリストを始めるたびに消える。毎フレーム指定する。
+    list->OMSetRenderTargets(1, &target, FALSE, &depth);
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+
+    constexpr float fovY = std::numbers::pi_v<float> / 3.0f; // 縦に60度
+    // カメラを高さ2、手前4に置き、0.4ラジアン下を向ける。その逆の変換が、ビュー行列。
+    const Float4x4 view = Translation({0.0f, -2.0f, 4.0f}) * RotationX(-0.4f);
+    const Float4x4 projection = Perspective(fovY, viewport.Width / viewport.Height, 0.1f);
+    cube_.Begin(list, frameConstants_.Write(frameIndex, {.viewProjection = view * projection}));
+
+    // 1周しながら、互いの前と後ろを通る3つの立方体。
+    const float turn = 2.0f * std::numbers::pi_v<float>;
+    for (const float start : {0.0f, turn / 3.0f, turn * 2.0f / 3.0f})
+    {
+        cube_.Draw(list, {.world = RotationX(seconds * 0.7f) * Translation({0.0f, 0.8f, 1.3f}) *
+                                   RotationY(start + seconds * 0.5f)});
+    }
+
+    // 床。薄く広げた立方体で代用する。
+    cube_.Draw(list, {.world = Scaling({6.0f, 0.1f, 6.0f}) * Translation({0.0f, -0.05f, 0.0f})});
+
+    TextureBarrier(list, swapChain.CurrentBuffer(), RenderTarget, Presentation);
+}

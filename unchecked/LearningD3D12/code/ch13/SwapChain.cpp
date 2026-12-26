@@ -1,0 +1,71 @@
+#include "SwapChain.h"
+
+#include <format>
+
+using Microsoft::WRL::ComPtr;
+
+SwapChain::SwapChain(const Device& device, CommandQueue& queue, const Window& window)
+    : device_(device), queue_(queue), width_(static_cast<UINT>(window.ClientWidth())),
+      height_(static_cast<UINT>(window.ClientHeight()))
+{
+    const DXGI_SWAP_CHAIN_DESC1 desc{
+        .Width = width_,
+        .Height = height_,
+        .Format = Format,
+        .SampleDesc = {.Count = 1},
+        .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, // GPUで描く
+        .BufferCount = BufferCount,
+        .Scaling = DXGI_SCALING_STRETCH, // ウィンドウと大きさが違えば、引き伸ばす
+        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        .AlphaMode = DXGI_ALPHA_MODE_IGNORE, // ウィンドウを透けさせない
+    };
+
+    // D3D12では、デバイスではなくキューを渡す。提示も、このキューの順番に並ぶため。
+    ComPtr<IDXGISwapChain1> swapChain;
+    device_.Check(device_.Factory()->CreateSwapChainForHwnd(queue_.Get(), window.Handle(), &desc, nullptr, nullptr,
+                                                            &swapChain),
+                  "CreateSwapChainForHwnd");
+    device_.Check(swapChain.As(&swapChain_), "QueryInterface(IDXGISwapChain4)");
+
+    // Alt+Enterで、DXGIが勝手に全画面へ切り替えるのを止める。
+    device_.Check(device_.Factory()->MakeWindowAssociation(window.Handle(), DXGI_MWA_NO_ALT_ENTER),
+                  "MakeWindowAssociation");
+
+    const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
+        .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+        .NumDescriptors = BufferCount,
+        .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE, // シェーダーからは見えない。RTVでは常にこれ
+    };
+    device_.Check(device_.Get()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&renderTargetHeap_)),
+                  "CreateDescriptorHeap");
+    device_.Check(renderTargetHeap_->SetName(L"Back Buffer RTV Heap"), "ID3D12DescriptorHeap::SetName");
+    descriptorSize_ = device_.Get()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = renderTargetHeap_->GetCPUDescriptorHandleForHeapStart();
+    for (UINT i = 0; i < BufferCount; ++i)
+    {
+        device_.Check(swapChain_->GetBuffer(i, IID_PPV_ARGS(&buffers_[i])), "IDXGISwapChain::GetBuffer");
+        device_.Check(buffers_[i]->SetName(std::format(L"Back Buffer {}", i).c_str()), "ID3D12Resource::SetName");
+
+        // 2つ目のnullptrは、リソースと同じ形式で全体を見る、という指定。
+        device_.Get()->CreateRenderTargetView(buffers_[i].Get(), nullptr, handle);
+        handle.ptr += descriptorSize_;
+    }
+}
+
+SwapChain::~SwapChain()
+{
+    queue_.WaitIdle(); // 提示も終わるまで待ってから壊す
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SwapChain::CurrentRenderTarget() const
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = renderTargetHeap_->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += SIZE_T{CurrentIndex()} * descriptorSize_;
+    return handle;
+}
+
+void SwapChain::Present()
+{
+    device_.Check(swapChain_->Present(1, 0), "IDXGISwapChain::Present"); // 1 = 画面の更新を1回待って見せる
+}

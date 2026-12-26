@@ -1,0 +1,253 @@
+<header>
+<h1>第14章 リサイズと提示の制御</h1>
+<p class="lead">ウィンドウの大きさが変わっても、正しい形で描き続けられるようにします。さらに、絵が画面に出るまでの待ち行列を、自分で決めます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>ウィンドウを広げても、正方形が正方形のまま、くっきり描かれます。</li>
+<li>入力から表示までの遅延が、第11章の66ミリ秒から33ミリ秒に減ります。</li>
+<li>Vキーで、画面の更新を待つかどうかを切り替えられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch11.html">第11章</a>（フレームの多重化）。コードは<a href="ch13.html">第13章</a>の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。大きさを43回変える試験でも0件でした</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>Vキーを人が押したときの動き、ティアリングの見え方、PresentMonでの測定</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 画面との約束を結び直す</h2>
+
+<h3 id="resize">2.1 大きさが変わると、何が合わなくなるか</h3>
+<p>バックバッファーは、最初に決めた1280×720のままでした。ウィンドウを広げると、Windowsが絵を引き伸ばします。ぼやけて、形もゆがみます。</p>
+<p>直すには、バックバッファーを新しい大きさで作り直します。関数は<code>ResizeBuffers</code>です。ただし、条件があります。</p>
+<p><strong>古いバックバッファーを、誰も使っていないこと。</strong>アプリが持つ参照を、1つ残らず手放してから呼びます。 <span class="tag">仕様</span> GPUが描いている途中なら、その完了も待ちます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 110" role="img" aria-labelledby="f1t"><title id="f1t">GPUの完了を待ち、参照を手放し、ResizeBuffersを呼び、新しいバッファーとRTVを取り直す</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<g><rect class="box" x="10" y="30" width="140" height="50" rx="5"/><rect class="box" x="186" y="30" width="140" height="50" rx="5"/><rect class="hot" x="362" y="30" width="140" height="50" rx="5"/><rect class="box" x="538" y="30" width="150" height="50" rx="5"/></g>
+<g><text x="24" y="60" class="t">GPUの完了を待つ</text><text x="200" y="60" class="t">参照を手放す</text><text x="376" y="60" class="m">ResizeBuffers</text><text x="552" y="60" class="t">RTVを作り直す</text></g>
+<g class="ar" marker-end="url(#a1)"><path d="M150 55H184"/><path d="M326 55H360"/><path d="M502 55H536"/></g>
+</svg></div><figcaption>図14-1 作り直しの手順。順番を守ります。</figcaption></figure>
+
+<h3 id="queue">2.2 提示の待ち行列</h3>
+<p>第11章で、奇妙なことが起きました。フレームを重ねると、軽い仕事でも遅延が49ミリ秒から66ミリ秒に増えたのです。</p>
+<p>原因は、画面に出る順番を待つフレームの列です。CPUは、画面より速く絵を作れます。<code>Present</code>がすぐ戻る限り、先へ先へと絵を作ります。どれも、少し古い入力で描いた絵です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">上: 列が長いと、描いてから出るまでに何回も画面の更新を待つ。下: 列を短くすると、直前の入力で描いた絵が出る</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="14" y="26" class="b">列が長い</text>
+<rect class="hot" x="14" y="40" width="90" height="36"/><text x="26" y="63" class="t">入力と描画</text>
+<g><rect class="box" x="160" y="40" width="90" height="36"/><rect class="box" x="260" y="40" width="90" height="36"/><rect class="box" x="360" y="40" width="90" height="36"/></g>
+<g><text x="172" y="63" class="t">待つ絵</text><text x="272" y="63" class="t">待つ絵</text><text x="372" y="63" class="t">待つ絵</text></g>
+<rect class="box" x="510" y="40" width="90" height="36"/><text x="538" y="63" class="t">画面</text>
+<path class="ar" marker-end="url(#a2)" d="M104 58H158"/><path class="ar" marker-end="url(#a2)" d="M450 58H508"/>
+<text x="14" y="126" class="b">列が短い</text>
+<rect class="hot" x="310" y="140" width="90" height="36"/><text x="322" y="163" class="t">入力と描画</text>
+<rect class="box" x="410" y="140" width="90" height="36"/><text x="422" y="163" class="t">待つ絵</text>
+<rect class="box" x="510" y="140" width="90" height="36"/><text x="538" y="163" class="t">画面</text>
+<text x="14" y="163" class="t">空くまで待ってから、入力を読む</text>
+<path class="ar" marker-end="url(#a2)" d="M500 158H508"/>
+<text x="14" y="206" class="t">左へ行くほど、画面に出る時刻から見て古い</text>
+</svg></div><figcaption>図14-2 列の長さと、入力の新しさ。</figcaption></figure>
+<p>そこで、列の長さの上限を決め、空きができるまでCPUを待たせます。空きを知らせてくれるのが、<strong>待機可能オブジェクト（waitable object）</strong>です。Windowsの普通の待ち関数で待てます。</p>
+<p>待つ場所は、入力を読む<strong>直前</strong>です。どうせ待つなら、入力を読む前に待ちます。第11章の<code>WaitForFreeSlot</code>と同じ考え方です。</p>
+
+<h3 id="tearing">2.3 垂直同期とティアリング</h3>
+<p>画面の更新に合わせて絵を切り替えることを、<strong>垂直同期（vertical synchronization、VSync）</strong>と呼びます。<code>Present</code>の1つ目の引数が1なら有効、0なら無効です。</p>
+<p>無効にすると、画面を描いている途中でも絵が切り替わります。上と下で別のフレームが見える現象が、<strong>ティアリング（tearing）</strong>です。見た目は乱れますが、最も早く絵を出せます。</p>
+<p>ウィンドウ表示でティアリングを許すには、スワップチェーンと<code>Present</code>の両方で許可が要ります。可変リフレッシュレートのモニター（G-SYNCなど）も、この許可を必要とします。 <span class="tag">仕様</span></p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>列の長さの上限と、垂直同期の有無を約束する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>DXGIが列を管理し、空くと待機可能オブジェクトに合図する</td></tr>
+<tr><td>GPU</td><td>届いた順に描く。列の長さは知らない</td></tr>
+<tr><td>観測</td><td>フレームの間隔と、<code>GetFrameStatistics</code>やPresentMonで測る遅延</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch13</code>を<code>code\ch14</code>へ複製して始めます。次の36個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない36個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Shaders/Shape.hlsli-->
+<!--code step1/Shaders/ShapePS.hlsl-->
+<!--code step1/Shaders/ShapeVS.hlsl-->
+<!--code step1/Shape.cpp-->
+<!--code step1/Shape.h-->
+<!--code step1/Text.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 大きさの変更に合わせる</h3>
+<!--code step1/SwapChain.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/main.cpp-->
+<p>ウィンドウの端をドラッグして、離してください。正方形がくっきり描き直され、「描画領域」の行が出ます。ビューポートは毎フレーム、バックバッファーの大きさから作っているので、変更は要りません。</p>
+<h4>WM_SIZEで作り直さない理由</h4>
+<p><code>WM_SIZE</code>は、<code>PumpMessages</code>の途中で届きます。そこで作り直すと、メッセージ処理の奥でGPUを待つことになり、例外も投げられません。そこで、ウィンドウは大きさを覚えるだけにしました。作り直すのは、フレームとフレームの間です。</p>
+<p>ドラッグしている間は、Windowsが処理を握るので、ループが止まります（第2章）。その間は、これまでどおり引き伸ばされて見えます。</p>
+
+<h3 id="step2">3.2 ステップ2: 待ち行列を短くする</h3>
+<!--code step2/SwapChain.h-->
+<!--code step2/SwapChain.cpp-->
+<!--code step2/main.cpp-->
+<h4>なぜ2なのか</h4>
+<p>短いほど遅延は減ります。それなら1が最良に思えます。筆者が、第11章の負荷（CPU 8ミリ秒、GPU約10ミリ秒）で測った結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>列の上限</th><th>負荷なし: 間隔</th><th>負荷なし: 遅延</th><th>負荷あり: 間隔</th><th>負荷あり: 遅延</th></tr>
+<tr><td>1</td><td>16.7ミリ秒</td><td>16.6ミリ秒</td><td><strong>33.3ミリ秒</strong></td><td>33.3ミリ秒</td></tr>
+<tr><td><strong>2（採用）</strong></td><td>16.7ミリ秒</td><td>33.2ミリ秒</td><td>16.8ミリ秒</td><td>33.3ミリ秒</td></tr>
+<tr><td>3</td><td>16.7ミリ秒</td><td>49.9ミリ秒</td><td>16.7ミリ秒</td><td>49.8ミリ秒</td></tr>
+</table></div>
+<p>1にすると、負荷があるとき毎秒30枚に落ちました。前のフレームが画面に出るまで次を始められないので、CPUとGPUが重ならなくなるのです。Microsoftの資料も、重ねたいなら2にするよう勧めています。第11章の枠の数とそろえて、2にします。</p>
+<h4>1回の提示につき、1回だけ待つ</h4>
+<p>待機可能オブジェクトは、回数を数えています。<code>Present</code>より多く待つと、合図が足りなくなります。最小化しているときに<code>continue</code>で待ちを飛ばすのは、提示もしないからです。</p>
+
+<h3 id="step3">3.3 ステップ3: 垂直同期を切り替える</h3>
+<!--code step3/Window.h-->
+<!--code step3/Window.cpp-->
+<!--code step3/SwapChain.h-->
+<!--code step3/SwapChain.cpp-->
+<!--code step3/main.cpp-->
+<p>Vキーを押すと、垂直同期が切り替わります。これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-size">4.1 大きさを変える</h3>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>繰り返し大きさを変える</td><td>プログラムから5フレームごとに43回。警告0件</td><td><input aria-label="大きさを変えた結果" data-save="size"></td></tr>
+<tr><td>最大化して、元に戻す</td><td>未確認</td><td><input aria-label="最大化の結果" data-save="max"></td></tr>
+<tr><td>最小化して、元に戻す</td><td>未確認</td><td><input aria-label="最小化の結果" data-save="min"></td></tr>
+</table></div>
+
+<h3 id="observe-vsync">4.2 垂直同期を切る</h3>
+<p>筆者がプログラムから無効にした、Releaseでの結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>筆者の間隔</th><th>あなたの間隔</th></tr>
+<tr><td>有効</td><td>16.7ミリ秒</td><td><input aria-label="有効の間隔" data-save="on"></td></tr>
+<tr><td>無効、ティアリングを許可</td><td>0.18ミリ秒（毎秒約5,500枚）</td><td><input aria-label="無効の間隔" data-save="off"></td></tr>
+<tr><td>無効、ティアリングを許可しない</td><td>13.8ミリ秒</td><td><input aria-label="許可なしの間隔" data-save="off2"></td></tr>
+</table></div>
+<p>3行目が、許可の大切さを示しています。<code>Present</code>の引数を0にしただけでは、上限が外れませんでした。</p>
+<p>毎秒5,500枚は、GPUが休みなく働いた結果です。電力を使い、熱も出ます。普段は有効にしておき、性能を測るときに切ります。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>筆者が試した結果です。</p>
+
+<h3 id="break-ref">5.1 参照を手放さずに作り直す</h3>
+<p><code>buffer.Reset();</code>を消すと、大きさを変えた瞬間に失敗しました。</p>
+<pre class="out"><code>SwapChain.cpp(95): IDXGISwapChain::ResizeBuffers HRESULT=0x887A0001</code></pre>
+<p>0x887A0001は<code>DXGI_ERROR_INVALID_CALL</code>です。デバッグレイヤーの警告は0件でした。DXGIの失敗は、D3D12のデバッグレイヤーには出ないことがあります。だから、<code>HRESULT</code>の検査が欠かせません。</p>
+
+<h3 id="break-flags">5.2 フラグを変えて作り直す</h3>
+<p><code>ResizeBuffers</code>の最後を<code>0</code>にすると、0x80070057で失敗しました。待機可能オブジェクトやティアリングのフラグは、作ったときと同じものを渡し続けます。</p>
+
+<h3 id="break-idle">5.3 GPUを待たずに作り直す</h3>
+<p><code>Resize</code>の<code>WaitIdle</code>を消した結果です。Debugでは、ここでプログラムが止まりました。</p>
+<pre class="out"><code>[D3D12 エラー ID=921] ID3D12Resource3::&lt;final-release&gt;: CORRUPTION: An ID3D12Resource object (…'Back Buffer 0') is referenced by GPU operations in-flight on Command Queue (…'Main Queue').  It is not safe to final-release objects that may have GPU operations pending.  This can result in application instability.</code></pre>
+
+<h3 id="break-double">5.4 2回待つ</h3>
+<p>ループの最後で、<code>WaitForPresentSlot</code>を2回呼びました。間隔は約1,026ミリ秒。合図が来ないので、毎回1秒の時間切れまで待っています。</p>
+<p>時間切れを設けていなければ、永遠に止まっていたところです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 3つの「数」を区別する</summary>
+<p>フレームの数を表す設定が、3つになりました。役目が違います。</p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>本書の値</th><th>何の上限か</th></tr>
+<tr><td><code>FrameRing::Count</code></td><td>2</td><td>CPUが先に記録してよいフレーム</td></tr>
+<tr><td><code>SwapChain::MaxLatency</code></td><td>2</td><td>提示を待ってよいフレーム</td></tr>
+<tr><td><code>SwapChain::BufferCount</code></td><td>3</td><td>絵の置き場所</td></tr>
+</table></div>
+<p>NVIDIAは、バックバッファーを、列に入れるフレーム数より1〜2枚多くすることを勧めています。 <span class="tag">NVIDIA公開情報</span> 1枚は画面に出ているので、その分を足すと、描く場所が足りなくなりません。</p>
+</details>
+
+<details class="deep"><summary>6.2 遅延をさらに減らすには</summary>
+<p>列の上限が2のとき、負荷がなくても遅延は33ミリ秒です。軽い場面では、1のほうが優れています。重さに応じて切り替えることも考えられますが、切り替えの瞬間に間隔が乱れます。</p>
+<p>NVIDIA Reflexは、別の近づき方をします。GPUの前に仕事がたまらないよう、CPUの開始を遅らせる仕組みです。 <span class="tag">NVIDIA公開情報</span> 専用のSDKが要るので、本書では扱いません。</p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>大きさを変えず、常に同じ解像度で描いて拡大する</td><td>作り直しが要らない。GPUの負荷も一定</td><td>ぼやける。解像度を自分で選ぶ設計は、第26章で描画先を分けてから考えられる</td></tr>
+<tr><td>排他的フルスクリーン</td><td>かつては最も速かった</td><td>フリップモデルのウィンドウ表示で、同等の経路が使える。切り替えの失敗も扱わずに済む</td></tr>
+<tr><td>ドラッグ中も描き続ける</td><td>見た目が良い</td><td>描画を別のスレッドに移すことになる（第2章で見送った案）</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>ウィンドウを広げても、正方形がゆがまなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>最小化して戻しても、描画が続いた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Vキーで、間隔が変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>列の上限が1だと遅くなる理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td><code>ResizeBuffers</code>が0x887A0001で失敗</td><td>バックバッファーの参照が残っている</td><td>バックバッファーを<code>ComPtr</code>で持つ場所を探す</td></tr>
+<tr><td><code>ResizeBuffers</code>が0x80070057で失敗</td><td>フラグが違うか、大きさが不正</td><td><code>flags_</code>と、幅と高さを見る</td></tr>
+<tr><td><code>Present</code>が0x887A0001で失敗</td><td>垂直同期が有効なのに、ティアリングを許可した</td><td><code>interval</code>と<code>flags</code>の組を見る</td></tr>
+<tr><td>1秒に1枚しか進まない</td><td>待つ回数が、提示の回数より多い</td><td><code>WaitForPresentSlot</code>の呼び出しを数える</td></tr>
+<tr><td>垂直同期を切っても、速くならない</td><td>ティアリングが非対応か、許可していない</td><td>起動時の「ティアリング」の行を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>バックバッファーは、GPUを待ち、参照を手放してから作り直します。</li>
+<li>遅延を決めるのは、提示を待つ列の長さです。</li>
+<li>列の上限は、短すぎるとCPUとGPUが重ならなくなります。本書は2です。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>これで、画面に絵を出す土台が完成しました。次は3次元です。第15章では、GPUを離れ、ベクトルと行列のライブラリを自分で作り、テストで確かめます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-resizebuffers">IDXGISwapChain::ResizeBuffers</a>（Microsoft Learn）: 作り直しの条件</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains">Reduce latency with DXGI 1.3 swap chains</a>（Microsoft Learn）: 待機可能オブジェクトと、上限の選び方</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/variable-refresh-rate-displays">Variable refresh rate displays</a>（Microsoft Learn）: ティアリングの許可</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/">Advanced API Performance: Swap Chains</a>、<a href="https://developer.nvidia.com/performance-rendering-tools/reflex">NVIDIA Reflex</a>（NVIDIA Developer）</li>
+</ul>

@@ -1,0 +1,382 @@
+<header>
+<h1>第4章 クラッシュ解析の土台</h1>
+<p class="lead">GPUが止まったときに手がかりが残る仕組みを、最初の仕事を送る前に用意します。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>普段の見た目は、第3章と同じ黒いウィンドウです。違いは、デバイスを失ったときに現れます。わざと失わせると、次の記録がコンソールとファイルの両方に残ります。</p>
+<pre class="out"><code>デバイス削除  : DEVICE_REMOVED (0x887A0005)
+DREDの判定    : 不明
+パンくず      : 未完了 0個、完了 0個
+ページフォルト: なし
+エラーコード  : なし (0)
+ダンプ        : 作られませんでした
+デバッグ警告  : 0件
+…\main.cpp(85): GetDeviceRemovedReason HRESULT=0x887A0005</code></pre>
+<p>筆者の環境での、Debugビルドの実際の出力です。まだGPUに仕事を送っていないので、中身は「なし」ばかりです。次章から仕事を送り始めると、この欄が埋まるようになります。</p>
+<div class="note"><p>この章では、GPUを止めるコードを実行しません。デバイスだけを安全に失わせる関数を使います。本当に止める演習は、第45章で行います。</p></div>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch02.html">第2章</a>（<code>Error.h</code>とフレームの繰り返し）と、<a href="ch03.html">第3章</a>（デバイス、デバッグレイヤー）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>同じ対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>本当にGPUが止まったときの、この章のコードの動き。パンくず、ページフォルト、ダンプの完成待ちは、作り物の入力で表示と待ち方だけを確かめました（5.5節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 失敗はどこに残るか</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>CPUのプログラムが落ちると、落ちた行が分かります。GPUの失敗は、そうはいきません。</p>
+<ul>
+<li><strong>時間がずれる</strong>: APIを呼んだ時点では、仕事を頼んだだけです。失敗は、後からGPUの上で起きます。</li>
+<li><strong>場所がずれる</strong>: 気付くのは、たいてい無関係な次の呼び出しです。</li>
+<li><strong>証拠が消える</strong>: OSは画面を取り戻すために、GPUを初期化します。止まった瞬間の状態は、そこで失われます。</li>
+</ul>
+<p>しかも、GPUが止まる不具合は再現しにくいことがあります。起きてから仕組みを入れても、手遅れです。そこで、最初の三角形より前に用意します。</p>
+
+<h3 id="lost">2.2 デバイスを失うとは</h3>
+<p>続けられない問題が起きると、D3D12はデバイスを使えない状態にします。これを<strong>デバイス削除（device removal）</strong>、または<strong>デバイスロスト（device lost）</strong>と呼びます。本書では、APIの名前に合わせて「デバイス削除」に統一します。</p>
+<p>理由は<code>GetDeviceRemovedReason</code>で分かります。正常なら<code>S_OK</code>です。</p>
+<div class="scroll"><table>
+<tr><th>値</th><th>名前</th><th>主な意味</th></tr>
+<tr><td><code>0x887A0005</code></td><td><code>DEVICE_REMOVED</code></td><td>GPUが取り外された、またはドライバーが更新された。アプリが自分で削除したときも、この値だった <span class="tag">測定</span></td></tr>
+<tr><td><code>0x887A0006</code></td><td><code>DEVICE_HUNG</code></td><td>アプリが送った命令が原因で、GPUが止まった</td></tr>
+<tr><td><code>0x887A0007</code></td><td><code>DEVICE_RESET</code></td><td>命令の内容が正しくないために失敗した。第3章で、デバッグレイヤーを後から有効にしたときにも出た</td></tr>
+<tr><td><code>0x887A0020</code></td><td><code>DRIVER_INTERNAL_ERROR</code></td><td>ドライバーの内部で問題が起きた</td></tr>
+</table></div>
+<p>一度失ったデバイスは、元に戻りません。使い続けるには、デバイスと、そこから作ったものをすべて作り直します。 <span class="tag">仕様</span> 本書のアプリは作り直さず、記録を残して終わります。</p>
+
+<h3 id="tdr">2.3 TDR: OSがGPUを取り戻す</h3>
+<p>デバイス削除の代表的な原因が、<strong>TDR（Timeout Detection and Recovery）</strong>です。GPUが終わらない仕事を抱えると、画面全体が固まります。それを防ぐために、Windowsが見張っています。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 330" role="img" aria-labelledby="f1t"><title id="f1t">時間の流れ。アプリが仕事を送り、GPUが終わらない。OSが中断を試み、2秒待ってからダンプを作らせ、GPUを初期化する。アプリはその後の呼び出しで気付く</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="12" y="58">アプリ</text><text x="12" y="124">OS</text><text x="12" y="194">GPU</text><text x="12" y="260">ファイル</text>
+<rect class="box" x="84" y="30" width="90" height="46" rx="5"/><text x="96" y="58" class="t">仕事を送る</text>
+<rect class="box" x="188" y="30" width="330" height="46" rx="5"/><text x="202" y="58" class="t">気付かずに次のフレームへ</text>
+<rect class="hot" x="576" y="30" width="112" height="46" rx="5"/><text x="586" y="50" class="t">削除に気付き、</text><text x="586" y="67" class="t">記録する</text>
+<rect class="hot" x="250" y="98" width="190" height="46" rx="5"/><text x="262" y="118" class="t">中断を頼んで待つ</text><text x="262" y="135" class="t">既定で2秒</text>
+<rect class="hot" x="450" y="98" width="112" height="46" rx="5"/><text x="460" y="118" class="t">知らせて、</text><text x="460" y="135" class="t">GPUを初期化</text>
+<rect class="bad" x="130" y="168" width="370" height="46" rx="5"/><text x="146" y="196" class="t">終わらない仕事を続ける</text>
+<rect class="box" x="576" y="168" width="112" height="46" rx="5"/><text x="586" y="196" class="t">動ける状態</text>
+<rect class="hot" x="450" y="234" width="112" height="46" rx="5"/><text x="460" y="262" class="t">.dxdmpを作る</text>
+<g class="ar" marker-end="url(#a1)"><path d="M140 76V166"/><path d="M345 144V166"/><path d="M562 114H630V78"/><path d="M562 128H630V166"/><path d="M510 144V232"/></g>
+<path class="ar" marker-end="url(#a1)" d="M84 304H688"/><text x="648" y="322" class="t">時間</text>
+</svg></div><figcaption>図4-1 TDRの流れ。気付いたときには、GPUはもう初期化されています。証拠は、その前に集めておく必要があります。</figcaption></figure>
+<ol>
+<li>OSのスケジューラーが、時間のかかりすぎる仕事を見つけ、中断を頼みます。</li>
+<li>既定の2秒以内に終わりも中断もしなければ、GPUが止まったと判断します。</li>
+<li>ドライバーにGPUを初期化させ、画面を元に戻します。 <span class="tag">仕様</span></li>
+</ol>
+<div class="warn"><p><strong>短い時間に何度も起こさないでください。</strong>1分以内に5回以上の復旧があると、次のハングでWindows自体が停止します（ブルースクリーン）。 <span class="tag">仕様</span></p></div>
+
+<h3 id="tools">2.4 4つの道具の守備範囲</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f2t"><title id="f2t">APIの呼び出しの間違いはデバッグレイヤー、GPUの進み具合はDRED、GPUの内部状態はDump Filesが担当し、ログがすべてを1つにまとめる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="20" y="24" width="200" height="50" rx="5"/><text x="34" y="46" class="t">APIの呼び方の間違い</text><text x="34" y="64" class="t">CPUの上で起きる</text>
+<rect class="bad" x="250" y="24" width="430" height="50" rx="5"/><text x="264" y="46" class="t">GPUの上で起きる失敗</text><text x="264" y="64" class="t">無限ループ、消したリソースの参照など</text>
+<rect class="box" x="20" y="110" width="200" height="50" rx="5"/><text x="34" y="132" class="b">デバッグレイヤー</text><text x="34" y="150" class="t">どの呼び出しか</text>
+<rect class="hot" x="250" y="110" width="200" height="50" rx="5"/><text x="264" y="132" class="b">DRED</text><text x="264" y="150" class="t">どこまで進んだか</text>
+<rect class="hot" x="480" y="110" width="200" height="50" rx="5"/><text x="494" y="132" class="b">Dump Files</text><text x="494" y="150" class="t">止まった瞬間の状態</text>
+<rect class="hot" x="20" y="196" width="660" height="40" rx="5"/><text x="34" y="221" class="b">ログ</text><text x="90" y="221" class="t">時系列にまとめ、アプリが終わっても残す</text>
+<g class="ar" marker-end="url(#a2)"><path d="M120 74V108"/><path d="M350 74V108"/><path d="M580 74V108"/><path d="M120 160V194"/><path d="M350 160V194"/><path d="M580 160V194"/></g>
+</svg></div><figcaption>図4-2 道具ごとの守備範囲。緑の3つを、この章で用意します。</figcaption></figure>
+<ul>
+<li><strong>DRED（Device Removed Extended Data）</strong>: ランタイムが集める、進み具合の記録です。アプリのコードから読めます。</li>
+<li><strong>DirectX Dump Files</strong>: GPUが止まった瞬間の状態を、<code>.dxdmp</code>というファイルに残します。PIXで開きます。</li>
+</ul>
+<p>もう1つの道具、NVIDIAのAftermathは第48章で比べます。</p>
+
+<h3 id="breadcrumb">2.5 パンくずの仕組み</h3>
+<p>DREDは、GPUの命令の間に小さな書き込みを挟みます。1つの操作が終わるたびに、数を1つ増やします。童話にならって、<strong>パンくず（breadcrumb）</strong>と呼びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f3t"><title id="f3t">コマンドリストの4つの操作のうち2つが終わり、システムメモリの数は2。次の操作である3番目が疑わしい</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="26" class="t">GPUが順に実行する操作（記録した順）</text>
+<rect class="box" x="20" y="40" width="150" height="50" rx="5"/><text x="34" y="62">0: Barrier</text><text x="34" y="80" class="t">完了</text>
+<rect class="box" x="185" y="40" width="150" height="50" rx="5"/><text x="199" y="62">1: Copy</text><text x="199" y="80" class="t">完了</text>
+<rect class="bad" x="350" y="40" width="150" height="50" rx="5"/><text x="364" y="62">2: Dispatch</text><text x="364" y="80" class="t">終わらない</text>
+<rect class="box" x="515" y="40" width="150" height="50" rx="5"/><text x="529" y="62">3: Draw</text><text x="529" y="80" class="t">まだ</text>
+<rect class="hot" x="185" y="150" width="315" height="50" rx="5"/><text x="199" y="172" class="b">終わった数 = 2</text><text x="199" y="190" class="t">システムメモリに置く。GPUを初期化しても残る</text>
+<g class="ar" marker-end="url(#a3)"><path d="M95 90V120H230V148"/><path d="M260 90V148"/></g><path class="ar" marker-end="url(#a3)" d="M425 148V92"/><text x="438" y="124" class="t">次の番号 = 2 を疑う</text>
+</svg></div><figcaption>図4-3 パンくずの置き場所と読み方。番号は0から始まるので、終わった数がそのまま「次の操作」の番号になります。</figcaption></figure>
+<p>ただし、これは<strong>疑う場所の目安</strong>です。GPUは複数の操作を重ねて進めるので、止まった操作と1対1には対応しません。仕様も、正確な場所は保証しないと述べています。 <span class="tag">仕様</span></p>
+<p>DREDのもう1つの機能が<strong>ページフォルト（page fault）</strong>の報告です。GPUが無効なアドレスを読み書きしたとき、そのアドレスの近くにあったオブジェクトの名前を教えます。最近消したものも含みます。第3章で「すべてに名前を付ける」と決めたことが、ここで効きます。</p>
+
+<h3 id="layers">2.6 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>クラッシュ解析の準備で起きること</th></tr>
+<tr><td>API</td><td>DREDはデバイスを作る前に設定する。Dump Filesは、作ったデバイスに設定する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>DREDでは、ランタイムがコマンドの記録にパンくずの書き込みを足す。Dump Filesでは、ドライバーが追跡する情報の量を切り替える <span class="tag">仕様</span></td></tr>
+<tr><td>GPU</td><td>操作のたびに、数をシステムメモリへ書く仕事が増える。止まったときは、ドライバーがレジスターなどを読み出す。その中身はGPUメーカーごとに異なる <span class="tag">仕様</span></td></tr>
+<tr><td>観測</td><td>ログ、DREDの出力、PIXで開いた<code>.dxdmp</code></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch03</code>を<code>code\ch04</code>へ複製して始めます。次の7つは、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない7つのファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 落ちても残るログ</h3>
+<p>これまでの表示は、コンソールを閉じると消えました。同じ内容をファイルにも残します。</p>
+<!--code step1/Renderer.vcxproj-->
+<p>第3章で書き忘れた<code>Text.h</code>も、一覧に足しました。ビルドには影響しませんが、Visual Studioの画面に表示されるようになります。</p>
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<p>次に、3つのファイルの<code>std::println</code>を、すべて<code>Log</code>に置き換えます。</p>
+<!--code step1/Device.cpp-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/main.cpp-->
+<h4>std::ofstreamを使わない理由</h4>
+<p>C++の標準の入出力は、書き込みを自分のメモリにためて、まとめてOSへ渡します。速い代わりに、アプリが急に落ちると、ためた分が消えます。最も読みたいのは、落ちる直前の行です。</p>
+<p>そこで、Windowsの<code>WriteFile</code>を1行ごとに呼びます。OSに渡した後なら、アプリが消えても内容は残ります。5.4節で違いを確かめます。</p>
+<p>1行にかかる時間は、筆者のReleaseビルドで約4マイクロ秒でした（1回の測定。出力先はファイル）。 <span class="tag">測定</span> 起動時や失敗時の記録には十分です。毎フレーム何百行も書く使い方には向きません。</p>
+<h4>noexceptにする理由</h4>
+<p>ログは、デバッグレイヤーやダンプのコールバックからも呼びます。そこから例外を投げると、呼び出し元のランタイムを壊します。記録に失敗しても、黙って続けます。</p>
+<p>置き場所はEXEの隣です。開発中は見つけやすさを優先しました。配布するアプリでは、書き込めないフォルダーに置かれることがあります。第47章で見直します。</p>
+
+<h3 id="step2">3.2 ステップ2: デバイス削除に気付き、DREDを読む</h3>
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/CrashReport.h-->
+<!--code step2/CrashReport.cpp-->
+<!--code step2/Device.h-->
+<!--code step2/Device.cpp-->
+<!--code step2/main.cpp-->
+<h4>気付く場所を2つ用意する</h4>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 260" role="img" aria-labelledby="f4t"><title id="f4t">結果を返す呼び出しはCheckへ、返さないものはフレームごとのCheckRemovedへ。失敗していてデバイスが失われていれば記録し、最後に例外を投げる</title>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="16" y="24" width="190" height="50" rx="5"/><text x="28" y="46" class="t">HRESULTを返す呼び出し</text><text x="28" y="64" class="t">Createなど</text>
+<rect class="box" x="16" y="170" width="190" height="50" rx="5"/><text x="28" y="192" class="t">フレームごとの確認</text><text x="28" y="210" class="m">CheckRemoved</text>
+<rect class="hot" x="256" y="96" width="120" height="50" rx="5"/><text x="268" y="118" class="m">Check</text><text x="268" y="136" class="t">失敗か？</text>
+<rect class="hot" x="430" y="24" width="250" height="66" rx="5"/><text x="444" y="48" class="m">ReportDeviceRemoved</text><text x="444" y="70" class="t">削除されていれば、先に記録</text>
+<rect class="bad" x="430" y="160" width="250" height="66" rx="5"/><text x="444" y="184" class="t">例外を投げる</text><text x="444" y="206" class="t">オブジェクトが順に壊れて終わる</text>
+<g class="ar" marker-end="url(#a4)"><path d="M206 49H230V112H254"/><path d="M206 195H230V130H254"/><path d="M376 112H402V57H428"/><path d="M555 90V158"/></g>
+</svg></div><figcaption>図4-4 記録は、例外を投げる前に行います。投げた後では、調べたいオブジェクトが壊れ始めています。</figcaption></figure>
+<ul>
+<li><strong><code>device.Check</code></strong>: <code>ThrowIfFailed</code>の代わりに使います。失敗したとき、デバイスが失われていれば、記録してから例外を投げます。</li>
+<li><strong><code>device.CheckRemoved</code></strong>: フレームごとに1回呼びます。GPUに仕事を送る関数は<code>void</code>を返すので、こちらから尋ねなければ気付けません。</li>
+</ul>
+<p>次章からは、<strong>デバイスができた後のD3D12の呼び出しを、<code>device.Check</code>で調べます</strong>。デバイスを作る途中や、Win32の失敗には、これまでどおり<code>ThrowIfFailed</code>と<code>ThrowLastError</code>を使います。</p>
+<p>毎フレームの確認は、1回あたり約0.15マイクロ秒でした（Release、100万回の平均）。1フレームの16.7ミリ秒に比べれば、無視できます。 <span class="tag">測定</span></p>
+<h4>設定はデバイスを作る前</h4>
+<p>DREDの設定はプロセス全体に効き、次に作るデバイスから使われます。作った後に変えても、そのデバイスには効きません。 <span class="tag">仕様</span></p>
+<p><code>FORCED_ON</code>は「必ず有効」です。既定の<code>SYSTEM_CONTROLLED</code>では、有効になるかどうかをWindowsが決めます。</p>
+<h4>未完了のものだけを詳しく書く</h4>
+<p>終わった数が操作の数に届いていないコマンドリストだけを、1行ずつ表示します。1つの操作も始まっていないリストも「未完了 0/…」と出ます。その場合は、前に送ったリストのほうを疑います。</p>
+
+<h3 id="step3">3.3 ステップ3: ダンプを残す</h3>
+<p>最後に、<code>.dxdmp</code>の最小限の設定をします。</p>
+<!--code step3/CrashReport.h-->
+<!--code step3/CrashReport.cpp-->
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<h4>実は、何もしなくても作られる</h4>
+<p>対応したWindowsとAgility SDK 1.620以降の組み合わせでは、ダンプは既定で作られます。ただし、処理が終わると消されます。プレイヤーのディスクを使わないためです。 <span class="tag">仕様</span></p>
+<p>そこで<code>RetainDumpFile(TRUE)</code>を呼び、残します。置き場所は<code>%LOCALAPPDATA%\CrashDumps</code>です。</p>
+<h4>オプションの選び方</h4>
+<div class="scroll"><table>
+<tr><th>候補</th><th>内容</th><th>判断</th></tr>
+<tr><td><code>NO_OVERHEAD</code></td><td>実行時の負荷なしで集められる情報</td><td><strong>採用</strong>。既定値でもある。常に有効にしておける</td></tr>
+<tr><td><code>MEDIUM_OVERHEAD</code></td><td>中程度の負荷で、情報を増やす</td><td rowspan="2">第45章で、情報の差を確かめてから使う</td></tr>
+<tr><td><code>HIGH_OVERHEAD</code></td><td>高い負荷で、最も詳しく集める</td></tr>
+</table></div>
+<p>既定値と同じ設定を、あえて書きました。何を選んだかをコードに残すためです。</p>
+<h4>コールバックの約束</h4>
+<ul>
+<li>コールバックは、引数でデバイスを受け取れません。そのため、ポインターをファイル内の変数に置きます。</li>
+<li>その中で、デバイスへの参照を増やしても減らしてもいけません。<code>ComPtr</code>の複製も、参照を増やします。だから、所有しない生のポインターにします。</li>
+<li>デバイスを壊す処理は、実行中のコールバックを待ちます。コールバックの間は、ポインターは有効です。 <span class="tag">仕様</span></li>
+</ul>
+<p>開始のコールバックでは、<code>AddBlobToDumpFile</code>でアプリ独自の情報を足せます。まだ足すものがないので、第44章で使います。</p>
+<h4>完成を待つ</h4>
+<p>ダンプは、アプリのプロセスの中で、ランタイムが作ります。先にアプリが終わると、完成しません。まず2秒待ち、作成が始まっているか、エラーコードがあれば、さらに最大30秒待ちます。</p>
+<p>待つ間、ウィンドウは応答しません。もう描画できない状態なので、記録を優先しました。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測: 準備ができたことを確かめる</h2>
+
+<h3 id="observe-output">4.1 対応状況を見る</h3>
+<p>起動時に、次の行が増えます。</p>
+<pre class="out"><code>ログ          : …\bin\Debug\Renderer.log
+Dump Files    : OS 対応、ドライバー Tier 2 (オプション 0x6F)</code></pre>
+<p><code>0x6F</code>は、対応するオプションをビットで表した値です。筆者の環境では、<code>SHADER_REGISTERS</code>（<code>0x10</code>）を除くすべてに対応していました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>ドライバーの階層</th><th>意味 <span class="tag">仕様</span></th></tr>
+<tr><td>0</td><td>非対応。それでも、ランタイムの情報だけのダンプは作られる</td></tr>
+<tr><td>1</td><td><code>MEDIUM</code>か<code>HIGH</code>だけに対応</td></tr>
+<tr><td>2</td><td><code>NO_OVERHEAD</code>と、個別のオプションにも対応</td></tr>
+</table></div>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>期待する内容</th><th>あなたの結果</th></tr>
+<tr><td>OSの対応</td><td>対応</td><td><input aria-label="OSの対応" data-save="os"></td></tr>
+<tr><td>ドライバーの階層とオプション</td><td>Turing以降とR620以降なら、2</td><td><input aria-label="ドライバーの階層とオプション" data-save="tier"></td></tr>
+<tr><td>ログファイル</td><td>コンソールと同じ内容</td><td><input aria-label="ログファイルの内容" data-save="log"></td></tr>
+</table></div>
+
+<h3 id="observe-dump">4.2 本物のダンプ</h3>
+<p>この章のアプリは、まだダンプを作る場面に出会えません。同じAPIを使う別の確認用プログラムでは、TDRを1回起こし、次の結果を得ています。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>結果</th></tr>
+<tr><td>デバイス削除の理由</td><td><code>0x887A0006</code>（<code>DEVICE_HUNG</code>）</td></tr>
+<tr><td>エラーコード</td><td>7（ハング）</td></tr>
+<tr><td>ファイル</td><td><code>dumpcheck-2026-12-24-12-44-27.dxdmp</code>、43,016バイト</td></tr>
+</table></div>
+<p>ファイルができた時刻は、日本時間の21時44分でした。名前は12時44分です。ちょうど9時間の差なので、<strong>名前の時刻は協定世界時（UTC）</strong>と考えられます。最新のファイルを探すときは、名前ではなく更新日時で並べてください。</p>
+
+<h3 id="observe-pix">4.3 PIXとNsight</h3>
+<p>まだ、記録できるGPUの仕事がありません。PIXは次の第5章から使います。<code>.dxdmp</code>をPIXで読む手順は、第45章で扱います。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者がDebugで実際に試した結果です。GPUを止める実験はありません。終わったら元に戻してください。</p>
+
+<h3 id="break-remove">5.1 デバイスを自分で削除する</h3>
+<p><code>main.cpp</code>の<code>device.CheckRemoved();</code>の直前に、次の1行を足します。</p>
+<pre class="out"><code>if (frames == 30) device.Get()-&gt;RemoveDevice(); // 約0.5秒後に、デバイスを失わせる</code></pre>
+<p>1節に載せた記録が出て、終了コード1で終わります。同じ内容が<code>Renderer.log</code>にもあります。</p>
+<p><code>RemoveDevice</code>は、「このデバイスは問題を起こした」とランタイムに伝える関数です。GPUは止まりません。</p>
+<p>結果で注目したいのは、<strong>「ダンプは作られませんでした」</strong>の行です。デバイス削除のすべてでダンプができるわけではありません。仕様の書き方でも、まずタイムアウトへの対応が先で、ほかの種類は後とされています。</p>
+
+<h3 id="break-ignore">5.2 気付かずに続ける</h3>
+<p>5.1節の行を残したまま、<code>device.CheckRemoved();</code>を消します。</p>
+<p>アプリは、<strong>何事もなかったかのように動き続けました</strong>。エラーも警告も出ません。そこで、さらにフェンスとデバイスを作り、結果を記録させました。ここで初めて失敗が見えます。</p>
+<pre class="out"><code>CreateFence 0x887A0005
+D3D12CreateDevice 0x887A0005</code></pre>
+<p>2行目は、同じGPUでデバイスを作り直そうとした結果です。古いデバイスを1つでも参照していると、新しく作れません。第3章で見た「GPUごとに1つ」の決まりが、ここにも表れます。</p>
+
+<h3 id="break-dred">5.3 DREDの設定が遅すぎる</h3>
+<p><code>EnableDred</code>の呼び出しを、<code>D3D12CreateDevice</code>の後へ移します。5.1節の行も残します。</p>
+<pre class="out"><code>パンくず      : 取得できません (0x887A0004)
+ページフォルト: 取得できません (0x887A0004)</code></pre>
+<p><code>0x887A0004</code>は<code>DXGI_ERROR_UNSUPPORTED</code>です。設定した時点では、何の警告も出ませんでした。<strong>準備の間違いは、必要になった日に初めて分かります。</strong>だから、先に一度壊して確かめます。</p>
+
+<h3 id="break-log">5.4 ログをためて書く</h3>
+<p>30フレーム目に1行を記録し、直後に<code>TerminateProcess</code>で自分を強制終了させました。書き込みの方法だけを変えて比べます。</p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>ファイルの大きさ</th><th>最後の行</th></tr>
+<tr><td><code>WriteFile</code>（この章のコード）</td><td>943バイト</td><td>「落ちる直前の行」</td></tr>
+<tr><td><code>fwrite</code>（ためて書く）</td><td><strong>0バイト</strong></td><td>なし</td></tr>
+</table></div>
+<p>直前の行どころか、起動時の行まですべて消えました。</p>
+
+<h3 id="break-fake">5.5 作り物の入力で、表示を確かめる</h3>
+<p>パンくずのある記録は、<code>RemoveDevice</code>では得られませんでした。確認用に、フェンスを待って始まらない仕事をGPUに送ってから試しても、0個のままでした。 <span class="tag">測定</span></p>
+<p>そこで、DREDから受け取る構造体に<strong>作り物の値</strong>を入れて、表示だけを確かめました。実際のクラッシュの記録ではありません。</p>
+<pre class="out"><code>  未完了      : Main Queue / Hang List 完了 2/4 次の操作 Dispatch
+  未完了      : (名前なし) / (名前なし) 完了 3/4 次の操作 操作10
+パンくず      : 未完了 2個、完了 1個
+ページフォルト: アドレス 0x12345000
+  存在する    : Alive (種類 34)
+  解放済み    : Freed (種類 34)</code></pre>
+<p>1行目は「4つのうち2つが終わり、次は<code>Dispatch</code>」と読みます。2行目の「操作10」は、名前の表に入れていない操作です。種類の34は、<code>d3d12.h</code>の<code>D3D12_DRED_ALLOCATION_TYPE</code>で調べると、リソースだと分かります。ダンプの完成待ちも、時間差でコールバックを呼ぶ作り物で、完成する場合としない場合の両方を確かめました。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 設定ごとの負荷と既定値</summary>
+<div class="scroll"><table>
+<tr><th>機能</th><th>既定</th><th>負荷 <span class="tag">仕様</span></th><th>Debug</th><th>Release</th></tr>
+<tr><td>デバッグレイヤー</td><td>無効</td><td>数値の公開なし</td><td>有効</td><td>無効</td></tr>
+<tr><td>DREDのパンくず</td><td>無効</td><td>大規模なゲームで2〜5%の性能低下</td><td>有効</td><td>無効</td></tr>
+<tr><td>DREDのページフォルト</td><td>無効</td><td>メモリの増加と、オブジェクトの作成と破棄でのわずかな低下</td><td>有効</td><td>無効</td></tr>
+<tr><td>Dump Files（<code>NO_OVERHEAD</code>）</td><td>有効</td><td>影響なしとされる</td><td>有効</td><td>有効</td></tr>
+<tr><td>Dump Files（<code>MEDIUM</code>、<code>HIGH</code>）</td><td>無効</td><td>上がるが、数値の公開なし。ドライバーが決める</td><td>無効</td><td>無効</td></tr>
+</table></div>
+<p>表の「既定」は、何も設定しないときの状態です。Releaseは性能の測定に使うので、負荷のあるものを外しました。それでも、デバイス削除の理由とダンプは残ります。</p>
+<p>この章では、まだGPUの仕事がないので、負荷を測れません。本書のレンダラーでの値は、第45章で測ります。</p>
+</details>
+
+<details class="deep"><summary>6.2 設定を、コードの外から変える</summary>
+<p>PIXと、Microsoftの<code>d3dconfig</code>というツールは、コードを変えずに設定を上書きできます。読み込まれるのは、デバイスを作るときです。 <span class="tag">仕様</span></p>
+<p>配布済みのアプリで一時的に詳しく調べたいときに役立ちます。逆に、設定した覚えのない動きをするときは、上書きが残っていないかも疑ってください。</p>
+</details>
+
+<details class="deep"><summary>6.3 パンくずがずれる理由</summary>
+<p>図4-3は、操作が1つずつ順に終わる絵でした。実際のGPUは、前の描画が終わる前に、次の描画を始めます。仕様は、ずれる原因を3つ挙げています。 <span class="tag">仕様</span></p>
+<ul>
+<li>GPUは流れ作業（パイプライン）で動くので、数と実際の進み具合が一致しない。</li>
+<li>ドライバーが、命令の順序を入れ替えることがある。</li>
+<li>メモリの先読みや、キャッシュの書き戻しは、操作の前後にずれて起きる。</li>
+</ul>
+<p>1つのコマンドリストで覚えていられるのは、65,536個までです。超えると、古いものから上書きされます。コードで<code>% historySize</code>としたのは、このためです。</p>
+<p>GPUの中で命令がどう重なるかは、第5章で扱います。</p>
+</details>
+
+<details class="deep"><summary>6.4 GPUの世代による差</summary>
+<div class="scroll"><table>
+<tr><th>項目</th><th>対応</th><th>根拠</th></tr>
+<tr><td>Dump Filesのドライバー情報</td><td>Turing以降と、R620以降のドライバー。<code>NO</code>、<code>MEDIUM</code>、<code>HIGH</code>に対応</td><td>Microsoftの公開記事の対応表（2026年10月28日） <span class="tag">仕様</span></td></tr>
+<tr><td>AmpereでのTierとオプション</td><td>2、<code>0x6F</code></td><td>RTX 3080 Ti、ドライバー621.47 <span class="tag">測定</span></td></tr>
+<tr><td>Turing、Ada、BlackwellでのTierとオプション</td><td><span class="tag no">未確認</span></td><td>4.1節の欄に記入してください</td></tr>
+</table></div>
+<p>本書の対象であるTuring以降なら、世代によって手順は変わりません。個別のオプションは差がありうるので、値を決め打ちせず、毎回尋ねます。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>デバイスを作り直して続ける</td><td>利用者から見て止まらない</td><td>すべてのGPUオブジェクトを作り直す設計が要る。原因の調査より先に作る理由がない</td></tr>
+<tr><td><code>main</code>の<code>catch</code>で記録する</td><td>記録する場所が1つで済む</td><td>そこに着いた時点で、GPUのオブジェクトもデバイスも壊れている</td></tr>
+<tr><td>フェンスのイベントで、削除を知らせてもらう</td><td>フレームを待たずに気付ける</td><td>別のスレッドで記録することになり、後始末と競合しやすい。フェンスは第5章と第11章で学ぶので、その後で検討できる</td></tr>
+<tr><td>TDRの待ち時間を、レジストリで延ばす</td><td>重い処理でも落ちない</td><td>原因を隠す。Microsoftも、ドライバー開発の試験以外で変えないよう求めている</td></tr>
+<tr><td>Releaseでもパンくずを使う</td><td>配布後の情報が増える</td><td>性能の測定に影響する。必要になったら第47章で見直す</td></tr>
+<tr><td>CPU側のクラッシュダンプも自作する</td><td>アクセス違反も記録できる</td><td>Windowsの標準機能と、Visual Studioのデバッガーで足りる</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>EXEの隣に<code>Renderer.log</code>ができ、内容がコンソールと一致した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Dump Filesの行に、OSの対応とドライバーの階層が表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」のままだった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span><code>RemoveDevice</code>の実験で、理由と箇所が記録された</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>デバッグレイヤー、DRED、Dump Filesの守備範囲を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>記録を、例外を投げる前に行う理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>TDRを短い時間に繰り返してはいけない理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c9"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「ログ: 作れません」と出る</td><td>EXEのフォルダーに書き込めない。または、同じアプリがもう1つ動いている</td><td>別のフォルダーへ写して試す。タスク マネージャーで<code>Renderer.exe</code>を探す</td></tr>
+<tr><td>「パンくず: 取得できません (0x887A0004)」</td><td>DREDの設定が、デバイスの作成より後</td><td><code>EnableDred</code>の位置を見る</td></tr>
+<tr><td>「Dump Files: OS 非対応」</td><td>Windowsのビルドが古い</td><td><code>winver</code>で、26100.8524または26200.8524以降かを見る</td></tr>
+<tr><td>ドライバーのTierが0になる</td><td>ドライバーがR620より古い</td><td>GPUの行のドライバーの版を見る</td></tr>
+<tr><td>デバイスは削除されたのに、ダンプがない</td><td>TDR以外の理由で削除された</td><td>理由とエラーコードの行を見る。エラーコードが「なし」なら、ダンプは期待できない</td></tr>
+<tr><td>終了までに数秒かかる</td><td>ダンプの完成を待っている</td><td>ログに「作成を開始」があるかを見る</td></tr>
+<tr><td>エラーもなく、画面が更新されなくなる</td><td>デバイス削除に気付いていない</td><td><code>CheckRemoved</code>が毎フレーム呼ばれているかを見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>GPUの失敗は、時間も場所もずれて表れます。証拠は、起きる前に準備しなければ残りません。</li>
+<li>TDRは、OSが2秒でGPUを取り戻す仕組みです。気付いたときには、GPUは初期化されています。</li>
+<li>DREDは進み具合を、Dump Filesは止まった瞬間の状態を残します。どちらも、すべての削除で役立つわけではありません。</li>
+<li>デバイスができた後のD3D12の呼び出しは、<code>device.Check</code>で調べます。フレームごとに<code>CheckRemoved</code>も呼びます。</li>
+<li>準備の間違いは普段は見えません。安全な方法で、一度壊して確かめます。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>これで準備は終わりです。次の第5章では、いよいよGPUに最初の仕事を送ります。中身は空ですが、送る、待つ、終わりを知る、という一連の流れがそろいます。PIXも、そこから使い始めます。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getdeviceremovedreason">GetDeviceRemovedReason</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error">DXGI_ERROR</a>（Microsoft Learn）: 削除の理由</li>
+<li><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery">WDDM support for timeout detection and recovery</a>、<a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys">TDR registry keys</a>（Microsoft Learn）: 2秒の既定値、復旧の手順、繰り返したときの停止</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/use-dred">Use DRED to diagnose GPU faults</a>（Microsoft Learn）、<a href="https://microsoft.github.io/DirectX-Specs/d3d/DeviceRemovedExtendedData.html">D3D12 Device Removed Extended Data</a>（DirectX-Specs）: パンくず、ページフォルト、負荷</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12GpuDumps.html">D3D12: DirectX Dump Files</a>（DirectX-Specs）: API、階層、コールバックの約束</li>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/generate-dump-files">Generate DirectX Dump Files</a>、<a href="https://learn.microsoft.com/windows/pix/directx-dump-files/overview">DirectX Dump Files</a>（Microsoft Learn）: 必要な環境、オプション、保存先</li>
+<li><a href="https://devblogs.microsoft.com/directx/directx-dump-files-are-now-released/">DirectX Dump Files are now ready for your retail games</a>（DirectX Developer Blog）: 既定の動作と、対応するGPU</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice">ID3D12Device5::RemoveDevice</a>（Microsoft Learn）: 自分でデバイスを失わせる関数</li>
+</ul>

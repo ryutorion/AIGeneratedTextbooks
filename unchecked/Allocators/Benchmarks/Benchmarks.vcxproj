@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Profile|x64">
+      <Configuration>Profile</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{0FA4E291-B567-4707-8D10-D8AFBF1B2F27}</ProjectGuid>
+    <RootNamespace>Benchmarks</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' != 'Debug'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="..\Build\Common.props" />
+  </ImportGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <!-- Google Benchmark が使う Windows のライブラリ -->
+      <AdditionalDependencies>Shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="AtomicLinearAllocatorBenchmarks.cpp" />
+    <ClCompile Include="BaselineBenchmarks.cpp" />
+    <ClCompile Include="BuddyAllocatorBenchmarks.cpp" />
+    <ClCompile Include="DebugAllocatorBenchmarks.cpp" />
+    <ClCompile Include="DoubleEndedStackAllocatorBenchmarks.cpp" />
+    <ClCompile Include="FragmentationBenchmarks.cpp" />
+    <ClCompile Include="FrameAllocatorBenchmarks.cpp" />
+    <ClCompile Include="FreeListAllocatorBenchmarks.cpp" />
+    <ClCompile Include="JobAllocatorBenchmarks.cpp" />
+    <ClCompile Include="Learning\ConcurrencyBenchmarks.cpp" />
+    <ClCompile Include="Learning\MemoryBasicsBenchmarks.cpp" />
+    <ClCompile Include="LinearAllocatorBenchmarks.cpp" />
+    <ClCompile Include="LockFreePoolBenchmarks.cpp" />
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="MemoryArenaBenchmarks.cpp" />
+    <ClCompile Include="MemoryTrackingBenchmarks.cpp" />
+    <ClCompile Include="MultiThreadComparisonBenchmarks.cpp" />
+    <ClCompile Include="NewAndScopeBenchmarks.cpp" />
+    <ClCompile Include="PoolAllocatorBenchmarks.cpp" />
+    <ClCompile Include="RelocatableHeapBenchmarks.cpp" />
+    <ClCompile Include="SizeClassAllocatorBenchmarks.cpp" />
+    <ClCompile Include="StackAllocatorBenchmarks.cpp" />
+    <ClCompile Include="StlAdapterBenchmarks.cpp" />
+    <ClCompile Include="ThreadCachedPoolBenchmarks.cpp" />
+    <ClCompile Include="ThreadSafeAllocatorBenchmarks.cpp" />
+    <ClCompile Include="TlsfAllocatorBenchmarks.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AllocationTrace.h" />
+    <ClInclude Include="AllocatorBenchmarks.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Allocators\Allocators.vcxproj">
+      <Project>{171BF1BB-4323-4C80-9C69-59FC5D77881D}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

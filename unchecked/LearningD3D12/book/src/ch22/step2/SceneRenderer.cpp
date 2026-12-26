@@ -1,0 +1,89 @@
+#include "SceneRenderer.h"
+
+#include "Barrier.h"
+#include "Files.h"
+#include "Geometry.h"
+#include "Gltf.h"
+#include "LinearMath.h"
+
+#include <array>
+#include <numbers>
+
+SceneRenderer::SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width,
+                             UINT height)
+    : device_(device), descriptors_(device), mips_(device), meshes_(device, SwapChain::ViewFormat, DepthBuffer::Format),
+      cube_(device, queue, commands, MakeCube(), L"Cube"),
+      sphere_(device, queue, commands, MakeSphere(), L"Sphere"),
+      vase_(device, queue, commands, descriptors_, mips_, LoadGltf(ExecutableFolder() / L"Assets" / L"vase.gltf")),
+      crate_(device, queue, commands, descriptors_, mips_, LoadImageFile(L"crate.png"), L"Crate Texture"),
+      floor_(device, queue, commands, descriptors_, mips_, LoadImageFile(L"floor.png"), L"Floor Texture"),
+      frameConstants_(device, L"Frame Constants"), depth_(device, width, height)
+{
+}
+
+void SceneRenderer::Record(ID3D12GraphicsCommandList10* list, const SwapChain& swapChain, UINT frameIndex,
+                           const Camera& camera, float seconds) const
+{
+    constexpr std::array<float, 4> color{0.01f, 0.05f, 0.17f, 1.0f}; // 赤、緑、青、不透明度。光の量で書く
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE target = swapChain.CurrentRenderTarget();
+    const D3D12_VIEWPORT viewport{
+        .Width = static_cast<float>(swapChain.Width()),
+        .Height = static_cast<float>(swapChain.Height()),
+        .MinDepth = 0.0f,
+        .MaxDepth = 1.0f,
+    };
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(swapChain.Width()), static_cast<LONG>(swapChain.Height())};
+
+    TextureBarrier(list, swapChain.CurrentBuffer(), Presentation, RenderTarget);
+    list->ClearRenderTargetView(target, color.data(), 0, nullptr);
+    const D3D12_CPU_DESCRIPTOR_HANDLE depth = depth_.View();
+    list->ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, DepthBuffer::ClearValue, 0, 0, nullptr);
+
+    // これらの設定は、コマンドリストを始めるたびに消える。毎フレーム指定する。
+    list->OMSetRenderTargets(1, &target, FALSE, &depth);
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+
+    constexpr float fovY = std::numbers::pi_v<float> / 3.0f; // 縦に60度
+    const Float4x4 projection = Perspective(fovY, viewport.Width / viewport.Height, 0.1f);
+    // テーブルを使う前に、どのヒープの番地かを教える。
+    ID3D12DescriptorHeap* heap = descriptors_.Get();
+    list->SetDescriptorHeaps(1, &heap);
+    meshes_.Begin(list, frameConstants_.Write(frameIndex, {
+                                                           .viewProjection = camera.View() * projection,
+                                                           .cameraPosition = camera.Position(),
+                                                           .ambient = 0.08f,
+                                                           .toLight = Normalize({0.5f, 0.8f, -0.6f}),
+                                                           .lightPower = 0.9f,
+                                                       }));
+
+    // 1周しながら、互いの前と後ろを通る3つの立方体。
+    const float turn = 2.0f * std::numbers::pi_v<float>;
+    for (const float start : {0.0f, turn / 3.0f, turn * 2.0f / 3.0f})
+    {
+        meshes_.Draw(list, cube_,
+                     {.world = RotationX(seconds * 0.7f) * Translation({0.0f, 0.8f, 1.6f}) *
+                               RotationY(start + seconds * 0.5f)},
+                     crate_.View());
+    }
+
+    // ファイルから読んだモデル。
+    vase_.Draw(list, meshes_, RotationY(seconds * 0.3f));
+
+    // 縦に伸ばして傾けた球。法線の変換の間違いに、気づけるようにする。
+    meshes_.Draw(list, sphere_,
+                 {.world = Scaling({0.5f, 1.0f, 0.5f}) * RotationZ(0.5f) * RotationY(seconds) *
+                           Translation({2.8f, 0.7f, 0.0f}),
+                  .uvScale = 2.0f,
+                  .specular = 0.6f,
+                  .shininess = 80.0f},
+                 floor_.View());
+
+    // 床。薄く広げた立方体で代用する。
+    meshes_.Draw(list, cube_,
+                 {.world = Scaling({100.0f, 0.1f, 100.0f}) * Translation({0.0f, -0.05f, 0.0f}), .uvScale = 20.0f},
+                 floor_.View());
+
+    TextureBarrier(list, swapChain.CurrentBuffer(), RenderTarget, Presentation);
+}

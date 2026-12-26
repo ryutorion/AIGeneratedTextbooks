@@ -1,0 +1,321 @@
+<header>
+<h1>第11章 フレームの多重化</h1>
+<p class="lead">CPUは、GPUが描き終わるまで毎回眠っていました。この章では、GPUが働いている間に、CPUが次のフレームを準備できるようにします。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>画面の見た目は、第10章と同じです。変わるのは、CPUとGPUの働き方です。</p>
+<p>何も重い仕事をしないうちは、差が見えません。そこで、CPUに約8ミリ秒、GPUに約10ミリ秒の仕事をわざとさせて比べます。筆者のReleaseでの結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>同時に進めるフレーム</th><th>平均の間隔</th><th>毎秒の枚数に直すと</th></tr>
+<tr><td>1（これまで）</td><td>21.7〜21.9ミリ秒</td><td>約46枚</td></tr>
+<tr><td>2（この章）</td><td>16.7ミリ秒</td><td>約60枚</td></tr>
+</table></div>
+<p>仕事の量は同じです。重ねただけで、60Hzの画面に間に合うようになりました。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch10.html">第10章</a>（バリアと画面クリア）。コードもその続きです。<a href="ch05.html">第5章</a>のフェンスとコマンドアロケーターが、この章の主役です。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXのTiming Captureでの見え方（4.3節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 待たずに次へ進む</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>これまでの1フレームは、CPUの仕事とGPUの仕事が交互に並んでいました。CPUが記録する間はGPUが遊び、GPUが描く間はCPUが遊びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 290" role="img" aria-labelledby="f1t"><title id="f1t">上: 1フレームずつ進めると、CPUとGPUが交互に遊ぶ。下: 2フレームを重ねると、GPUがフレーム1を描く間に、CPUがフレーム2を準備できる</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="14" y="22" class="b">1フレームずつ</text>
+<text x="14" y="55" class="t">CPU</text><text x="14" y="95" class="t">GPU</text>
+<rect class="box" x="60" y="36" width="110" height="28"/><text x="72" y="55" class="t">フレーム1</text>
+<rect class="hot" x="170" y="76" width="130" height="28"/><text x="182" y="95" class="t">フレーム1</text>
+<rect class="box" x="300" y="36" width="110" height="28"/><text x="312" y="55" class="t">フレーム2</text>
+<rect class="hot" x="410" y="76" width="130" height="28"/><text x="422" y="95" class="t">フレーム2</text>
+<rect class="box" x="540" y="36" width="110" height="28"/><text x="552" y="55" class="t">フレーム3</text>
+<text x="190" y="55" class="t">眠っている</text><text x="310" y="95" class="t">仕事がない</text>
+<text x="14" y="154" class="b">2フレームを重ねる</text>
+<text x="14" y="187" class="t">CPU</text><text x="14" y="227" class="t">GPU</text>
+<rect class="box" x="60" y="168" width="110" height="28"/><text x="72" y="187" class="t">フレーム1</text>
+<rect class="box" x="170" y="168" width="110" height="28"/><text x="182" y="187" class="t">フレーム2</text>
+<rect class="box" x="300" y="168" width="110" height="28"/><text x="312" y="187" class="t">フレーム3</text>
+<rect class="box" x="430" y="168" width="110" height="28"/><text x="442" y="187" class="t">フレーム4</text>
+<rect class="hot" x="170" y="208" width="130" height="28"/><text x="182" y="227" class="t">フレーム1</text>
+<rect class="hot" x="300" y="208" width="130" height="28"/><text x="312" y="227" class="t">フレーム2</text>
+<rect class="hot" x="430" y="208" width="130" height="28"/><text x="442" y="227" class="t">フレーム3</text>
+<path class="dash" d="M300 160V244"/><path class="dash" d="M430 160V244"/>
+<path class="ar" marker-end="url(#a1)" d="M60 262H680"/><text x="640" y="282" class="t">時間</text>
+</svg></div><figcaption>図11-1 CPUとGPUの時間関係。下では、GPUがフレーム1を終えるのを待って、CPUがフレーム3を始めます。</figcaption></figure>
+<p>1フレームの間隔は、上では「CPUの時間＋GPUの時間」です。下では「長いほうの時間」に近づきます。このように、何枚かのフレームを重ねて進めることを、<strong>フレームの多重化</strong>と呼びます。</p>
+
+<h3 id="hazard">2.2 重ねると、何が危なくなるか</h3>
+<p>単に待つのをやめると、壊れます。GPUは、送られた命令を後から読みに来るからです。CPUが同じアロケーターを使い直すと、GPUが読んでいる途中の命令を書き換えてしまいます。</p>
+<p>仕様では、コマンドリストの実行中にアロケーターの<code>Reset</code>を呼ぶと、結果は決まっていません（未定義の動作）。 <span class="tag">仕様</span></p>
+<p>解決策は、置き場所を分けることです。GPUがフレーム1の命令を読んでいる間、CPUはフレーム2用の別のアロケーターに書きます。</p>
+<p>このように、GPUが使い終わるまで触れないものを、フレームごとに用意します。これを<strong>フレームリソース（frame resource）</strong>と呼びます。今はアロケーターだけです。GPUが毎フレーム読むデータも、今後ここに加わります。</p>
+
+<h3 id="ring">2.3 枠を使い回す</h3>
+<p>フレームが進むたびに新しく作ると、メモリが増え続けます。そこで、決まった数の<strong>枠</strong>を順番に使い回します。端まで行ったら最初に戻る、輪の形です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 220" role="img" aria-labelledby="f2t"><title id="f2t">枠は2個、バックバッファーは3枚。フレームごとに、それぞれ別の周期で番号が進む。各枠は、送ったときのフェンスの番号を覚えている</title>
+<text x="14" y="38" class="t">フレーム</text><text x="14" y="82" class="t">枠</text><text x="14" y="126" class="t">覚える印</text><text x="14" y="170" class="t">バックバッファー</text>
+<g><text x="172" y="38" class="b">1</text><text x="262" y="38" class="b">2</text><text x="352" y="38" class="b">3</text><text x="442" y="38" class="b">4</text><text x="532" y="38" class="b">5</text><text x="622" y="38" class="b">6</text></g>
+<g><rect class="box" x="140" y="60" width="74" height="32"/><rect class="hot" x="230" y="60" width="74" height="32"/><rect class="box" x="320" y="60" width="74" height="32"/><rect class="hot" x="410" y="60" width="74" height="32"/><rect class="box" x="500" y="60" width="74" height="32"/><rect class="hot" x="590" y="60" width="74" height="32"/></g>
+<g class="t"><text x="164" y="81" class="t">0番</text><text x="254" y="81" class="t">1番</text><text x="344" y="81" class="t">0番</text><text x="434" y="81" class="t">1番</text><text x="524" y="81" class="t">0番</text><text x="614" y="81" class="t">1番</text></g>
+<g><text x="168" y="126" class="m">N</text><text x="248" y="126" class="m">N+1</text><text x="338" y="126" class="m">N+2</text><text x="428" y="126" class="m">N+3</text><text x="518" y="126" class="m">N+4</text><text x="608" y="126" class="m">N+5</text></g>
+<g><text x="164" y="170" class="t">0番</text><text x="254" y="170" class="t">1番</text><text x="344" y="170" class="t">2番</text><text x="434" y="170" class="t">0番</text><text x="524" y="170" class="t">1番</text><text x="614" y="170" class="t">2番</text></g>
+<path class="dash" d="M317 50V180"/>
+<text x="150" y="206" class="t">フレーム3は、フレーム1の印「N」が付いてから、枠0番を使い直す</text>
+</svg></div><figcaption>図11-2 枠と印の使い回し。枠の番号とバックバッファーの番号は、別々に進みます。</figcaption></figure>
+<p>枠ごとに、送ったときのフェンスの番号を覚えておきます。次にその枠を使う前に、その番号まで終わったかを調べます。終わっていれば、待たずに進めます。</p>
+<div class="note"><p><strong>枠の番号と、バックバッファーの番号は別物です。</strong>枠はCPUとGPUの受け渡しに使い、数はあなたが決めます。バックバッファーは、画面との受け渡しに使います。今の番号はスワップチェーンに尋ねます。混ぜて使うと、数が違うときに壊れます。</p></div>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>フレームの多重化で起きること</th></tr>
+<tr><td>API</td><td>新しいAPIはない。GPUが終えるまで<code>Reset</code>しない、という約束をアプリが守る</td></tr>
+<tr><td>ランタイムとドライバー</td><td>送信をためる。提示がたまりすぎると、<code>Present</code>の中でCPUを止める</td></tr>
+<tr><td>GPU</td><td>1つ終えると、次の仕事がもう待っている。遊ぶ時間が減る</td></tr>
+<tr><td>観測</td><td>フレームの間隔と、待った場所の時間。PIXのTiming Captureでの重なり</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch10</code>を<code>code\ch11</code>へ複製して始めます。次の32個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない32個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Shaders/Lanes.hlsl-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 枠を1個で作る</h3>
+<p>先に形だけを作ります。枠が1個なら、これまでと同じ動きです。動きを変えずに形を変えると、間違いを見つけやすくなります。</p>
+<!--code step1/FrameRing.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<h4>安全と速さで、待つ場所を2つ持つ</h4>
+<p><code>WaitForFreeSlot</code>は、2か所から呼ばれます。役目が違います。</p>
+<ul>
+<li><code>BeginFrame</code>の中: <strong>安全のため</strong>。呼び出し側が待ち忘れても、GPUが読んでいる命令は壊れません。</li>
+<li>ループの最後: <strong>遅延のため</strong>。待ち終えてから入力を読むので、新しい入力で描けます。</li>
+</ul>
+<p>ループの最後で待ってあれば、<code>BeginFrame</code>ではすぐに通り抜けます。二重に待つことはありません。</p>
+<h4>そのほかの理由</h4>
+<div class="scroll"><table>
+<tr><th>書き方</th><th>理由</th></tr>
+<tr><td><code>finished</code>の初期値が0</td><td>フェンスは0から始まるので、最初から「空いている」とみなせる</td></tr>
+<tr><td><code>std::optional</code></td><td><code>CommandContext</code>はコピーも移動もできない。先に配列を用意し、後からその場で作るため</td></tr>
+<tr><td>デストラクターの<code>WaitIdle</code></td><td>アロケーターを、GPUが読んでいる間に解放しないため</td></tr>
+<tr><td><code>Execute</code>が返す印を覚える</td><td>アロケーターは、コマンドリストが終われば空く。提示まで待つ必要はない</td></tr>
+</table></div>
+<p>実行すると、枠は常に0番です。待ち時間は、第10章と同じく約16ミリ秒です。</p>
+
+<h3 id="step2">3.2 ステップ2: 枠を2個にする</h3>
+<p>変えるのは、数字1つだけです。</p>
+<!--code step2/FrameRing.h-->
+<pre class="out"><code>フレームの枠  : 2個
+フレーム1     : 枠0番、バックバッファー0番
+フレーム2     : 枠1番、バックバッファー1番
+フレーム3     : 枠0番、バックバッファー2番
+フレーム4     : 枠1番、バックバッファー0番
+フレーム5     : 枠0番、バックバッファー1番</code></pre>
+<p>図11-2のとおり、2つの番号が別々に進みました。フレーム4では、枠は1番、バックバッファーは0番です。</p>
+<h4>なぜ2個なのか</h4>
+<p>CPUとGPUの2者が重なるには、2個あれば足ります。3個にしても、筆者の測定では速くならず、遅延が増えました（6.1節）。第9章でバックバッファーを3枚にしたのは、この2個より1枚多くするためです。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-load">4.1 重い仕事をさせて比べる</h3>
+<p>試すときだけ、<code>main.cpp</code>を2か所変えます。まず<code>RecordFrame</code>で、GPUに同じクリアを7,000回させます。</p>
+<pre class="out"><code>    for (int i = 0; i &lt; 7000; ++i)
+    {
+        list-&gt;ClearRenderTargetView(swapChain.CurrentRenderTarget(), color.data(), 0, nullptr);
+    }</code></pre>
+<p>次に<code>RunFrames</code>で、<code>RecordFrame</code>の呼び出しの直前に、CPUの仕事の代わりを置きます。</p>
+<pre class="out"><code>        while (Clock::now() - now &lt; std::chrono::milliseconds(8))
+        {
+        }</code></pre>
+<p>Releaseで、<code>FrameRing::Count</code>を1と2にして比べます。GPUの速さによって、回数の調整が要ります。1個のとき間隔が16.7ミリ秒を超え、2個のとき16.7ミリ秒に収まる回数を探してください。</p>
+<div class="scroll"><table>
+<tr><th>枠</th><th>筆者の間隔</th><th>そのうち、枠を待つ</th><th>あなたの間隔</th></tr>
+<tr><td>1個</td><td>21.7〜21.9ミリ秒</td><td>11.5〜12.1ミリ秒</td><td><input aria-label="枠1個の間隔" data-save="one"></td></tr>
+<tr><td>2個</td><td>16.7ミリ秒</td><td>6.9ミリ秒</td><td><input aria-label="枠2個の間隔" data-save="two"></td></tr>
+</table></div>
+<p>CPUとGPUの仕事が、それぞれ16.7ミリ秒に収まり、合計は超える。Microsoftの資料も、2フレームを重ねる場面として、この条件を挙げています。</p>
+<p>終わったら、2か所を元に戻してください。</p>
+
+<h3 id="observe-idle">4.2 軽いときは、待つ場所が移る</h3>
+<p>負荷を外して、もう一度記録を見ます。</p>
+<div class="scroll"><table>
+<tr><th>枠</th><th>EndFrameの中</th><th>枠を待つ</th></tr>
+<tr><td>1個</td><td>0.28ミリ秒</td><td>16.19ミリ秒</td></tr>
+<tr><td>2個</td><td>15.86ミリ秒</td><td>0.55ミリ秒</td></tr>
+</table></div>
+<p>合計はどちらも約16.5ミリ秒です。2個にすると、待つ場所が<code>EndFrame</code>の中へ移りました。中で時間を使うのは<code>Present</code>です。画面が進まないのに絵だけがたまるので、DXGIがCPUを止めたと考えられます。 <span class="tag">測定からの推測</span></p>
+<p>待ち時間が消えたわけではありません。<strong>画面より速くは進めない</strong>からです。</p>
+
+<h3 id="observe-pix">4.3 PIXで重なりを見る</h3>
+<p>4.1節の負荷をかけた状態で、PIXのTiming Captureを記録します。この手順は、筆者がまだ確かめていません。 <span class="tag no">未確認</span></p>
+<ol>
+<li>CPUのスレッドと、GPUのキューの行を並べて表示する。</li>
+<li>枠が1個のとき、2つの行の仕事が交互に並ぶかを見る。</li>
+<li>枠が2個のとき、重なるかを見る。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>枠1個のときの重なり</td><td><input aria-label="枠1個のときの重なり" data-save="pix1"></td></tr>
+<tr><td>枠2個のときの重なり</td><td><input aria-label="枠2個のときの重なり" data-save="pix2"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<div class="warn"><p><strong><code>BeginFrame</code>の待ちは消さないでください。</strong>GPUが読んでいる命令を上書きし、GPUが止まるおそれがあります。筆者も、この章では実行していません。似た間違いで出るID=552のエラーは、<a href="ch05.html">第5章</a>で安全な形で見ました。</p></div>
+<p>この章で試すのは、壊れずに、静かに損をする間違いです。どれもデバッグ警告は<strong>0件</strong>でした。</p>
+
+<h3 id="break-advance">5.1 枠の番号を進め忘れる</h3>
+<p><code>EndFrame</code>の<code>index_ = …</code>の行を消します。</p>
+<p>画面は正しく出ます。しかし、いつも0番の枠を使うので、枠が1個のときと同じです。4.1節の負荷をかけると、間隔は21.8ミリ秒に戻りました。</p>
+<p>この間違いは、記録の「枠0番」が続くことで見つけられます。<strong>正しく動くことと、狙いどおりに速いことは、別に確かめる</strong>必要があります。</p>
+
+<h3 id="break-late">5.2 入力を読む前に待たない</h3>
+<p>ループの最後の<code>ring.WaitForFreeSlot();</code>を消します。待つのは<code>BeginFrame</code>に任せます。4.1節の負荷をかけて、フレームの始まりから表示までの遅延を測りました。</p>
+<div class="scroll"><table>
+<tr><th></th><th>間隔</th><th>遅延</th></tr>
+<tr><td>先に待つ（この章のコード）</td><td>16.7ミリ秒</td><td>54〜55ミリ秒</td></tr>
+<tr><td><code>BeginFrame</code>の中だけで待つ</td><td>16.6ミリ秒</td><td>66.5ミリ秒</td></tr>
+</table></div>
+<p>毎秒の枚数は同じです。しかし、入力を読んだ後で待つので、その分だけ古い入力で描くことになります。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 フレーム数と遅延の関係</summary>
+<p>3つの条件で、枠の数を変えて測りました。Releaseで、バックバッファーは3枚です。測り方は第9章の6.1節と同じです。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>枠</th><th>間隔</th><th>平均の遅延</th></tr>
+<tr><td rowspan="3">負荷なし</td><td>1個</td><td>16.6ミリ秒</td><td>49.4ミリ秒</td></tr>
+<tr><td>2個</td><td>16.5ミリ秒</td><td>66.2ミリ秒</td></tr>
+<tr><td>3個</td><td>16.6ミリ秒</td><td>66.4ミリ秒</td></tr>
+<tr><td rowspan="3">CPU 8ミリ秒、クリア7,000回</td><td>1個</td><td>21.7〜21.9ミリ秒</td><td>27〜35ミリ秒</td></tr>
+<tr><td>2個</td><td>16.7ミリ秒</td><td>54〜55ミリ秒</td></tr>
+<tr><td>3個</td><td>16.6ミリ秒</td><td>66.5ミリ秒</td></tr>
+<tr><td rowspan="3">CPU 2ミリ秒、クリア13,000回<br>（GPUだけで間に合わない）</td><td>1個</td><td>23.4ミリ秒</td><td>31ミリ秒</td></tr>
+<tr><td>2個</td><td>18.5〜18.7ミリ秒</td><td>45〜46ミリ秒</td></tr>
+<tr><td>3個</td><td>18.7ミリ秒</td><td>65ミリ秒</td></tr>
+</table></div>
+<p>読み取れることは3つです。</p>
+<ul>
+<li>1個から2個にすると、仕事が重いときに速くなります。代わりに、遅延は増えます。</li>
+<li>2個から3個にしても、速くなりません。遅延だけが増えます。GPUが間に合わないとき、待ち行列を長くしても、GPUは速くならないからです。</li>
+<li>負荷がないときは、多重化は<strong>損</strong>です。第10章のコードより、遅延が約17ミリ秒増えました。</li>
+</ul>
+<p>枠3個には、もう1つ気になる結果があります。Debugでは負荷なしでも、間隔が約28ミリ秒に延びました（2回とも）。時間のほとんどは<code>EndFrame</code>の中です。バックバッファーも3枚なので、余裕がないことが関係しているのかもしれませんが、確かめていません。 <span class="tag no">要確認</span></p>
+<p>最後の点は、この章の時点での弱点です。画面を待つ間に、絵が提示の列にたまるためと考えられます。 <span class="tag">測定からの推測</span> 第14章の待機可能オブジェクトで、この列を短くします。</p>
+</details>
+
+<details class="deep"><summary>6.2 必要な置き場所の数</summary>
+<p>この章では、1つのスレッドが1フレームに1本のリストを記録します。だから、アロケーターは枠ごとに1個で足ります。</p>
+<p>リストやスレッドが増えると、必要な数も増えます。Microsoftの資料は、目安を2通り示しています。</p>
+<div class="scroll"><table>
+<tr><th>方針</th><th>アロケーターの数の目安</th></tr>
+<tr><td>リストごとに1個</td><td>リストの数 × 重ねるフレーム数</td></tr>
+<tr><td>記録するスレッドごとに1個（リストは順番に記録）</td><td>スレッドの数 × 重ねるフレーム数</td></tr>
+</table></div>
+<p>アロケーターのメモリは、増えても縮みません。 <span class="tag">仕様</span> 使い回しは、メモリの節約にもなります。複数のスレッドで記録する方法は、第30章で説明します。</p>
+<p>一方、コマンドリストは送った直後に使い直せるので、本来は1本で足ります。本書は、組で扱うほうが単純なので、枠ごとに持たせました。</p>
+</details>
+
+<details class="deep"><summary>6.3 印は、提示の前か後か</summary>
+<p>枠が空いたことを示す印には、2つの候補があります。</p>
+<ul>
+<li>コマンドリストの後ろ（<code>Execute</code>が返す印）</li>
+<li>提示の後ろ（<code>Present</code>の後で<code>Signal</code>する）</li>
+</ul>
+<p>筆者は、提示の後ろに付けると、提示の列がたまるのを防げると予想しました。しかし、枠が2個のとき、測った3つの負荷のどれでも、遅延の差は1ミリ秒以内でした。 <span class="tag">測定</span></p>
+<p>差がないなら、意味がはっきりするほうを選びます。枠が守るのはアロケーターなので、アロケーターを読み終えた印を使います。提示の列の長さは、第14章で、専用の仕組みを使って決めます。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>バックバッファーの番号を、枠の番号に使う</td><td>番号が1つで済む。よく見る書き方</td><td>枠の数がバックバッファーの数に縛られる。3枚なら3フレームになり、遅延が増える</td></tr>
+<tr><td>枠を3個にする</td><td>時間のばらつきを吸収しやすい</td><td>測った条件では速くならず、遅延が増えた</td></tr>
+<tr><td>空いたアロケーターを、池から取り出す</td><td>数を決めなくてよい</td><td>スレッドやキューが1つなら、輪で足りる。必要になる第30章で考える</td></tr>
+<tr><td>CPUの記録と送信を、別のスレッドに分ける</td><td>CPUの仕事も重ねられる</td><td>同期する相手が増え、不具合を追いにくい。遅延もさらに増える</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>枠の番号が、0と1を行き来した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>負荷をかけて、枠1個と2個の間隔の違いを見た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>アロケーターを枠ごとに分ける理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>枠の番号とバックバッファーの番号の違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>枠を増やすと遅延が増える理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>負荷と実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>枠を2個にしても、速くならない</td><td>枠の番号が進んでいない。または、CPUかGPUの一方だけで間に合っていない</td><td>記録の枠の番号を見る。負荷を片方ずつ0にして、間隔を比べる</td></tr>
+<tr><td>ID=552のエラー</td><td>GPUが使っている間に、アロケーターを使い直したか、壊した</td><td><code>BeginFrame</code>の待ちと、デストラクターの<code>WaitIdle</code>を見る</td></tr>
+<tr><td>ときどき違う絵が出る、ちらつく</td><td>枠の番号で、バックバッファーやRTVを選んでいる</td><td>描画先を<code>CurrentRenderTarget</code>から取っているかを見る</td></tr>
+<tr><td>「まだ付けていないフェンスの値」という例外</td><td><code>finished</code>に、付けていない番号を入れた</td><td><code>Execute</code>の戻り値を、そのまま入れているかを見る</td></tr>
+<tr><td>操作への反応が遅く感じる</td><td>提示の列にフレームがたまっている</td><td>枠の数を1個にして比べる。第14章で短くする</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>フレームを重ねると、間隔は「合計」から「長いほう」に近づきます。</li>
+<li>GPUが使い終わるまで触れないものは、フレームごとに分けて持ちます。</li>
+<li>枠は、フェンスの番号で空きを確かめてから使い回します。</li>
+<li>重ねる数を増やすと、遅延も増えます。本書は2個にします。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>フレームを回す土台ができました。第12章では、いよいよ最初の三角形を描きます。頂点シェーダーとピクセルシェーダーを書き、グラフィックス用のPSOを作ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandallocator-reset">ID3D12CommandAllocator::Reset</a>（Microsoft Learn）: 実行中の再利用の禁止</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/recording-command-lists-and-bundles">Creating and recording command lists and bundles</a>（Microsoft Learn）: アロケーターの性質と、数の目安</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management">Fence-Based Resource Management</a>（Microsoft Learn）: フェンスで、フレームの完了を追う方法</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains">Reduce latency with DXGI 1.3 swap chains</a>（Microsoft Learn）: 2フレームを重ねる条件</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/">Advanced API Performance: Swap Chains</a>（NVIDIA Developer）: バックバッファーの数の目安</li>
+</ul>

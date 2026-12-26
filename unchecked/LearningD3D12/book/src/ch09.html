@@ -1,0 +1,309 @@
+<header>
+<h1>第9章 スワップチェーン</h1>
+<p class="lead">GPUの絵を、ウィンドウへ届ける仕組みを作ります。まだ何も描きませんが、1秒に60回、自分の絵を画面に渡し続けます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>画面の更新に合わせて、提示が続くようにします。提示の間隔が、画面の更新の間隔と一致すれば成功です。</p>
+<pre class="out"><code>画面の更新    : 毎秒60回
+スワップチェーン: バックバッファー3枚、最初は0番
+フレーム1     : バックバッファー0番
+フレーム2     : バックバッファー1番
+フレーム3     : バックバッファー2番
+フレーム4     : バックバッファー0番
+フレーム5     : バックバッファー1番
+フレーム数    : 283 (4.7秒)
+最長の間隔    : 35.3ミリ秒
+平均の間隔    : 16.62ミリ秒 (Presentの中 0.22、完了待ち 16.29)</code></pre>
+<p>筆者の環境での実際の出力から、この章に関わる行を抜き出しました。毎秒60回なら、間隔は約16.7ミリ秒です。平均がほぼ一致しています。</p>
+<div class="note"><p>見た目は、前の章と同じ黒いウィンドウです。ただし、中身が変わりました。これまでの黒はWindowsが塗ったもので、この章からの黒は、あなたが渡した絵です。色を付けるのは第10章です。</p></div>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch02.html">第2章</a>（ウィンドウとループ）と、<a href="ch05.html">第5章</a>（キューとフェンス）。コードは<a href="ch08.html">第8章</a>の続きです。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXのGPUキャプチャ（4.2節）と、独立フリップになるか（6.2節）。あなたの環境で確かめてください</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 絵を画面へ届ける</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>モニターは、画面の上から下へ順に、絵を読み取って表示します。毎秒60回の画面なら、これを約16.7ミリ秒ごとに繰り返します。</p>
+<p>もし、表示中の絵にGPUが直接描いたら、どうなるでしょうか。描きかけの絵が見えてしまいます。</p>
+<p>そこで、絵を複数枚用意します。見せている絵には触らず、裏の絵に描きます。描き終えたら、役割を入れ替えます。</p>
+
+<h3 id="chain">2.2 スワップチェーンとバックバッファー</h3>
+<ul>
+<li><strong>バックバッファー（back buffer）</strong>: 裏で描くための絵です。実体は、VRAMにある2次元のリソースです。</li>
+<li><strong>スワップチェーン（swap chain）</strong>: 数枚のバックバッファーを、順番に使い回す仕組みです。</li>
+<li><strong>提示（present）</strong>: 描き終えた絵を、見せる側へ渡すことです。</li>
+</ul>
+<p>スワップチェーンは、D3D12ではなく<strong>DXGI</strong>が受け持ちます。第3章でGPUを選んだときに使った、画面とGPUをつなぐ部品です。</p>
+
+<h3 id="flip">2.3 フリップモデル</h3>
+<p>Windowsの画面には、たくさんのウィンドウがあります。すべてを重ねて1枚の画面にするのが、<strong>DWM（Desktop Window Manager）</strong>です。アプリの絵は、まずDWMへ渡ります。</p>
+<p>昔の方式は、提示のたびに絵を<strong>コピー</strong>していました。<strong>フリップモデル（flip model）</strong>は、コピーせずに<strong>絵そのものを共有</strong>します。どの絵を見るかを、切り替えるだけです。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 260" role="img" aria-labelledby="f1t"><title id="f1t">アプリが3枚のうち1枚に描き、提示すると、DWMがその絵を直接読んでほかのウィンドウと合成し、モニターへ送る。見せ終わった絵は、また描くために戻る</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="190" y="24" class="b">スワップチェーン（VRAM）</text>
+<rect class="box" x="20" y="96" width="110" height="60" rx="5"/><text x="34" y="122" class="b">アプリ</text><text x="34" y="142" class="t">GPUで描く</text>
+<rect class="hot" x="190" y="40" width="180" height="46" rx="5"/><text x="204" y="68" class="t">2番: 次に描く</text>
+<rect class="box" x="190" y="104" width="180" height="46" rx="5"/><text x="204" y="132" class="t">1番: 順番待ち</text>
+<rect class="box" x="190" y="168" width="180" height="46" rx="5"/><text x="204" y="196" class="t">0番: 表示中</text>
+<rect class="box" x="440" y="161" width="110" height="60" rx="5"/><text x="454" y="187" class="b">DWM</text><text x="454" y="207" class="t">重ねて1枚に</text>
+<rect class="box" x="590" y="161" width="94" height="60" rx="5"/><text x="602" y="196" class="b">モニター</text>
+<g class="ar" marker-end="url(#a1)"><path d="M75 96V63H188"/><path d="M280 86V102"/><path d="M280 150V166"/><path d="M370 191H438"/><path d="M550 191H588"/><path d="M190 200H160V74H188"/></g>
+<text x="20" y="248" class="t">見せ終わった絵は、また「次に描く」に戻る。コピーはしない。</text>
+</svg></div><figcaption>図9-1 3枚のバックバッファーの役割。番号は固定で、役割だけが回ります。</figcaption></figure>
+<p>D3D12で使えるのは、フリップモデルだけです。5.1節で、古い方式が拒否される様子を見ます。</p>
+
+<h3 id="vsync">2.4 垂直同期</h3>
+<p>モニターが1枚を表示し終えて次へ移る合間を、<strong>垂直帰線期間（vertical blank）</strong>と呼びます。この合間に絵を切り替えれば、上下で別の絵が混ざりません。</p>
+<p>これに合わせることを、<strong>垂直同期（VSync）</strong>といいます。<code>Present</code>の1つ目の引数で指定します。</p>
+<div class="scroll"><table>
+<tr><th>値</th><th>意味</th></tr>
+<tr><td><code>1</code></td><td>画面の更新を1回待って見せる。本書の選択です</td></tr>
+<tr><td><code>2</code>〜<code>4</code></td><td>2〜4回待つ。60Hzの画面なら、2で毎秒30枚になる</td></tr>
+<tr><td><code>0</code></td><td>待たない。後から新しい絵が来れば、古い絵は見せずに捨てる</td></tr>
+</table></div>
+<p>上下がずれて見える現象を、ティアリング（tearing）と呼びます。あえて許して遅延を減らす方法は、第14章で説明します。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>提示で起きること</th></tr>
+<tr><td>API</td><td><code>Present</code>を呼ぶ。絵は「COMMON」という並び方でなければならない <span class="tag">仕様</span>（第10章で説明）</td></tr>
+<tr><td>ランタイムとドライバー</td><td>提示を、コマンドリストと同じキューの順番に並べる。描き終わる前に見せてしまうことはない</td></tr>
+<tr><td>GPU</td><td>前の仕事を終えてから、絵を切り替える。表示用の回路が、VRAMの絵を読んでモニターへ送る</td></tr>
+<tr><td>観測</td><td>提示の間隔、バックバッファーの番号。PIXでは、提示が1フレームの区切りになる</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch08</code>を<code>code\ch09</code>へ複製して始めます。次の24個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない24個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Shaders/Lanes.hlsl-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: スワップチェーンを作る</h3>
+<p>先に、ウィンドウとキューを少し直します。どちらも、片付ける順番のためです。</p>
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<p>第2章では、閉じるボタンでウィンドウがすぐに壊れました。スワップチェーンは、ウィンドウを使っています。使う側より先に壊さないように、<code>WM_CLOSE</code>ではループを抜けるだけにします。</p>
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<p>これまでは、最後のコマンドリストの完了だけを待っていました。提示はその後ろに並びます。<code>WaitIdle</code>は、新しい印を最後尾に付けてから待つので、提示も含めて待てます。</p>
+<p>いよいよ、スワップチェーンです。</p>
+<!--code step1/SwapChain.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>「スワップチェーン: バックバッファー3枚、最初は0番」と出れば成功です。まだ提示はしていません。</p>
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>BufferCount = 3</code></td><td>フリップモデルでは2枚以上が必要。NVIDIAは、同時に進めるフレームの数より1〜2枚多くすることを勧めています。本書は第11章で2フレームを同時に進めるので、3枚にします</td></tr>
+<tr><td><code>R8G8B8A8_UNORM</code></td><td>赤・緑・青・透明度を8ビットずつ持つ、標準的な形式。明るさの変換（sRGB）は第20章、HDRは第26章で扱います</td></tr>
+<tr><td><code>SampleDesc = 1</code></td><td>1画素を複数の点で調べる方式（MSAA）は、フリップモデルでは使えません</td></tr>
+<tr><td><code>FLIP_DISCARD</code></td><td>見せ終わった絵の中身を保証しない方式。毎フレーム全体を描き直すので、残す必要がありません。DWMの仕事も減ります</td></tr>
+<tr><td><code>SCALING_STRETCH</code></td><td>ウィンドウの大きさを変えても、当面は引き伸ばして表示を保つため。大きさに合わせて作り直すのは第14章です</td></tr>
+<tr><td><code>MWA_NO_ALT_ENTER</code></td><td>Alt+Enterによる自動の全画面化は、画面の大きさまで変わるため。大きさの変更への対応は第14章です</td></tr>
+</table></div>
+<div class="note"><p><strong>デバイスではなくキューを渡す</strong>のが、D3D12の決まりです。引数の名前が<code>pDevice</code>なので、間違えやすい点です。</p></div>
+
+<h3 id="step2">3.2 ステップ2: 提示を続ける</h3>
+<p>変えるのは、<code>main.cpp</code>だけです。</p>
+<!--code step2/main.cpp-->
+<p>第2章から使ってきた「16ミリ秒待つ」という仮の処理が、なくなりました。待つ長さを決めるのは、もうアプリではなく画面です。</p>
+<p>1フレームの流れは、次のようになります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 230" role="img" aria-labelledby="f2t"><title id="f2t">CPUは、リストを送り、提示を頼み、フェンスを待つ。キューには、リスト、提示、印の順に並ぶ。画面の更新を待った後で印が付き、CPUが次のフレームへ進む</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="64" class="b">CPU</text><text x="20" y="144" class="b">キュー</text><text x="20" y="208" class="b">画面</text>
+<rect class="box" x="90" y="40" width="80" height="38"/><text x="102" y="64" class="t">送信</text>
+<rect class="box" x="170" y="40" width="90" height="38"/><text x="182" y="64" class="m">Present</text>
+<rect class="hot" x="260" y="40" width="300" height="38"/><text x="272" y="64" class="t">完了待ち（約16ミリ秒、眠っている）</text>
+<rect class="box" x="560" y="40" width="120" height="38"/><text x="572" y="64" class="t">次のフレーム</text>
+<rect class="box" x="130" y="120" width="70" height="38"/><text x="142" y="144" class="t">リスト</text>
+<rect class="box" x="220" y="120" width="300" height="38"/><text x="232" y="144" class="t">提示（切り替わるのを待つ）</text>
+<rect class="hot" x="520" y="120" width="50" height="38"/><text x="534" y="144" class="t">印</text>
+<g class="ar" marker-end="url(#a2)"><path d="M130 78V118"/><path d="M230 78V118"/><path d="M560 120V80"/></g>
+<path class="dash" d="M110 186V218"/><path class="dash" d="M510 158V218"/>
+<path class="ar" d="M90 202H680"/><text x="118" y="222" class="t">更新</text><text x="518" y="222" class="t">更新（約16.7ミリ秒後）</text>
+</svg></div><figcaption>図9-2 1フレームの、CPUとキューと画面の時間関係。待ち時間は、<code>Present</code>ではなく印を待つところに現れます。</figcaption></figure>
+<p>「<code>Present</code>の中で16ミリ秒待つ」と思っていませんでしたか。筆者もそう予想していました。測ると、<code>Present</code>は0.22ミリ秒で戻り、残りは完了待ちの中でした。</p>
+<p>印は、提示の後ろに並んでいます。提示が画面の切り替わりを待つ間、印も待たされるためと考えられます。 <span class="tag">測定からの推測</span></p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-log">4.1 間隔と番号を見る</h3>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>画面の更新</td><td>毎秒60回</td><td><input aria-label="画面の更新" data-save="hz"></td></tr>
+<tr><td>平均の間隔（Release）</td><td>16.62ミリ秒</td><td><input aria-label="平均の間隔" data-save="interval"></td></tr>
+<tr><td>Presentの中／完了待ち</td><td>0.22／16.29ミリ秒</td><td><input aria-label="待ちの内訳" data-save="split"></td></tr>
+<tr><td>番号の順</td><td>0、1、2、0、1</td><td><input aria-label="番号の順" data-save="order"></td></tr>
+</table></div>
+<p>144Hzの画面なら、間隔は約6.9ミリ秒になるはずです。画面が違えば待つ長さも変わることを、確かめてください。</p>
+<div class="note"><p>番号は順に回りましたが、自分で数えてはいけません。必ず<code>GetCurrentBackBufferIndex</code>に尋ねます。大きさの変更などで、順番がずれることがあるためです。</p></div>
+
+<h3 id="observe-pix">4.2 PIXでフレームを捕まえる</h3>
+<p>提示が始まったので、PIXの<strong>GPUキャプチャ</strong>が使えます。1フレームの命令とリソースを、丸ごと記録する機能です。この手順は筆者がまだ確かめていません。画面が違えば、読み替えてください。 <span class="tag no">未確認</span></p>
+<ol>
+<li>PIXで、Debugの<code>Renderer.exe</code>をGPUキャプチャ用に起動する。</li>
+<li>ウィンドウが出たら、1フレームを記録する。</li>
+<li>リソースの一覧に、「Back Buffer 0」から「Back Buffer 2」があるかを見る。</li>
+<li>提示の命令が、最後に1つあるかを見る。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>キャプチャできたか</td><td><input aria-label="キャプチャの可否" data-save="pix"></td></tr>
+<tr><td>バックバッファーの名前</td><td><input aria-label="名前" data-save="names"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者が実際に試した結果です。どれもGPUを止めるものではありません。終わったら元に戻してください。</p>
+
+<h3 id="break-create">5.1 作成に失敗させる</h3>
+<div class="scroll"><table>
+<tr><th>変えたこと</th><th>結果</th></tr>
+<tr><td><code>FLIP_DISCARD</code>を、古い方式の<code>DISCARD</code>にする</td><td rowspan="5"><code>CreateSwapChainForHwnd HRESULT=0x887A0001</code></td></tr>
+<tr><td><code>BufferCount</code>を1にする</td></tr>
+<tr><td><code>Format</code>の末尾に<code>_SRGB</code>を付ける</td></tr>
+<tr><td><code>SampleDesc</code>の<code>Count</code>を4にする</td></tr>
+<tr><td><code>queue_.Get()</code>の代わりに、<code>device_.Get()</code>を渡す</td></tr>
+<tr><td>同じウィンドウに、2つ目を作る</td><td><code>CreateSwapChainForHwnd HRESULT=0x80070005</code></td></tr>
+</table></div>
+<p>困ったことに、5つがまったく同じ値です。0x887A0001は<code>DXGI_ERROR_INVALID_CALL</code>、「呼び方が間違っている」としか言っていません。しかも、<strong>D3D12のデバッグレイヤーは警告を出しません</strong>。スワップチェーンは、DXGIの担当だからです。</p>
+<p>この値を見たら、上の5つを順に疑ってください。0x80070005は「アクセスの拒否」です。1つのウィンドウに付けられるフリップモデルのスワップチェーンは、1つだけです。 <span class="tag">仕様</span></p>
+
+<h3 id="break-vsync">5.2 画面を待たない</h3>
+<p><code>Present(1, 0)</code>を<code>Present(0, 0)</code>にします。</p>
+<pre class="out"><code>平均の間隔    : 8.32ミリ秒 (Presentの中 0.13、完了待ち 8.12)</code></pre>
+<p>間隔は半分になりましたが、「無制限」にはなりません。空のフレームなら、もっと速く回れるはずです。ウィンドウ表示では、絵が画面の合成に使われるまで、バックバッファーが空かないためと考えられます。 <span class="tag">測定からの推測</span></p>
+<p>増えた分の絵は、見えないまま捨てられます。電力を使うだけなので、元に戻しましょう。</p>
+
+<h3 id="break-resize">5.3 大きさを変える</h3>
+<p>実行中に、ウィンドウの端をドラッグしてください。筆者の環境では、1600×1000に広げても提示は続き、警告は0件でした。</p>
+<p>ただし、絵の大きさは1280×720のままです。引き伸ばして見せているだけなので、何かを描けばぼやけます。第14章で直します。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 絵が見えるまでの遅延</summary>
+<p>入力を読んでから、絵が画面に出るまでの時間を、<strong>遅延（latency）</strong>と呼びます。筆者は、DXGIの統計（<code>GetFrameStatistics</code>）を使い、フレームの始まりから画面の更新までを計算しました。章のコードに計測用の処理を足し、Releaseで2回測った平均です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>遅延</th><th>画面の更新で数えると</th></tr>
+<tr><td>3枚、提示の後で待つ（この章のコード）</td><td>49.4ミリ秒</td><td>約3回分</td></tr>
+<tr><td>2枚、提示の後で待つ</td><td>33.0ミリ秒</td><td>約2回分</td></tr>
+<tr><td>3枚、提示の前にGPUの完了だけを待つ</td><td><strong>65.4〜65.9ミリ秒</strong></td><td>約4回分</td></tr>
+<tr><td>3枚、待機可能オブジェクトで待つ</td><td><strong>16.5〜16.6ミリ秒</strong></td><td>約1回分</td></tr>
+</table></div>
+<p>どの設定でも、フレームの間隔は約16.7ミリ秒で同じです。<strong>毎秒60枚でも、遅延は4倍違うことがあります</strong>。滑らかさと、手応えの速さは別のものです。</p>
+<p>原因は、提示の待ち行列です。先に作った絵が並んでいると、新しい絵はその後ろで待ちます。DXGIは、既定で3フレームまで並ばせます。 <span class="tag">NVIDIA公開情報</span></p>
+<p>4つ目は、「次を作ってよい」という合図を待ってから入力を読む方法です。第14章で実装します。</p>
+<div class="note"><p>この値は、画面の更新が始まるまでの計算値です。モニターが実際に光るまでの時間は含みません。</p></div>
+</details>
+
+<details class="deep"><summary>6.2 DWMを通らない道: 独立フリップ</summary>
+<p>DWMの合成にも、時間と電力がかかります。条件が合えば、Windowsは合成を省き、アプリの絵を直接モニターへ送ります。これを<strong>独立フリップ（independent flip）</strong>と呼びます。 <span class="tag">仕様</span></p>
+<div class="scroll"><table>
+<tr><th>道</th><th>条件の例</th></tr>
+<tr><td>合成</td><td>ほかのウィンドウと重なっているなど、直接送れないとき</td></tr>
+<tr><td>ダイレクトフリップ</td><td>ウィンドウが画面全体を覆い、絵の大きさも画面と合う</td></tr>
+<tr><td>オーバーレイ（MPO）</td><td>表示用の回路が、複数の絵を重ねられる。ウィンドウ表示のままでも直接送れる</td></tr>
+</table></div>
+<p>切り替えはWindowsが決めます。アプリからは指定できません。フリップモデルを使うことが、その前提です。</p>
+<p>どの道を通っているかは、<a href="https://github.com/GameTechDev/PresentMon">PresentMon</a>という道具の、<code>PresentMode</code>の欄で分かります。筆者の環境では、まだ確かめていません。</p>
+<div class="scroll"><table>
+<tr><th>状態</th><th>あなたの結果（PresentMode）</th></tr>
+<tr><td>普通のウィンドウ</td><td><input aria-label="ウィンドウのPresentMode" data-save="mode1"></td></tr>
+<tr><td>最大化したウィンドウ</td><td><input aria-label="最大化のPresentMode" data-save="mode2"></td></tr>
+</table></div>
+</details>
+
+<details class="deep"><summary>6.3 渡した「黒」の正体</summary>
+<p>何も描いていないのに、なぜ黒いのでしょうか。筆者は、最初のバックバッファーをCPUに読み戻しました。92万画素のすべてが0でした。 <span class="tag">測定</span></p>
+<p>これに頼ってはいけません。<code>FLIP_DISCARD</code>では、一度見せた絵の中身は保証されません。だから毎フレーム、必ず全体を塗ります。それが、次の章の最初の仕事です。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>バックバッファーを2枚にする</td><td>この章では遅延が1回分減る。メモリも減る</td><td>2フレームを同時に進めると、空きがなくなる。遅延は、第14章の方法で減らす</td></tr>
+<tr><td>初めから、待機可能オブジェクトを使う</td><td>遅延が最も小さい</td><td>待つものが2種類になる。まず基本の流れを理解する。第14章で導入する</td></tr>
+<tr><td>排他的な全画面表示</td><td>昔は最速だった</td><td>Microsoftは、フリップモデルの枠なしウィンドウで同等以上になると説明している</td></tr>
+<tr><td>DXGIのデバッグ機能も有効にする</td><td>5.1節の失敗の理由が分かる</td><td>メッセージの受け取り口が、D3D12とは別に必要。設定は一度決めれば変わらないので、表で代える</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>平均の間隔が、画面の更新の間隔と合った</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>バックバッファーの番号が、順に変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>閉じるボタンで正常に終わり、「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>バックバッファーが複数必要な理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>フリップモデルが、昔の方式より速い理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>毎秒の枚数と遅延が、別のものだと説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>作成が0x887A0001で失敗する</td><td>設定か引数の間違い</td><td>5.1節の5つを順に見る</td></tr>
+<tr><td>作成が0x80070005で失敗する</td><td>同じウィンドウに、もう1つある</td><td><code>SwapChain</code>を作る場所が1か所かを見る</td></tr>
+<tr><td>間隔が、画面の更新より短い</td><td>垂直同期が無効</td><td><code>Present</code>の1つ目の引数を見る。ドライバーの設定で、垂直同期を強制的に切っていないかも見る</td></tr>
+<tr><td>間隔が、画面の更新の2倍になる</td><td>1フレームが間に合っていない</td><td>Releaseで比べる。GPU-Based Validationが無効かを見る</td></tr>
+<tr><td>「画面の更新」と間隔が合わない</td><td>別のモニターにまたがっている</td><td>ウィンドウを1つの画面に収めて、起動し直す</td></tr>
+<tr><td>閉じても終わらない</td><td><code>WM_CLOSE</code>で<code>PostQuitMessage</code>を呼んでいない</td><td><code>Window.cpp</code>の<code>HandleMessage</code>を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>スワップチェーンは、数枚のバックバッファーを順番に使い回します。</li>
+<li>フリップモデルは、絵をコピーせずに共有します。</li>
+<li>垂直同期を使うと、画面がアプリの速さを決めます。</li>
+<li>毎秒の枚数が同じでも、待ち方によって遅延は変わります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>絵を渡す道ができました。しかし、渡しているのは何も描いていない絵です。第10章では、画面を好きな色で塗ります。そのために、第6章と第8章で先送りにした「バリア」を、いよいよ使います。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforhwnd">CreateSwapChainForHwnd</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_swap_chain_desc1">DXGI_SWAP_CHAIN_DESC1</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present">Present</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiswapchain3-getcurrentbackbufferindex">GetCurrentBackBufferIndex</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory-makewindowassociation">MakeWindowAssociation</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics">DXGI_FRAME_STATISTICS</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/for-best-performance--use-dxgi-flip-model">For best performance, use DXGI flip model</a>（Microsoft Learn）: フリップモデル、DWM、独立フリップ</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains">Reduce latency with DXGI 1.3 swap chains</a>（Microsoft Learn）: 待機可能オブジェクト</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: 提示に必要なレイアウト</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/">Advanced API Performance: Swap Chains</a>（NVIDIA Developer）: 枚数と待ち行列</li>
+<li><a href="https://github.com/GameTechDev/PresentMon">PresentMon</a>（GitHub）: 提示の道の確認</li>
+</ul>

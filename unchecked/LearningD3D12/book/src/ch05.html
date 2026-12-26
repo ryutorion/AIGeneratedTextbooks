@@ -1,0 +1,379 @@
+<header>
+<h1>第5章 キューとコマンドプロセッサ</h1>
+<p class="lead">GPUに仕事を送り、終わりを知る。その一往復を、自分のコードで組み立てます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>ウィンドウは黒いままですが、毎フレーム、GPUへの送信と待機が動くようになります。</p>
+<pre class="out"><code>最初の仕事    : GPUが1番まで完了
+フレーム数    : 65 (1.1秒)
+最長の間隔    : 32.1ミリ秒
+GPUとの往復   : 平均309マイクロ秒、最長1627マイクロ秒
+デバッグ警告  : 0件</code></pre>
+<p>筆者の環境での、Debugビルドの実際の出力です。第4章から増えた行を中心に抜き出しました。往復の時間は、実行のたびに変わります。</p>
+<p>送る仕事の中身は空です。ところが、<strong>空の仕事は、GPUに届かないことがある</strong>と分かりました。4.2節で、時間を測って確かめます。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch03.html">第3章</a>（デバイス、デバッグレイヤー）と、<a href="ch04.html">第4章</a>（<code>device.Check</code>、DRED、ログ）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>同じ対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXの画面（4.3節）。0.3秒の記録がファイルに保存されるところまでは、一度確かめました。Ampere以外のGPUでの時間も未確認です</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 頼んで、待つ</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>CPUとGPUは、別々に動く2つの計算機です。関数を呼ぶように「描いて」と頼み、終わるまで待つ方法もあります。しかしそれでは、一方が働く間、もう一方が遊びます。</p>
+<p>そこでD3D12では、次のように分けます。</p>
+<ul>
+<li>CPUは、仕事を<strong>まとめて書き留めて</strong>から送る。</li>
+<li>送ったら、待たずに次へ進める。</li>
+<li>終わったかどうかは、<strong>必要なときに自分で確かめる</strong>。</li>
+</ul>
+
+<h3 id="objects">2.2 4つの部品</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 300" role="img" aria-labelledby="f1t"><title id="f1t">コマンドリストはアロケーターのメモリに命令を記録する。キューは送られた順に並べ、GPUが読む。フェンスはメモリにある整数で、GPUが書き、CPUが読む</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="24" class="t">CPUが書く</text><text x="300" y="24" class="t">順番に並べる</text><text x="580" y="24" class="t">GPUが実行する</text>
+<rect class="box" x="20" y="40" width="190" height="50" rx="5"/><text x="34" y="62" class="b">コマンドリスト</text><text x="34" y="80" class="t">命令を記録する窓口</text>
+<rect class="hot" x="20" y="130" width="190" height="80" rx="5"/><text x="34" y="152" class="b">アロケーター</text><text x="34" y="170" class="t">命令を置くメモリ</text><rect class="box" x="34" y="180" width="50" height="20"/><rect class="box" x="86" y="180" width="50" height="20"/><rect class="box" x="138" y="180" width="50" height="20"/>
+<rect class="hot" x="290" y="40" width="200" height="80" rx="5"/><text x="304" y="62" class="b">コマンドキュー</text><rect class="box" x="304" y="76" width="80" height="30"/><text x="312" y="96" class="t">印 1</text><rect class="box" x="392" y="76" width="80" height="30"/><text x="400" y="96" class="t">リスト</text>
+<rect class="box" x="570" y="40" width="110" height="80" rx="5"/><text x="584" y="84" class="b">GPU</text>
+<rect class="hot" x="290" y="226" width="200" height="56" rx="5"/><text x="304" y="248" class="b">フェンス</text><text x="304" y="268" class="t">終わった番号（整数）= 0</text>
+<g class="ar" marker-end="url(#a1)"><path d="M115 90V128"/><path d="M210 65H288"/><path d="M490 80H568"/><path d="M625 120V254H492"/><path d="M288 254H60V212"/></g><path class="dash" d="M210 160H560V122"/>
+<text x="124" y="114" class="t">記録</text><text x="226" y="56" class="t">送る</text><text x="506" y="70" class="t">読む</text><text x="516" y="246" class="t">印で書く</text><text x="70" y="246" class="t">終わっていれば、再利用してよい</text><text x="330" y="152" class="t">実行中、GPUはこのメモリを読み続ける</text>
+</svg></div><figcaption>図5-1 4つの部品と、メモリの置き場所。キューは左から出ていきます。破線が、この章で最も大切な約束です。</figcaption></figure>
+<ul>
+<li><strong>コマンドリスト（command list）</strong>: 命令を記録する窓口です。<code>Draw</code>などを呼んでも、その場では何も実行されません。</li>
+<li><strong>コマンドアロケーター（command allocator）</strong>: 記録した命令を置くメモリです。必要に応じて増え、減りません。 <span class="tag">仕様</span></li>
+<li><strong>コマンドキュー（command queue）</strong>: 送った仕事が並ぶ列です。先に送ったものから処理されます。</li>
+<li><strong>フェンス（fence）</strong>: 増えていく整数です。「この番号まで終わった」をGPUが書き、CPUが読みます。</li>
+</ul>
+<p>窓口とメモリが分かれているのには、理由があります。送った後、コマンドリストはすぐに次の記録に使えます。しかし、<strong>アロケーターのメモリはGPUが読んでいる最中</strong>です。終わるまで再利用できません。</p>
+
+<h3 id="queue-type">2.3 キューの種類</h3>
+<div class="scroll"><table>
+<tr><th>種類</th><th>受け付ける命令 <span class="tag">仕様</span></th><th>本書での使い方</th></tr>
+<tr><td><code>DIRECT</code></td><td>すべて（描画、計算、コピー）</td><td>この章から。主役のキュー</td></tr>
+<tr><td><code>COMPUTE</code></td><td>計算とコピー</td><td>第41章の非同期コンピュート</td></tr>
+<tr><td><code>COPY</code></td><td>コピーだけ</td><td>第33章の読み込み</td></tr>
+</table></div>
+<p>コマンドリストとアロケーターも、送り先のキューと同じ種類で作ります。</p>
+
+<h3 id="fence">2.4 フェンスで終わりを知る</h3>
+<p>仕事の後ろに「印」を付けます。「ここまで来たら、フェンスに1と書いて」という命令です。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 290" role="img" aria-labelledby="f2t"><title id="f2t">時間の流れ。CPUが記録して送り、印を付けて待つ。GPUは少し遅れて実行し、終わるとフェンスに1を書く。CPUはそれを受けて動き出し、アロケーターを再利用する</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="12" y="58">CPU</text><text x="12" y="142">GPU</text><text x="12" y="214">フェンス</text>
+<rect class="box" x="80" y="30" width="90" height="46" rx="5"/><text x="92" y="58" class="t">記録</text>
+<rect class="hot" x="176" y="30" width="80" height="46" rx="5"/><text x="188" y="50" class="t">送る</text><text x="188" y="67" class="t">印 1</text>
+<rect class="box" x="262" y="30" width="248" height="46" rx="5"/><text x="276" y="58" class="t">眠って待つ（Wait）</text>
+<rect class="hot" x="560" y="30" width="126" height="46" rx="5"/><text x="570" y="50" class="t">アロケーターを</text><text x="570" y="67" class="t">再利用</text>
+<rect class="hot" x="320" y="114" width="150" height="46" rx="5"/><text x="334" y="142" class="t">実行</text>
+<rect class="box" x="80" y="190" width="390" height="38"/><text x="94" y="214" class="t">0</text><rect class="hot" x="476" y="190" width="210" height="38"/><text x="490" y="214" class="t">1</text>
+<g class="ar" marker-end="url(#a2)"><path d="M216 76V137H318"/><path d="M470 137H484V188"/><path d="M530 190V78"/></g>
+<text x="226" y="128" class="t">手配の遅れ</text><text x="538" y="140" class="t">知らせ</text>
+<path class="ar" marker-end="url(#a2)" d="M80 258H686"/><text x="646" y="278" class="t">時間</text>
+</svg></div><figcaption>図5-2 送信から完了までの、CPUとGPUの時間関係。</figcaption></figure>
+<p>番号を増やし続けるので、フェンスは1つで足ります。5番まで終わっていれば、1番から4番も終わっています。</p>
+<p>「GPUが終えたか」と「CPUが待つか」は別の操作です。</p>
+<div class="scroll"><table>
+<tr><th>操作</th><th>API</th><th>待つか</th></tr>
+<tr><td>印を付ける</td><td><code>ID3D12CommandQueue::Signal</code></td><td>待たない。キューに並ぶ</td></tr>
+<tr><td>今の番号を見る</td><td><code>GetCompletedValue</code></td><td>待たない</td></tr>
+<tr><td>番号になるまで待つ</td><td><code>SetEventOnCompletion</code></td><td>イベントか、呼び出しそのもので待つ</td></tr>
+</table></div>
+<p>紛らわしいのですが、<code>ID3D12Fence</code>にも<code>Signal</code>があります。こちらは、CPUがその場で番号を書き換えます。GPUの進み具合とは関係ありません。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th><code>ExecuteCommandLists</code>で起きること</th></tr>
+<tr><td>API</td><td>送った順に処理される。結果は返らない。GPUが終えるまで、アロケーターを再利用しないと約束する</td></tr>
+<tr><td>ランタイムとドライバー</td><td>ランタイムが、閉じ忘れや種類の違いを調べる。UMDは記録の時点で、命令をGPU向けの形にしている。OSのスケジューラーが、ほかのアプリの仕事と順番を調整する <span class="tag">仕様</span></td></tr>
+<tr><td>GPU</td><td>入り口の部品がメモリから命令を読み、描画や計算を受け持つ部品へ渡す <span class="tag">NVIDIA公開情報</span>（6.2節）</td></tr>
+<tr><td>観測</td><td>フェンスまでの時間。PIXのタイミングキャプチャでは、送信と実行の位置関係</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch04</code>を<code>code\ch05</code>へ複製して始めます。次の13個は、この章を通して変わりません。</p>
+<details class="deep"><summary>変わらない13個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: キューとフェンス</h3>
+<p>まだ仕事は送りません。印だけを付けて、到達するのを待ちます。</p>
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/main.cpp-->
+<h4>指定した値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>TYPE_DIRECT</code></td><td>描画も計算もコピーも送れます。最初の1本に向いています</td></tr>
+<tr><td><code>PRIORITY_NORMAL</code></td><td>比べる相手のキューがまだありません</td></tr>
+<tr><td><code>QUEUE_FLAG_NONE</code></td><td><code>DISABLE_GPU_TIMEOUT</code>は使いません。止まったGPUを、OSが取り戻せなくなるおそれがあります</td></tr>
+<tr><td><code>FENCE_FLAG_NONE</code></td><td>ほかのプロセスやGPUと共有しません</td></tr>
+</table></div>
+<h4>デバイスが失われても、待ちは終わる</h4>
+<p>デバイスが失われると、すべてのフェンスは最大値（<code>UINT64_MAX</code>）になります。 <span class="tag">仕様</span> そのため、<code>Wait</code>は永遠には止まりません。別のスレッドから<code>RemoveDevice</code>を呼び、実際に待ちが解けることを確かめました。 <span class="tag">測定</span></p>
+<p>ただし、「終わった」と「失われた」の区別が付きません。だから、待った後で必ず<code>CheckRemoved</code>を呼びます。</p>
+<h4>デストラクターで待つ</h4>
+<p>GPUが使っているオブジェクトを壊してはいけません。<code>CommandQueue</code>は、壊れる前に最後の印まで待ちます。デストラクターでは例外を投げられないので、結果は調べません。</p>
+
+<h3 id="step2">3.2 ステップ2: 最初のコマンドリスト</h3>
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/CommandContext.h-->
+<!--code step2/CommandContext.cpp-->
+<!--code step2/CommandQueue.h-->
+<!--code step2/CommandQueue.cpp-->
+<!--code step2/CrashReport.cpp-->
+<!--code step2/main.cpp-->
+<h4>2つのReset</h4>
+<div class="scroll"><table>
+<tr><th>呼び出し</th><th>すること</th><th>いつ呼べるか <span class="tag">仕様</span></th></tr>
+<tr><td><code>ID3D12CommandAllocator::Reset</code></td><td>メモリを最初から使い直す</td><td><strong>GPUが終えた後だけ</strong></td></tr>
+<tr><td><code>ID3D12GraphicsCommandList::Reset</code></td><td>新しい記録を始める</td><td>閉じていれば、いつでも。GPUが実行中でもよい</td></tr>
+</table></div>
+<p>名前が同じなので、取り違えやすいところです。本書では<code>Begin</code>にまとめ、「GPUが終えてから呼ぶ」という厳しいほうに合わせました。</p>
+<h4>CreateCommandList1を使う理由</h4>
+<p>元の<code>CreateCommandList</code>は、記録中の状態で作ります。使うかどうかにかかわらず、作った直後に閉じる手間がかかります。<code>CreateCommandList1</code>は閉じた状態で作るので、いつも<code>Begin</code>から始められます。</p>
+<h4>ID3D12GraphicsCommandList10を選ぶ理由</h4>
+<p>番号が大きい型は、小さい型の関数をすべて持ちます。第10章のバリアは7、第56章のWork Graphsは10で加わりました。最初から10にしておけば、後で型を変えずに済みます。</p>
+<h4>間違いはCloseで返る</h4>
+<p>記録の関数の多くは、結果を返しません。間違いがあると、<code>Close</code>が失敗します。だから、<code>End</code>で必ず調べます。</p>
+<p><code>CrashReport.cpp</code>には、削除の理由の名前を1つ足しました。<code>INVALID_CALL</code>は、5.2節の実験で出会います。</p>
+
+<h3 id="step3">3.3 ステップ3: 毎フレーム送る</h3>
+<!--code step3/main.cpp-->
+<p>第4章でフレームごとに呼んでいた<code>CheckRemoved</code>は、<code>Wait</code>の中に移りました。</p>
+<div class="warn"><p><strong>毎フレーム待つのは、仮の形です。</strong>CPUが記録する間、GPUは遊びます。GPUが働く間は、CPUが遊びます。順序が分かりやすいので、第10章まではこの形で進みます。第11章で、待たずに先へ進む形に変えます。</p></div>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測: 本当にGPUまで行ったのか</h2>
+
+<h3 id="observe-output">4.1 往復の時間を見る</h3>
+<p>ウィンドウを閉じると、往復の時間が表示されます。</p>
+<div class="scroll"><table>
+<tr><th>構成</th><th>筆者の結果（2回）</th><th>あなたの結果</th></tr>
+<tr><td>Debug</td><td>平均309、192マイクロ秒</td><td><input aria-label="Debugの往復時間" data-save="debug"></td></tr>
+<tr><td>Release</td><td>平均9、12マイクロ秒</td><td><input aria-label="Releaseの往復時間" data-save="release"></td></tr>
+</table></div>
+<p>20倍前後も違います。ReleaseはCPUの処理が速いとしても、差が大きすぎます。</p>
+
+<h3 id="observe-empty">4.2 空の仕事は届かない</h3>
+<p>原因を調べるため、条件を変えて2,000回ずつ往復させました。表は中央値です。2回繰り返し、差は1マイクロ秒以内でした。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>送ったもの</th><th>Release</th><th>Release＋DRED</th><th>Debug</th></tr>
+<tr><td>印だけ</td><td>0.8マイクロ秒</td><td>0.8</td><td>1.0</td></tr>
+<tr><td>空のコマンドリスト</td><td><strong>2.8</strong></td><td><strong>42.5</strong></td><td>46.3</td></tr>
+<tr><td>256バイトのコピーを1つ</td><td>43.1</td><td>44.5</td><td>50.8</td></tr>
+</table></div>
+<p>読み取れることを、順に並べます。</p>
+<ol>
+<li>コピーを1つ入れると、どの構成でも40マイクロ秒を超えます。これが、GPUまで行って戻る時間の目安です。</li>
+<li>Releaseの空のリストは、その10分の1もかかりません。</li>
+<li>DREDを有効にするだけで、空のリストも40マイクロ秒台になります。DREDが、進み具合を書く命令を足すからです（第4章の2.5節）。</li>
+</ol>
+<p>ここから、<strong>空のコマンドリストは、GPUに送られずに完了として扱われている</strong>と推測できます。ランタイムとドライバーのどちらが省いたのかは、この測定では分かりません。 <span class="tag">測定からの推測</span></p>
+<p>「APIを呼んだこと」と「GPUが働いたこと」は、同じではありません。これからも、測って確かめます。</p>
+<div class="note"><p>4.1節のDebugの往復は、4.2節の46マイクロ秒より長く出ています。4.1節では、送信の間に約16ミリ秒の休みがあります。休んだ後の仕事は、続けて送る仕事より遅く始まると考えられます。 <span class="tag">測定からの推測</span></p></div>
+
+<h3 id="observe-pix">4.3 PIXのタイミングキャプチャ</h3>
+<p>いよいよPIXを使います。PIXの記録には2種類あります。</p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>分かること</th><th>使い始める章</th></tr>
+<tr><td><strong>タイミングキャプチャ</strong></td><td>CPUとGPUが、いつ何をしたか</td><td>この章</td></tr>
+<tr><td><strong>GPUキャプチャ</strong></td><td>1フレームの命令とリソースの中身</td><td>第9章。画面への提示を、フレームの区切りとして使うため</td></tr>
+</table></div>
+<p>PIXに付属する<code>pixtool</code>で、Debugのアプリを1秒間記録します。<code>code\ch05</code>で実行してください。</p>
+<pre class="out"><code>&amp; "C:\Program Files\Microsoft PIX\2612.15\pixtool.exe" launch "$PWD\bin\Debug\Renderer.exe" --timing take-new-timing-capture "$PWD\ch05.wpix" --duration=1000</code></pre>
+<p><code>2612.15</code>は、インストールした版に合わせます。筆者の環境では、0.3秒の記録で約9MBのファイルができました。</p>
+<div class="note"><p>記録を始めるとき、Windowsが管理者の許可を求める画面（UAC）を出します。発行元がMicrosoftであることを確かめて、許可してください。答えるまで、<code>pixtool</code>は<code>Starting New Timing Capture</code>の表示のまま待ち続けます。画面が見えないときは、タスクバーで点滅するアイコンを探します。</p></div>
+<p>記録が終わってもアプリのウィンドウが残っていたら、閉じてください。</p>
+<p>できた<code>ch05.wpix</code>をPIXで開き、タイムラインを見ます。以下は、Microsoftの解説に基づく見方です。画面での確認は<span class="tag no">未確認</span>で、あなたの担当です。</p>
+<ol>
+<li>キューごとに「API Queue」の行があります。<code>SetName</code>で付けた<code>Main Queue</code>を探します。</li>
+<li>行の中段に、コマンドリストの実行が並びます。下段はGPUの仕事です。</li>
+<li>実行を1つ選ぶと、送ったCPUのスレッドとの間に矢印が出ます。その長さが、図5-2の「手配の遅れ」です。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>キューの行の名前</td><td><input aria-label="PIXでのキューの名前" data-save="pixname"></td></tr>
+<tr><td>送信から実行開始までの時間</td><td><input aria-label="送信から実行開始までの時間" data-save="pixdelay"></td></tr>
+<tr><td>実行にかかった時間</td><td><input aria-label="GPUの実行時間" data-save="pixexec"></td></tr>
+<tr><td>Releaseで記録したとき、実行が表示されるか</td><td><input aria-label="Releaseでの表示" data-save="pixrelease"></td></tr>
+</table></div>
+<p>最後の行は、4.2節の推測を別の道具で確かめる項目です。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者が実際に試した結果です。GPUを止める実験はありません。終わったら元に戻してください。</p>
+
+<h3 id="break-nowait">5.1 待たずに再利用する</h3>
+<p><code>RunFrames</code>の<code>queue.Wait(queue.Execute(list));</code>を、<code>queue.Execute(list);</code>に変えます。Debugで動かすと、次のエラーが出ました。</p>
+<pre class="out"><code>[D3D12 エラー ID=552] ID3D12CommandAllocator::Reset: A command allocator 0x00000283C248BAE0:'Main List Allocator' is being reset before previous executions associated with the allocator have completed.</code></pre>
+<p>注目したいのは回数です。約3秒、およそ180フレームの間に、<strong>数えるほどしか出ませんでした</strong>（3回試して、4回、5回、7回）。GPUは、たいてい次のフレームまでに終えているからです。</p>
+<p>Releaseでは、何も表示されませんでした。たまにしか起きず、起きても見えない。これが、同期の間違いが恐ろしい理由です。</p>
+
+<h3 id="break-close">5.2 閉じずに送る</h3>
+<p>最初の仕事で、<code>commands.End()</code>を呼ばず、<code>Begin</code>の戻り値をそのまま<code>Execute</code>に渡します。</p>
+<pre class="out"><code>[D3D12 エラー ID=837] ID3D12CommandQueue::ExecuteCommandLists: Command lists must be closed before execution.
+[D3D12 エラー ID=232] ID3D12Device::RemoveDevice: Device removal has been triggered for the following reason (DXGI_ERROR_INVALID_CALL: …
+デバイス削除  : INVALID_CALL (0x887A0001)
+…
+…\CommandQueue.cpp(57): GetDeviceRemovedReason HRESULT=0x887A0001</code></pre>
+<p>第4章の仕組みが、初めて本当の間違いを捕まえました。ランタイムがデバイスを削除し、<code>Wait</code>の後の確認が気付いています。</p>
+<p>Releaseでも、デバイス削除は記録されました。ただし、理由を説明する2行は出ません。</p>
+
+<h3 id="break-type">5.3 種類の違うキューに送る</h3>
+<p><code>DIRECT</code>のコマンドリストを、<code>COPY</code>のキューに送りました。</p>
+<pre class="out"><code>[D3D12 エラー ID=836] ID3D12CommandQueue::ExecuteCommandLists: Command lists must have matching type to queue.</code></pre>
+<p>この後は5.2節と同じで、デバイスが削除されます。</p>
+
+<h3 id="break-future">5.4 来ない印を待つ</h3>
+<p>最初の仕事の後で、<code>queue.Wait(first + 1);</code>を呼びます。まだ付けていない印です。</p>
+<pre class="out"><code>まだ付けていないフェンスの値を待とうとしました</code></pre>
+<p>次に、<code>Wait</code>の先頭の検査を消して、同じことをしました。アプリは<strong>何も表示せずに止まり、自分では終わりませんでした</strong>。</p>
+<p>これはTDRではありません。GPUは暇で、CPUが来ない知らせを待っているだけです。OSも助けてくれません。1つの<code>if</code>が、この沈黙を1行のメッセージに変えます。</p>
+
+<h3 id="break-destroy">5.5 使用中に壊す</h3>
+<p>フェンスで仕事を足止めし、終わらないうちにアロケーターを壊しました。</p>
+<pre class="out"><code>[D3D12 エラー ID=552] ID3D12CommandAllocator::LUCPrepareForDestruction: A command allocator 0x00000273AAA53100:'Temp List Allocator' is being reset before previous executions associated with the allocator have completed.</code></pre>
+<p>COMの参照カウントは、<strong>CPUの側の持ち主しか数えません</strong>。GPUが使っているかどうかは、数に入りません。<code>CommandQueue</code>のデストラクターで待つのは、このためです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 OSのスケジューリング</summary>
+<p>GPUは1つでも、使いたいアプリはたくさんあります。デスクトップの表示も、その1つです。順番を決めるのが、第4章でも登場したWindowsの<strong>GPUスケジューラー</strong>です。</p>
+<div class="scroll"><table>
+<tr><th>方式</th><th>細かい順番を決める場所 <span class="tag">仕様</span></th></tr>
+<tr><td>従来の方式</td><td>CPUで動く、優先度の高いスレッド</td></tr>
+<tr><td>ハードウェア アクセラレータによるGPUスケジューリング（HAGS）</td><td>GPUの中の専用プロセッサ。どのアプリを優先するかは、引き続きWindowsが決める</td></tr>
+</table></div>
+<p>筆者のPCでは、HAGSが有効でした。Windowsの「グラフィック」の設定で確かめられます。</p>
+<p>NVIDIAは2021年の記事で、OSが次の仕事を手配するのに50〜80マイクロ秒かかると述べています。それより短い仕事を細かく送ると、GPUに隙間ができます。 <span class="tag">NVIDIA公開情報</span> そのため、1フレームの送信は5〜10回にまとめ、それぞれに十分な仕事を入れるよう勧めています。</p>
+<p>4.2節の約43マイクロ秒は、送信から完了の通知までの全体です。手配だけの時間ではないので、直接は比べられません。</p>
+</details>
+
+<details class="deep"><summary>6.2 GPUの入り口: コマンドプロセッサ</summary>
+<p>GPUの入り口で命令を読む部品を、一般に<strong>コマンドプロセッサ（command processor）</strong>と呼びます。NVIDIAが公開しているTuringのマニュアルでは、Hostという部分の<strong>PBDMA</strong>がこの役目を持ちます。 <span class="tag">NVIDIA公開情報</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 270" role="img" aria-labelledby="f3t"><title id="f3t">メモリに命令の本体と、その位置と長さを書いた一覧がある。CPUがドアベルを鳴らすと、PBDMAが一覧を読み、本体を読み、一部を自分で実行し、残りをエンジンへ送る</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="24" class="t">CPU（ドライバー）</text><text x="220" y="24" class="t">メモリ</text><text x="500" y="24" class="t">GPU</text>
+<rect class="box" x="20" y="90" width="130" height="50" rx="5"/><text x="32" y="112" class="t">命令を書いて</text><text x="32" y="130" class="t">ドアベルを鳴らす</text>
+<rect class="hot" x="220" y="40" width="190" height="80" rx="5"/><text x="234" y="60" class="b">GPFIFO（一覧）</text><rect class="box" x="234" y="70" width="162" height="18"/><text x="240" y="84" class="t">位置、長さ</text><rect class="box" x="234" y="92" width="162" height="18"/><text x="240" y="106" class="t">位置、長さ</text>
+<rect class="box" x="220" y="154" width="190" height="60" rx="5"/><text x="234" y="178" class="b">プッシュバッファー</text><text x="234" y="200" class="t">命令の本体</text>
+<rect class="hot" x="500" y="40" width="180" height="80" rx="5"/><text x="514" y="64" class="b">Host / PBDMA</text><text x="514" y="86" class="t">読んで、解釈する</text><text x="514" y="104" class="t">一部は自分で処理</text>
+<rect class="box" x="500" y="170" width="180" height="44" rx="5"/><text x="514" y="197" class="t">描画、計算、コピーの部品</text>
+<g class="ar" marker-end="url(#a3)"><path d="M150 104H184V80H218"/><path d="M150 126H184V184H218"/><path d="M85 140V246H690V80H682"/><path d="M396 100H440V184H412"/><path d="M412 60H498"/><path d="M412 200H456V100H498"/><path d="M590 120V168"/></g><text x="250" y="240" class="t">ドアベル: 新しい仕事があるという知らせ</text>
+</svg></div><figcaption>図5-3 公開マニュアルに基づく、Turingの仕事の受け取り方。命令はコピーされず、メモリに置かれたまま読まれます。</figcaption></figure>
+<p>仕事を渡す手順は、次のとおりです。</p>
+<ol>
+<li>命令の本体を、メモリに書きます。これを<strong>プッシュバッファー（pushbuffer）</strong>と呼びます。</li>
+<li>その位置と長さを、一覧（GPFIFO）に足します。</li>
+<li>「ドアベル」と呼ばれるレジスターに書き、新しい仕事があると知らせます。</li>
+<li>PBDMAが一覧と本体を読みます。一部の命令は自分で処理し、残りを描画や計算の部品へ渡します。</li>
+</ol>
+<p>これを知ると、D3D12の約束が腑に落ちます。GPUは、送信のときに命令の写しを取るのではありません。<strong>後から、同じメモリを読みに来ます。</strong>だから、終わる前にアロケーターを再利用すると、読んでいる途中の命令を書き換えてしまいます。</p>
+<div class="note"><p>D3D12のアロケーターやキューが、これらとどう対応するかは公開されていません。「アロケーターのメモリがプッシュバッファーに近い役目を持つ」というのは、両方の資料を並べた筆者の推測です。</p></div>
+</details>
+
+<details class="deep"><summary>6.3 命令は、送った順に終わるとは限らない</summary>
+<p>キューは送った順に処理を始めます。しかし、1回の送信の中では、GPUは前の命令の終わりを待たずに次を始めることがあります。並んだ仕事を重ねて、部品を遊ばせないためです。</p>
+<div class="scroll"><table>
+<tr><th>送り方</th><th>保証 <span class="tag">仕様</span></th></tr>
+<tr><td><code>ExecuteCommandLists</code>を2回呼ぶ</td><td>1回目の仕事が終わってから、2回目を始める</td></tr>
+<tr><td>1回の呼び出しに、リストを2つ渡す</td><td>1つ目が終わる前に、2つ目を始めてよい</td></tr>
+</table></div>
+<p>逆に、重ねられない場面もあります。NVIDIAは、同じキューで描画、計算、コピーを切り替えると、前の仕事が空になるまで待つことがあると説明しています。同じ種類の仕事は、まとめて送るほうが有利です。 <span class="tag">NVIDIA公開情報</span></p>
+<p>重なると困るときもあります。書いた結果を次の命令が読む場合です。その順序を伝えるのがバリアで、第10章で扱います。第4章のパンくずが正確な場所を指せないのも、この重なりが理由の1つです。</p>
+</details>
+
+<details class="deep"><summary>6.4 GPUの世代による差</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>公開マニュアル（PBDMA）</th><th>往復の時間（コピー1つ、Release）</th></tr>
+<tr><td>Turing</td><td>あり（TU104）</td><td><span class="tag no">未確認</span></td></tr>
+<tr><td>Ampere</td><td>データセンター向けのGA100だけ</td><td>43マイクロ秒（RTX 3080 Ti） <span class="tag">測定</span></td></tr>
+<tr><td>Ada、Blackwell</td><td>公開リポジトリの同じ場所には見当たらない（2026年12月24日）</td><td><span class="tag no">未確認</span></td></tr>
+</table></div>
+<p>この章のコードは、どの世代でも同じです。時間は、GPUのほか、CPU、ドライバー、HAGSの設定でも変わります。世代の比較には使えません。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td><code>GetCompletedValue</code>を繰り返し見て待つ</td><td>速い。コピー1つの往復は36マイクロ秒で、眠って待つより約7マイクロ秒短かった <span class="tag">測定</span></td><td>待つ間、CPUの1コアを使い切る。その時間で別の仕事ができる</td></tr>
+<tr><td>Win32のイベントを作って待つ</td><td>ほかのイベントと同時に待てる</td><td>今は待つ相手が1つ。必要になったら足す</td></tr>
+<tr><td>最初からCOMPUTEやCOPYのキューも作る</td><td>並行して進められる</td><td>キューの間の同期が必要になる。使う章で足す</td></tr>
+<tr><td><code>DISABLE_GPU_TIMEOUT</code>を指定する</td><td>長い計算を続けられる</td><td>間違いで止まったときに、復旧しにくくなる</td></tr>
+<tr><td>キューの優先度を<code>HIGH</code>にする</td><td>先に読まれる</td><td>NVIDIAは、描画と計算の優先度を調整する手段にならないと説明している</td></tr>
+<tr><td>フレームごとに新しいアロケーターを作る</td><td>待たなくてよい</td><td>壊す時期の問題が残り、メモリも増え続ける</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>「GPUが1番まで完了」と表示された</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>DebugとReleaseの往復の時間を比べた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>PIXのタイミングキャプチャで<code>Main Queue</code>を見つけた</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>4つの部品の役割を、図なしで説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>2つの<code>Reset</code>の違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>待った後にデバイスの状態を調べる理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c9"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>ID=552のエラー</td><td>GPUが終える前に、アロケーターを再利用したか、壊した</td><td><code>Begin</code>の前に、前回の印を待っているかを見る</td></tr>
+<tr><td>ID=837と、デバイス削除</td><td>コマンドリストを閉じずに送った</td><td><code>End</code>の戻り値を渡しているかを見る</td></tr>
+<tr><td>ID=836と、デバイス削除</td><td>キューとコマンドリストの種類が違う</td><td>両方を作るときの種類を比べる</td></tr>
+<tr><td>アプリが無言で止まる</td><td>来ないフェンスの値を待っている</td><td>デバッガーで中断し、呼び出し履歴に<code>CommandQueue::Wait</code>があるかを見る</td></tr>
+<tr><td><code>Close</code>が失敗する</td><td>記録中の、どれかの呼び出しが間違っている</td><td>Debugで動かし、最初に出たエラーを読む</td></tr>
+<tr><td>Releaseの往復が数マイクロ秒しかない</td><td>空のコマンドリストを送っている</td><td>4.2節を読む。異常ではない</td></tr>
+<tr><td><code>pixtool</code>が<code>Starting New Timing Capture</code>から進まない</td><td>管理者の許可を待っている</td><td>UACの画面が、ほかのウィンドウの後ろに隠れていないかを見る</td></tr>
+<tr><td>PIXの記録ファイルができない</td><td>保存先のフォルダーがない、またはパスが違う</td><td>EXEと保存先を、絶対パスで指定する</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>命令はアロケーターのメモリに記録し、キューに送り、フェンスで終わりを知ります。</li>
+<li>GPUは、送った後でそのメモリを読みに来ます。終わるまで、再利用も破棄もできません。</li>
+<li>フェンスは増えていく整数です。デバイスが失われても待ちは終わるので、その後で状態を調べます。</li>
+<li>空のコマンドリストは、GPUに届かないことがあります。時間を測ると見えてきます。</li>
+<li>待ち忘れのエラーは、たまにしか出ません。出ないことは、正しいことの証明になりません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>GPUとやり取りする道はできました。でも、運ぶ荷物がまだありません。次の第6章では、GPUのメモリの種類を学び、データをGPUへ送り、CPUへ読み戻します。今度は、空ではない仕事です。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/design-philosophy-of-command-queues-and-command-lists">Work submission in Direct3D 12</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/executing-and-synchronizing-command-lists">Executing and synchronizing command lists</a>（Microsoft Learn）: 全体の設計とキューの種類</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/recording-command-lists-and-bundles">Creating and recording command lists and bundles</a>（Microsoft Learn）: アロケーターの性質と、<code>CreateCommandList1</code></li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandqueue-executecommandlists">ExecuteCommandLists</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandallocator-reset">ID3D12CommandAllocator::Reset</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-reset">ID3D12GraphicsCommandList::Reset</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-close">Close</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-seteventoncompletion">SetEventOnCompletion</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getdeviceremovedreason">GetDeviceRemovedReason</a>（Microsoft Learn）: 待ち方と、失われたときのフェンス</li>
+<li><a href="https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/">Hardware Accelerated GPU Scheduling</a>（DirectX Developer Blog）: OSのスケジューラー</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-command-buffers/">Advanced API Performance: Command Buffers</a>、<a href="https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap/">Async Compute and Overlap</a>（NVIDIA Developer）: 手配の時間、送信の回数、切り替えによる待ち、キューの優先度</li>
+<li><a href="https://github.com/NVIDIA/open-gpu-doc/tree/master/manuals/turing/tu104">open-gpu-doc: TU104のマニュアル</a>（NVIDIA）: PBDMA、GPFIFO、ドアベル</li>
+<li><a href="https://devblogs.microsoft.com/pix/timing-captures-new/">Timing Captures</a>（PIX on Windows）: 画面の見方</li>
+</ul>

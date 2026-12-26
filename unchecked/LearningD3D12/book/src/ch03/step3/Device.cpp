@@ -1,0 +1,165 @@
+#include "Device.h"
+
+#include "DebugLayer.h"
+#include "Error.h"
+#include "Text.h"
+
+#include <format>
+#include <iterator>
+#include <print>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+constexpr D3D_FEATURE_LEVEL MinimumFeatureLevel = D3D_FEATURE_LEVEL_12_0;
+constexpr UINT VendorNvidia = 0x10DE;
+
+// 大きさの指定と失敗の検査を1か所にまとめる。whereは、呼び出した行を残すため。
+template <typename T>
+void Query(ID3D12Device16* device, D3D12_FEATURE feature, T& data,
+           const std::source_location& where = std::source_location::current())
+{
+    ThrowIfFailed(device->CheckFeatureSupport1(feature, &data, sizeof(data), D3D12_SDK_VERSION),
+                  "CheckFeatureSupport1", where);
+}
+
+void PrintAdapter(UINT index, IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc, std::string_view result)
+{
+    // ドライバーの版は、16ビットずつ4つの数に分かれている。
+    LARGE_INTEGER version{};
+    ThrowIfFailed(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version), "CheckInterfaceSupport");
+    std::println("GPU {}         : {} ({} MiB, ドライバー {}.{}.{}.{}) {}", index, ToUtf8(desc.Description),
+                 desc.DedicatedVideoMemory / (1024 * 1024), HIWORD(version.HighPart), LOWORD(version.HighPart),
+                 HIWORD(version.LowPart), LOWORD(version.LowPart), result);
+}
+} // namespace
+
+Device::Device()
+{
+    if constexpr (UseDebugLayer)
+    {
+        EnableDebugLayer();
+    }
+    ThrowIfFailed(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_)), "CreateDXGIFactory2");
+    SelectAdapter();
+    ThrowIfFailed(D3D12CreateDevice(adapter_.Get(), MinimumFeatureLevel, IID_PPV_ARGS(&device_)), "D3D12CreateDevice");
+    if constexpr (UseDebugLayer)
+    {
+        debugCookie_ = StartDebugMessages(device_.Get());
+    }
+    ThrowIfFailed(device_->SetName(L"Main Device"), "ID3D12Device::SetName");
+    QueryFeatures();
+    RequireFeatures();
+}
+
+Device::~Device()
+{
+    if constexpr (UseDebugLayer)
+    {
+        ComPtr<ID3D12DebugDevice> debug;
+        if (SUCCEEDED(device_.As(&debug)))
+        {
+            device_.Reset();
+            FinishDebugLayer(debug.Get(), debugCookie_);
+        }
+    }
+}
+
+void Device::SelectAdapter()
+{
+    ComPtr<IDXGIAdapter1> candidate;
+    for (UINT index = 0;; ++index)
+    {
+        const HRESULT found = factory_->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                   IID_PPV_ARGS(&candidate));
+        if (found == DXGI_ERROR_NOT_FOUND)
+        {
+            break;
+        }
+        ThrowIfFailed(found, "EnumAdapterByGpuPreference");
+
+        DXGI_ADAPTER_DESC1 desc{};
+        ThrowIfFailed(candidate->GetDesc1(&desc), "IDXGIAdapter1::GetDesc1");
+
+        std::string result = "候補";
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+        {
+            result = "対象外: CPUで動くソフトウェア実装";
+        }
+        else if (desc.VendorId != VendorNvidia)
+        {
+            result = "対象外: NVIDIA製ではない";
+        }
+        else if (const HRESULT hr =
+                     D3D12CreateDevice(candidate.Get(), MinimumFeatureLevel, __uuidof(ID3D12Device), nullptr);
+                 FAILED(hr))
+        {
+            result = std::format("対象外: デバイスを作れない (HRESULT=0x{:08X})", static_cast<unsigned>(hr));
+        }
+        else if (!adapter_)
+        {
+            adapter_ = candidate;
+            result = "使用する";
+        }
+        PrintAdapter(index, candidate.Get(), desc, result);
+    }
+    if (!adapter_)
+    {
+        throw std::runtime_error("本書の条件を満たすGPUが見つかりません");
+    }
+}
+
+void Device::QueryFeatures()
+{
+    constexpr D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_2};
+    D3D12_FEATURE_DATA_FEATURE_LEVELS featureLevels{
+        .NumFeatureLevels = static_cast<UINT>(std::size(levels)),
+        .pFeatureLevelsRequested = levels,
+    };
+    Query(device_.Get(), D3D12_FEATURE_FEATURE_LEVELS, featureLevels);
+    features_.featureLevel = featureLevels.MaxSupportedFeatureLevel;
+
+    // 入力も兼ねる。アプリが知っている最大の版を入れて呼ぶ。
+    D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{.HighestShaderModel = D3D_HIGHEST_SHADER_MODEL};
+    Query(device_.Get(), D3D12_FEATURE_SHADER_MODEL, shaderModel);
+    features_.shaderModel = shaderModel.HighestShaderModel;
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS5, options5);
+    features_.raytracingTier = options5.RaytracingTier;
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS7, options7);
+    features_.meshShaderTier = options7.MeshShaderTier;
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
+    Query(device_.Get(), D3D12_FEATURE_D3D12_OPTIONS12, options12);
+    features_.enhancedBarriers = options12.EnhancedBarriersSupported;
+
+    const auto level = static_cast<unsigned>(features_.featureLevel);
+    const auto model = static_cast<unsigned>(features_.shaderModel);
+    const auto raytracing = static_cast<unsigned>(features_.raytracingTier);
+    const auto mesh = static_cast<unsigned>(features_.meshShaderTier);
+    std::println("機能レベル    : {}_{}", level >> 12, (level >> 8) & 0xF);
+    std::println("Shader Model  : {}.{}", model >> 4, model & 0xF);
+    std::println("DXR Tier      : {}.{}", raytracing / 10, raytracing % 10);
+    std::println("Mesh Tier     : {}.{}", mesh / 10, mesh % 10);
+    std::println("Enhanced Barriers: {}", features_.enhancedBarriers ? "対応" : "非対応");
+}
+
+void Device::RequireFeatures() const
+{
+    if (!features_.enhancedBarriers)
+    {
+        throw std::runtime_error("Enhanced Barriersに対応していません。GPUドライバーを更新してください");
+    }
+    if (features_.shaderModel < D3D_SHADER_MODEL_6_6)
+    {
+        throw std::runtime_error("シェーダーモデル6.6に対応していません。GPUドライバーを更新してください");
+    }
+}

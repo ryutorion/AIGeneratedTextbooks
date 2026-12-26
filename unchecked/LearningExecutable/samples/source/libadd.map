@@ -1,0 +1,2 @@
+LIBADD_1.0 { global: add; counter; pc; local: *; };
+LIBADD_1.1 { global: addtwo; } LIBADD_1.0;

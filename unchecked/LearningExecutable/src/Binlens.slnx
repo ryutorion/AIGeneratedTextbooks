@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Binlens.Core/Binlens.Core.csproj" />
+  <Project Path="Binlens.Cli/Binlens.Cli.csproj" />
+  <Project Path="Binlens.Tests/Binlens.Tests.csproj" />
+  <Project Path="Binlens.Viewer/Binlens.Viewer.csproj" />
+</Solution>

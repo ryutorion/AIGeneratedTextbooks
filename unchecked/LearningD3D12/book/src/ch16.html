@@ -1,0 +1,288 @@
+<header>
+<h1>第16章 座標変換と投影</h1>
+<p class="lead">奥行きのある世界を、平らな画面に写します。3つの行列と、GPUが行う1回の割り算が、遠近感を生みます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>立方体が3つ、遠近付きで回ります。</li>
+<li>頂点が画面に届くまでの座標の移り変わりを、順に説明できます。</li>
+<li>毎フレーム変わる値を、定数バッファーで安全に渡せます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch15.html">第15章</a>（行列と、本書の約束）。フレームの枠は<a href="ch11.html">第11章</a>で導入しました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。テスト13個が成功</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 世界を画面に写す</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第15章では、NDCに直接図形を置きました。NDCは画面そのものなので、奥行きがありません。遠くの物を小さくするには、奥行きに応じて縮める計算が要ります。</p>
+<p>また、物体の形、置き場所、見る位置を分けておかないと、カメラを動かすたびに全頂点を書き換えることになります。</p>
+
+<h3 id="spaces">2.2 5つの座標空間</h3>
+<p>同じ頂点を、違う基準で表し直していきます。基準のことを<strong>座標空間</strong>と呼びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 180" role="img" aria-labelledby="f1t"><title id="f1t">頂点の座標が、ローカル、ワールド、ビュー、クリップ、NDC、画面の順に変わる</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="30" y="40" class="t">ローカル空間</text>
+<text x="18" y="58" class="t">物体の中心が原点</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="172" y="40" class="t">ワールド空間</text>
+<text x="160" y="58" class="t">世界の原点が基準</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="box" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="320" y="40" class="t">ビュー空間</text>
+<text x="314" y="58" class="t">カメラが原点</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="456" y="40" class="t">クリップ空間</text>
+<text x="447" y="58" class="t">割る前の4つの数</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="hot" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="624" y="40" class="t">NDC</text>
+<text x="601" y="58" class="t">wで割った後</text>
+<path class="ar" marker-end="url(#a1)" d="M634 74V90H66V104"/>
+<rect class="hot" x="8" y="106" width="116" height="60" rx="5"/>
+<text x="54" y="132" class="t">画面</text>
+<text x="36" y="150" class="t">画素の位置</text>
+</svg></div><figcaption>図16-1 座標空間の移り変わり。色付きの2つは、GPUが自動で行った結果です。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>変換</th><th>行列</th><th>意味</th></tr>
+<tr><td>ローカル→ワールド</td><td>ワールド行列</td><td>物体を、世界のどこに、どの向きで置くか</td></tr>
+<tr><td>ワールド→ビュー</td><td>ビュー行列</td><td>カメラから見た位置に直す</td></tr>
+<tr><td>ビュー→クリップ</td><td>投影行列</td><td>遠近を付ける準備をする</td></tr>
+<tr><td>クリップ→NDC</td><td>なし。GPUがwで割る</td><td>遠くを小さくする</td></tr>
+<tr><td>NDC→画面</td><td>なし。ビューポートの設定</td><td>画素の位置にする</td></tr>
+</table></div>
+<p>カメラを右へ動かすことと、世界を左へ動かすことは、見た目では区別できません。ビュー行列は、後者で計算します。この章では「世界を3だけ奥へずらす」だけにして、自由なカメラは第18章で作ります。</p>
+<p>本書は<strong>左手系</strong>を使います。右がx、上がy、奥がzです。</p>
+
+<h3 id="projection">2.3 遠近感は、割り算から生まれる</h3>
+<p>カメラを原点に置き、前方の距離fに窓を立てたと考えます。点(y, z)から原点へ引いた線が、窓と交わる高さを求めます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 200" role="img" aria-labelledby="f2t"><title id="f2t">原点の目から見た点と、窓との交点。相似な三角形になる</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<path class="dash" d="M40 160H660"/><path class="ar" marker-end="url(#a2)" d="M40 160H640"/><path class="ar" d="M220 40V160"/><path class="dash" d="M560 40V160"/>
+<path class="ar" d="M40 160L560 50"/><circle class="hot" cx="560" cy="50" r="5"/><circle class="hot" cx="220" cy="122" r="5"/>
+<text x="20" y="182" class="t">目（原点）</text><text x="200" y="182" class="t">窓（距離 f）</text><text x="540" y="182" class="t">奥行き z</text><text x="574" y="54" class="t">点 (y, z)</text><text x="232" y="146" class="m">f * y / z</text>
+</svg></div><figcaption>図16-2 相似な三角形。奥行きzが2倍なら、窓の上の高さは半分です。</figcaption></figure>
+<p>三角形の相似から、高さは<code>f * y / z</code>です。<strong>奥行きzで割る</strong>から、遠くが小さくなります。</p>
+<p>ところが、行列の掛け算は、足し算と定数倍しかできません。zで割れないのです。そこでGPUに、決まった割り算が用意されています。頂点シェーダーが<code>SV_Position</code>に書いた4つの数を、GPUがその4つ目の<code>w</code>で割ります。 <span class="tag">仕様</span></p>
+<p>投影行列の仕事は、<code>w</code>にzを入れることです。4列目の3行目が1なのは、そのためです。</p>
+
+<h3 id="matrix">2.4 投影行列を組み立てる</h3>
+<ul>
+<li><strong>1行目と2行目</strong>: 窓の高さがNDCの1になるよう、<code>f = 1 / tan(画角 / 2)</code>とします。横は、画面の縦横比で割ります。</li>
+<li><strong>3行目と4行目</strong>: 奥行きも0〜1に収めます。<code>(a * z + b) / z</code>の形になるので、手前の面（near）と奥の面（far）の条件から、aとbを決めます。</li>
+</ul>
+<p>本書では、<strong>手前を1、奥を0</strong>にします。普通と逆なので、Reversed-Zと呼びます。aとbは次のとおりです。</p>
+<pre class="out"><code>a + b / near = 1  と  a + b / far = 0  を解いて
+a = -near / (far - near)、  b = near * far / (far - near)</code></pre>
+<p>逆にする理由は、第17章で精度を測って確かめます。</p>
+
+<h3 id="constants">2.5 定数バッファー</h3>
+<p>ビューと投影は、3つの立方体で共通です。物体ごとに送り直すのは無駄です。そこで、共通の値はメモリに1回だけ置き、番地を渡します。これが<strong>定数バッファー（constant buffer）</strong>です。</p>
+<p>注意が2つあります。</p>
+<p><strong>1つ目は、番地と大きさの区切りです。</strong>定数バッファーは、256バイトの倍数の番地に置きます。 <span class="tag">仕様</span></p>
+<p><strong>2つ目は、上書きの時期です。</strong>CPUが次のフレームの値を書くとき、GPUはまだ前のフレームを読んでいるかもしれません。同じ場所に書くと、途中で値が変わります。そこで、第11章の枠の数だけ場所を用意します。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f3t"><title id="f3t">CPUとGPUが、別々の場所を使う</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">CPU</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="118" height="28" rx="3"/><text x="176" y="36" class="t">場所0へ書く</text>
+<rect class="hot" x="364" y="18" width="118" height="28" rx="3"/><text x="390" y="36" class="t">場所1へ書く</text>
+<rect class="box" x="578" y="18" width="107" height="28" rx="3"/><text x="598" y="36" class="t">場所0へ書く</text>
+<text x="8" y="80" class="t">GPU</text><path class="dash" d="M150 96H690"/>
+<rect class="box" x="278" y="62" width="193" height="28" rx="3"/><text x="341" y="80" class="t">場所0を読む</text>
+<rect class="hot" x="492" y="62" width="182" height="28" rx="3"/><text x="550" y="80" class="t">場所1を読む</text>
+<path class="ar" marker-end="url(#a3)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図16-3 枠ごとの置き場所。CPUが場所1に書く間、GPUは場所0を読んでいます。</figcaption></figure>
+
+<h3 id="layers">2.6 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>行列を用意し、定数バッファーの番地をルート引数で渡す</td></tr>
+<tr><td>ランタイムとドライバー</td><td>番地と枠を、コマンドへ書き込む</td></tr>
+<tr><td>GPU</td><td>頂点シェーダーの後で、範囲外を切り落とし、wで割り、画素の位置にする</td></tr>
+<tr><td>観測</td><td>PIXの頂点シェーダーの出力で、割る前の4つの数が見える</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch15</code>を<code>code\ch16</code>へ複製して始めます。次の35個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない35個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Text.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 投影行列とテスト</h3>
+<!--code step1/LinearMath.h-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<p>テストは13個になります。<code>TwiceAsFarIsHalfAsLarge</code>が、2.3節の「2倍遠いと半分の大きさ」です。</p>
+
+<h3 id="step2">3.2 ステップ2: 立方体</h3>
+<p>第13章の<code>Shape</code>は役目を終えました。<code>Shape.h</code>、<code>Shape.cpp</code>と、<code>Shape</code>で始まるシェーダー3つを削除し、次を加えます。</p>
+<!--code step2/Shaders/Cube.hlsli-->
+<!--code step2/Shaders/CubeVS.hlsl-->
+<!--code step2/Shaders/CubePS.hlsl-->
+<!--code step2/Cube.h-->
+<!--code step2/Cube.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>中央で、立方体が1つ回ります。</p>
+<p>描く内容は<code>SceneRenderer</code>へ移しました。これからの章では、主にここが育ちます。<code>main.cpp</code>は、ウィンドウとフレームの進行に専念します。</p>
+<p>立方体の頂点は、36個を書き並べず、面の向きから計算しています。外から見た右は、外積で求まります。まだ深度の仕組みがないのに正しく見えるのは、凸の形を1つ描くだけなら、裏の面を捨てれば足りるからです。</p>
+
+<h3 id="step3">3.3 ステップ3: 共通の値を定数バッファーへ</h3>
+<!--code step3/FrameConstantBuffer.h-->
+<!--code step3/Shaders/CubeVS.hlsl-->
+<!--code step3/Cube.h-->
+<!--code step3/Cube.cpp-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>立方体が3つになります。これがこの章の完成形です。</p>
+<p>ルートシグネチャのCBVには、何もフラグを付けていません。この場合、「コマンドを記録してから実行が終わるまで、中身を変えない」という約束になります。 <span class="tag">仕様</span> 枠ごとに場所を分けたので、守れています。</p>
+<p>UPLOADヒープは、CPUからも見えるメモリです（第6章）。GPUにはVRAMより遠い場所ですが、1フレームに64バイトを読むだけなら問題になりません。</p>
+
+<h2 id="observe">4. 観測</h2>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>立方体の見え方</td><td>手前の角ほど大きい</td><td><input aria-label="立方体の見え方" data-save="i1"></td></tr>
+<tr><td>ウィンドウを横に広げる</td><td>未確認（縦横比を毎フレーム計算しているので、ゆがまないはず）</td><td><input aria-label="横に広げた結果" data-save="i2"></td></tr>
+<tr><td>成功したテスト</td><td>13個</td><td><input aria-label="成功したテスト" data-save="i3"></td></tr>
+<tr><td>PIXで見た、割る前のw</td><td>未確認</td><td><input aria-label="割る前のw" data-save="i4"></td></tr>
+</table></div>
+<p>最後の行は、PIXで<code>Cube</code>の描画を選び、頂点シェーダーの出力を見ます。<code>w</code>は、カメラからの奥行きです。3に近い値が並ぶはずです。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-now">5.1 自分で先に割ってしまう</h3>
+<p>頂点シェーダーの最後に、次の1行を足します。</p>
+<pre class="out"><code>output.position = float4(output.position.xyz / output.position.w, 1.0);</code></pre>
+<p>形は変わりません。筆者の環境でも、背景の画素数は686,402個のまま同じでした。<strong>ところが、色が変わります。</strong>面の中の色の混ざり方が、不正確になるのです。画面中央は(255, 75, 66)から(255, 79, 71)になりました。</p>
+<p>GPUは、位置を割るためだけでなく、面の中の値を正しく混ぜるためにも<code>w</code>を使います。詳しくは6.1節で説明します。</p>
+
+<h3 id="break-near">5.2 カメラを立方体の中に入れる</h3>
+<p><code>Translation({0.0f, 0.0f, 3.0f})</code>の3を0.4にします。中央の立方体は消えました。中から見ると、すべての面が裏向きだからです。警告は出ません。</p>
+<p>-3にすると、世界がカメラの後ろへ行きます。これも、背景だけになりました。</p>
+
+<h3 id="break-align">5.3 区切りを守らない</h3>
+<p><code>FrameConstantBuffer</code>の<code>Stride</code>を<code>sizeof(T)</code>にします。筆者の環境では、1フレームおきに次のエラーが出ました。</p>
+<pre class="out"><code>[D3D12 エラー ID=710] ID3D12CommandList::SetGraphicsRootConstantBufferView: Pointer 146174016 is incorrectly aligned.  Device requires alignment be a multiple of 256.</code></pre>
+<p>場所0は先頭なので正しく、場所1だけがずれます。「1フレームおきにちらつく」ときは、枠ごとのデータを疑います。</p>
+
+<h3 id="break-fov">5.4 画角を広げる</h3>
+<p><code>fovY</code>を144度（π×0.8）にすると、立方体が小さくなりました。広い範囲を同じ画面に詰め込むからです。画角を30度に縮めた場合も試し、広角と望遠の違いを見てください。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 透視補正補間</summary>
+<p>三角形の内側の値を、画面の上で等間隔に混ぜると、間違います。遠い側は画面では縮むので、画面の真ん中は、立体の真ん中ではないからです。</p>
+<p>正しい方法は、値をそのまま混ぜず、<code>値 / w</code>と<code>1 / w</code>を別々に混ぜ、最後に割り算で戻すことです。この2つは、画面の上でまっすぐ変化します。これを<strong>透視補正補間（perspective-correct interpolation）</strong>と呼びます。</p>
+<p>HLSLでは、変数の前に<code>noperspective</code>を付けると、この補正を止められます。 <span class="tag">仕様</span> 筆者は、5.1節の「自分で割る」と、<code>noperspective</code>を付けた場合の絵を比べました。どちらも、色の種類が126,733種、最も多い3色とその画素数、中央の色まで一致しました。 <span class="tag">測定</span> <code>w</code>を1にすると、補正が働かなくなるのです。</p>
+<p>色ではわずかな差ですが、第19章で画像を貼ると、線がはっきり折れ曲がります。</p>
+</details>
+
+<details class="deep"><summary>6.2 クリッピングとガードバンド</summary>
+<p>カメラの後ろの点は、<code>w</code>が負になります。そのまま割ると、上下左右が裏返って画面に現れます。そこでGPUは、割る<strong>前</strong>に、範囲外の部分を切り落とします。これが<strong>クリッピング（clipping）</strong>です。範囲は次のとおりです。 <span class="tag">仕様</span></p>
+<pre class="out"><code>-w &lt;= x &lt;= w、  -w &lt;= y &lt;= w、  0 &lt;= z &lt;= w</code></pre>
+<p>切ると、三角形は多角形になり、数が増えることがあります。手間のかかる処理です。</p>
+<p>そこで、画面の左右と上下には余裕を持たせてよいことになっています。少しはみ出た三角形は、切らずにラスタライザーへ送り、画面の外の画素を捨てれば済みます。この余裕が<strong>ガードバンド（guard band）</strong>です。D3D11の機能仕様は、ガードバンドを使ってよいことと、使っても画面の外に描かないことを定めています。 <span class="tag">仕様</span></p>
+<p>ガードバンドの実際の広さは、GPUの世代によって違う可能性があります。NVIDIAの公開資料では確認できなかったので、<span class="tag">要確認</span>とします。</p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>右手系を使う</td><td>glTFやBlenderと同じ</td><td>奥が-zになり、奥行きの式に符号が増える。glTFは、第22章の読み込み時に変換する</td></tr>
+<tr><td>3つの行列を、別々に頂点シェーダーへ渡す</td><td>CPUの計算が減る</td><td>頂点ごとに掛け算が増える。ビューと投影は常に組で使うので、まとめる</td></tr>
+<tr><td>定数バッファーをVRAMに置き、毎フレームコピーする</td><td>GPUからは近い</td><td>1フレーム64バイトでは、コピーとバリアの手間に見合わない</td></tr>
+<tr><td>1つの場所を、GPUを待ってから書き換える</td><td>場所が1つで済む</td><td>CPUとGPUが重ならなくなる（第11章）</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>立方体が3つ、遠近付きで回った</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>13個のテストが成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>頂点が通る座標空間を、順に言える</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>投影行列の役目を、<code>w</code>を使って説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>定数バッファーを枠の数だけ用意する理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>背景しか見えない</td><td>物体がカメラの後ろにあるか、カメラの中にある</td><td>ビュー行列のzを5にしてみる</td></tr>
+<tr><td>立方体の内側が見える</td><td>頂点が反時計回り</td><td>外から見た右の計算（外積の順番）を見る</td></tr>
+<tr><td>横長に伸びる</td><td>縦横比が逆か、整数の割り算になっている</td><td><code>aspect</code>が幅÷高さで、小数かを見る</td></tr>
+<tr><td>1フレームおきに乱れる</td><td>枠ごとの番地の間違い</td><td><code>Stride</code>と、エラーのID=710を見る</td></tr>
+<tr><td>遠近がなく、平行に見える</td><td><code>w</code>が1のまま</td><td>投影行列の3行4列目が1かを見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>頂点は、ローカル、ワールド、ビュー、クリップの順に変換し、最後にGPUが<code>w</code>で割ります。</li>
+<li>投影行列は、<code>w</code>に奥行きを入れます。</li>
+<li>毎フレーム変わる値は、枠の数だけ場所を分けて渡します。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>立方体どうしを重ねると、後から描いたほうが必ず手前に見えてしまいます。第17章では深度バッファーを導入し、描く順番に関係なく前後を正しくします。手前を1にした理由も、そこで明らかになります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/constants">Constants</a>（Microsoft Learn）: 定数バッファーの区切り（256バイト）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/uploading-resources">Uploading different types of resources</a>（Microsoft Learn）: CPUからの書き込み</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-version-1-1">Root Signature Version 1.1</a>（Microsoft Learn）: 中身を変えない約束</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-struct">Struct Type</a>（Microsoft Learn）: <code>noperspective</code></li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm">Direct3D 11.3 Functional Specification</a>（DirectX-Specs）: クリッピングとガードバンド</li>
+<li><a href="https://developer.nvidia.com/content/life-triangle-nvidias-logical-pipeline">Life of a triangle</a>（NVIDIA Developer）: ビューポート変換とクリッピングの位置</li>
+</ul>

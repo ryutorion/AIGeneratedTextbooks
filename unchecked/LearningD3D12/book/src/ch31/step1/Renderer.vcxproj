@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A01}</ProjectGuid>
+    <RootNamespace>Renderer</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+    <Microsoft_Direct3D_DXC_SkipLibraryCopy>true</Microsoft_Direct3D_DXC_SkipLibraryCopy>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\Common.props" />
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>d3d12.lib;dxgi.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <FxCompile>
+      <ShaderModel>6.6</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <EnableDebuggingInformation>true</EnableDebuggingInformation>
+      <ObjectFileOutput>$(OutDir)Shaders\%(Filename).cso</ObjectFileOutput>
+      <AdditionalOptions>-Zpr -Fd "$(OutDir)Shaders\\" %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="Barrier.cpp" />
+    <ClCompile Include="BarrierPlan.cpp" />
+    <ClCompile Include="Bloom.cpp" />
+    <ClCompile Include="Buffer.cpp" />
+    <ClCompile Include="CommandContext.cpp" />
+    <ClCompile Include="CommandQueue.cpp" />
+    <ClCompile Include="CrashReport.cpp" />
+    <ClCompile Include="DebugLayer.cpp" />
+    <ClCompile Include="DepthBuffer.cpp" />
+    <ClCompile Include="DescriptorHeap.cpp" />
+    <ClCompile Include="Device.cpp" />
+    <ClCompile Include="EnvironmentLight.cpp" />
+    <ClCompile Include="Files.cpp" />
+    <ClCompile Include="FrameRing.cpp" />
+    <ClCompile Include="Geometry.cpp" />
+    <ClCompile Include="GpuMemory.cpp" />
+    <ClCompile Include="GpuModel.cpp" />
+    <ClCompile Include="GpuTimer.cpp" />
+    <ClCompile Include="Image.cpp" />
+    <ClCompile Include="Log.cpp" />
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="Mesh.cpp" />
+    <ClCompile Include="MeshRenderer.cpp" />
+    <ClCompile Include="MipGenerator.cpp" />
+    <ClCompile Include="ModelFile.cpp" />
+    <ClCompile Include="Pipeline.cpp" />
+    <ClCompile Include="ReleaseQueue.cpp" />
+    <ClCompile Include="RenderGraph.cpp" />
+    <ClCompile Include="RenderQueue.cpp" />
+    <ClCompile Include="RenderTexture.cpp" />
+    <ClCompile Include="SceneRenderer.cpp" />
+    <ClCompile Include="Shader.cpp" />
+    <ClCompile Include="ShadowMap.cpp" />
+    <ClCompile Include="SkyRenderer.cpp" />
+    <ClCompile Include="SwapChain.cpp" />
+    <ClCompile Include="Texture.cpp" />
+    <ClCompile Include="ToneMapper.cpp" />
+    <ClCompile Include="UploadRing.cpp" />
+    <ClCompile Include="Window.cpp" />
+    <ClCompile Include="WorkerPool.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Barrier.h" />
+    <ClInclude Include="BarrierPlan.h" />
+    <ClInclude Include="Bloom.h" />
+    <ClInclude Include="Buffer.h" />
+    <ClInclude Include="Camera.h" />
+    <ClInclude Include="CommandContext.h" />
+    <ClInclude Include="CommandQueue.h" />
+    <ClInclude Include="CrashReport.h" />
+    <ClInclude Include="DebugLayer.h" />
+    <ClInclude Include="DepthBuffer.h" />
+    <ClInclude Include="DescriptorHeap.h" />
+    <ClInclude Include="Device.h" />
+    <ClInclude Include="EnvironmentLight.h" />
+    <ClInclude Include="Error.h" />
+    <ClInclude Include="Files.h" />
+    <ClInclude Include="FrameRing.h" />
+    <ClInclude Include="Geometry.h" />
+    <ClInclude Include="GpuMemory.h" />
+    <ClInclude Include="GpuModel.h" />
+    <ClInclude Include="GpuTimer.h" />
+    <ClInclude Include="Image.h" />
+    <ClInclude Include="IndexAllocator.h" />
+    <ClInclude Include="LinearMath.h" />
+    <ClInclude Include="Log.h" />
+    <ClInclude Include="Mesh.h" />
+    <ClInclude Include="MeshRenderer.h" />
+    <ClInclude Include="MipGenerator.h" />
+    <ClInclude Include="Model.h" />
+    <ClInclude Include="ModelFile.h" />
+    <ClInclude Include="Pipeline.h" />
+    <ClInclude Include="ReleaseQueue.h" />
+    <ClInclude Include="RenderGraph.h" />
+    <ClInclude Include="RenderQueue.h" />
+    <ClInclude Include="RenderTexture.h" />
+    <ClInclude Include="SceneRenderer.h" />
+    <ClInclude Include="Shader.h" />
+    <ClInclude Include="ShadowMap.h" />
+    <ClInclude Include="SkyRenderer.h" />
+    <ClInclude Include="SwapChain.h" />
+    <ClInclude Include="Text.h" />
+    <ClInclude Include="Texture.h" />
+    <ClInclude Include="ToneMapper.h" />
+    <ClInclude Include="UploadRing.h" />
+    <ClInclude Include="Window.h" />
+    <ClInclude Include="WorkerPool.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <FxCompile Include="Shaders\BloomBlur.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\BloomDown.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\BrdfTable.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\Downsample.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\FullscreenVS.hlsl">
+      <ShaderType>Vertex</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\IrradianceCube.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\MeshPS.hlsl">
+      <ShaderType>Pixel</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\MeshVS.hlsl">
+      <ShaderType>Vertex</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\ShadowVS.hlsl">
+      <ShaderType>Vertex</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\SkyCube.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\SkyPS.hlsl">
+      <ShaderType>Pixel</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\SpecularCube.hlsl">
+      <ShaderType>Compute</ShaderType>
+    </FxCompile>
+    <FxCompile Include="Shaders\ToneMapPS.hlsl">
+      <ShaderType>Pixel</ShaderType>
+    </FxCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Shaders\Bloom.hlsli" />
+    <None Include="Shaders\Brdf.hlsli" />
+    <None Include="Shaders\Environment.hlsli" />
+    <None Include="Shaders\Mesh.hlsli" />
+    <None Include="Shaders\Sampling.hlsli" />
+  </ItemGroup>
+  <ItemGroup>
+    <CopyFileToFolders Include="..\assets\*.png">
+      <DestinationFolders>$(OutDir)Assets</DestinationFolders>
+    </CopyFileToFolders>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="..\assets\*.gltf">
+      <Message>モデルを変換しています: %(Filename)</Message>
+      <Command>"$(ProjectDir)Converter\bin\$(Configuration)\Converter.exe" "%(FullPath)" "$(OutDir)Assets\%(Filename).model"</Command>
+      <AdditionalInputs>$(ProjectDir)Converter\bin\$(Configuration)\Converter.exe;%(RootDir)%(Directory)%(Filename).bin</AdditionalInputs>
+      <Outputs>$(OutDir)Assets\%(Filename).model</Outputs>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="Converter\Converter.vcxproj">
+      <Project>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A03}</Project>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="app.manifest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Direct3D.D3D12" />
+    <PackageReference Include="Microsoft.Direct3D.DXC" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

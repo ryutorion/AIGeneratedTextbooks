@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <D3D12Package>$(MSBuildThisFileDirectory)packages\Microsoft.Direct3D.D3D12.1.621.0\build\native\</D3D12Package>
+    <DxcPackage>$(MSBuildThisFileDirectory)packages\Microsoft.Direct3D.DXC.1.10.2611.19\build\native\</DxcPackage>
+  </PropertyGroup>
+  <Import Project="$(D3D12Package)Microsoft.Direct3D.D3D12.props" Condition="Exists('$(D3D12Package)Microsoft.Direct3D.D3D12.props')" />
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6C3B0E57-2C53-4B1E-9C59-3E1D6A0F7B21}</ProjectGuid>
+    <RootNamespace>dumpcheck</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)bin\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)obj\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalOptions>/utf-8 /std:c++23 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>d3d12.lib;dxgi.lib;dxguid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp" />
+    <None Include="packages.config" />
+    <CustomBuild Include="hang.hlsl">
+      <Message>DXC: hang.hlsl</Message>
+      <Command>"$(DxcPackage)bin\x64\dxc.exe" -nologo -T cs_6_6 -E main -Zi -WX "%(FullPath)" -Fo "$(OutDir)hang.dxil" -Fd "$(OutDir)hang.pdb"</Command>
+      <Outputs>$(OutDir)hang.dxil;$(OutDir)hang.pdb</Outputs>
+    </CustomBuild>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(D3D12Package)Microsoft.Direct3D.D3D12.targets" Condition="Exists('$(D3D12Package)Microsoft.Direct3D.D3D12.targets')" />
+</Project>

@@ -1,0 +1,325 @@
+<header>
+<h1>第10章 バリアと画面クリア</h1>
+<p class="lead">黒いだけだった画面に、初めて自分で選んだ色を付けます。そのために、GPUへ「順序」を伝える道具、バリアを身に付けます。</p>
+</header>
+
+<h2 id="goal">1. この章のゴール</h2>
+<p>ウィンドウの中が、1つの色で塗られます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 210" role="img" aria-labelledby="f0t"><title id="f0t">ウィンドウの中身全体が、暗い青で塗られた完成図</title>
+<rect class="box" x="190" y="10" width="320" height="190" rx="6"/><text x="204" y="29" class="t">Renderer</text>
+<rect x="191" y="38" width="318" height="161" fill="#194073"/>
+</svg></div><figcaption>図10-1 完成したときの見え方。色は、赤0.10、緑0.25、青0.45です。</figcaption></figure>
+<p>筆者は、塗った絵をCPUに読み戻して確かめました。1280×720の全画素が、赤25、緑64、青115（255が最大）でした。指定した色と一致します。</p>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch09.html">第9章</a>（スワップチェーン）。コードもその続きです。<a href="ch08.html">第8章</a>の「計算とコピーを1回で送ると壊れる」実験も、この章で解決します。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebug。デバッグレイヤーの警告は0件でした。Releaseは、デバッグレイヤーなしで動くことを確かめました</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXでの見え方（4.2節）</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: GPUに順序を伝える</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>GPUは、できるだけ多くの仕事を同時に進めます。前の命令が終わるのを、自分からは待ちません。第8章では、計算が終わる前にコピーが始まり、0が読めてしまいました。</p>
+<p>待たせるだけでは、まだ足りません。困ることは3つあります。</p>
+<div class="scroll"><table>
+<tr><th>困ること</th><th>たとえると</th><th>バリアで指定するもの</th></tr>
+<tr><td>前の仕事が、まだ終わっていない</td><td>書いている途中のノートを読む</td><td><strong>同期（sync）</strong></td></tr>
+<tr><td>終わったが、値がキャッシュに残っている</td><td>手元のメモには書いたが、ノートに清書していない</td><td><strong>アクセス（access）</strong></td></tr>
+<tr><td>データの並べ方が、次の使い方に合わない</td><td>縦書きのノートを、横書きとして読む</td><td><strong>レイアウト（layout）</strong></td></tr>
+</table></div>
+<p>この3つを伝える命令が、<strong>バリア（barrier）</strong>です。</p>
+
+<h3 id="three">2.2 同期、アクセス、レイアウト</h3>
+<p>バリアには、3つそれぞれの「前」と「後」を書きます。「計算の書き込みが終わったら、コピーで読む」なら、次のようになります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f1t"><title id="f1t">バリアがないと、計算の途中でコピーが始まる。バリアがあると、計算の終わりを待ち、キャッシュを書き出してから、コピーが始まる</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="20" y="26" class="b">バリアなし</text>
+<rect class="box" x="120" y="40" width="240" height="32"/><text x="132" y="61" class="t">計算（書き込み中）</text>
+<rect class="hot" x="160" y="80" width="150" height="32"/><text x="172" y="101" class="t">コピー: 古い値を読む</text>
+<text x="20" y="146" class="b">バリアあり</text>
+<rect class="box" x="120" y="160" width="240" height="32"/><text x="132" y="181" class="t">計算（書き込み中）</text>
+<rect class="hot" x="360" y="160" width="130" height="32"/><text x="372" y="181" class="t">値を書き出す</text>
+<rect class="box" x="490" y="160" width="190" height="32"/><text x="502" y="181" class="t">コピー: 新しい値を読む</text>
+<path class="dash" d="M360 146V216"/><path class="dash" d="M490 146V216"/>
+<text x="318" y="232" class="t">同期: 終わりを待つ</text><text x="492" y="232" class="t">アクセス: 見えるようにする</text>
+<path class="ar" marker-end="url(#a1)" d="M120 128H680"/><text x="620" y="122" class="t">時間</text>
+</svg></div><figcaption>図10-2 バリアの有無による、GPUの中での時間の違い。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th></th><th>前（計算の書き込み）</th><th>後（コピーの読み取り）</th></tr>
+<tr><td>同期</td><td><code>COMPUTE_SHADING</code></td><td><code>COPY</code></td></tr>
+<tr><td>アクセス</td><td><code>UNORDERED_ACCESS</code></td><td><code>COPY_SOURCE</code></td></tr>
+<tr><td>レイアウト</td><td colspan="2">バッファーにはない</td></tr>
+</table></div>
+<p>大事なのは、<strong>必要な分だけ書く</strong>ことです。「全部待つ」と書けば安全ですが、関係のない仕事まで止まり、GPUが遊びます。NVIDIAも、余分なバリアを大きな性能問題の1つに挙げています。 <span class="tag">NVIDIA公開情報</span></p>
+
+<h3 id="layout">2.3 レイアウトはテクスチャだけのもの</h3>
+<p>バッファーは、1列に並んだバイトです。並べ方は1つしかありません。</p>
+<p>2次元の絵である<strong>テクスチャ（texture）</strong>は違います。描くのに速い並べ方と、読むのに速い並べ方が、別かもしれません。描くときは圧縮したい、ということもあります。具体的な並べ方は、GPUの秘密です。アプリは「次は描画に使う」とだけ伝えます。</p>
+<p>バックバッファーもテクスチャです。1フレームの中で、次のように変えます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 130" role="img" aria-labelledby="f2t"><title id="f2t">提示用のレイアウトから、バリアで描画用に変え、クリアし、バリアで提示用に戻してから提示する</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="14" y="40" width="104" height="50" rx="5"/><text x="26" y="70" class="m">PRESENT</text>
+<rect class="hot" x="150" y="40" width="84" height="50" rx="5"/><text x="164" y="70" class="b">バリア</text>
+<rect class="box" x="266" y="40" width="160" height="50" rx="5"/><text x="278" y="62" class="m">RENDER_TARGET</text><text x="278" y="80" class="t">ここでクリアする</text>
+<rect class="hot" x="458" y="40" width="84" height="50" rx="5"/><text x="472" y="70" class="b">バリア</text>
+<rect class="box" x="574" y="40" width="110" height="50" rx="5"/><text x="586" y="70" class="m">PRESENT</text>
+<g class="ar" marker-end="url(#a2)"><path d="M118 65H148"/><path d="M234 65H264"/><path d="M426 65H456"/><path d="M542 65H572"/></g>
+<text x="14" y="118" class="t">作られた直後</text><text x="574" y="118" class="t">Presentへ</text>
+</svg></div><figcaption>図10-3 バックバッファーのレイアウトの変化。毎フレーム、行って戻ります。</figcaption></figure>
+<p><code>PRESENT</code>は、<code>COMMON</code>の別名です。第9章で「提示にはCOMMONが必要」と書いたのは、このことです。 <span class="tag">仕様</span></p>
+
+<h3 id="rtv">2.4 描画先を指す: RTVとディスクリプタヒープ</h3>
+<p>塗るには、「どの絵に描くか」をGPUに伝えます。その絵の見方を書いた小さなデータが、<strong>RTV（render target view、レンダーターゲットビュー）</strong>です。場所、大きさ、色の形式などが入ります。</p>
+<p>このような「リソースの見方」のデータを、まとめて<strong>ディスクリプタ（descriptor）</strong>と呼びます。ディスクリプタを並べる配列が、<strong>ディスクリプタヒープ（descriptor heap）</strong>です。</p>
+<p>この章では、バックバッファー3枚分のRTVを並べます。配列なので、番号で選べます。1個の大きさはGPUによって違うので、デバイスに尋ねます。</p>
+<div class="note"><p>第8章のUAVは、アドレスを直接渡したので、ディスクリプタヒープが要りませんでした。RTVにその方法はなく、必ずヒープに置きます。シェーダーから読むためのヒープは、第19章で説明します。</p></div>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>バリアで起きること</th></tr>
+<tr><td>API</td><td>前と後の、同期・アクセス・レイアウトを約束する。約束を破ったときの結果は決まっていない</td></tr>
+<tr><td>ランタイムとドライバー</td><td>待つ範囲、書き出すキャッシュ、並べ替えの要否に翻訳する</td></tr>
+<tr><td>GPU</td><td>該当する処理の終わりを待つ。必要なら、キャッシュを書き出し、圧縮を展開する</td></tr>
+<tr><td>観測</td><td>デバッグレイヤーが、レイアウトの食い違いを知らせる。PIXで、バリアの前後の状態を見る</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch09</code>を<code>code\ch10</code>へ複製して始めます。次の27個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない27個のファイルの全文</summary>
+<!--code step1/Renderer.slnx-->
+<!--code step1/app.manifest-->
+<!--code step1/Error.h-->
+<!--code step1/Text.h-->
+<!--code step1/Log.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/Shaders/Lanes.hlsl-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 計算とコピーを1回にまとめる</h3>
+<p>まず、レイアウトのないバッファーで練習します。第8章では、計算とコピーを2回に分けて送りました。これを、バリアで1回にまとめます。</p>
+<!--code step1/Barrier.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>「1024個の奇数が一致」と出れば成功です。第8章では、同じことをバリアなしで試して失敗しました。違いは、<code>BufferBarrier</code>の1行だけです。</p>
+<h4>なぜResourceUseを作ったのか</h4>
+<p>同期とアクセスには、正しい組み合わせがあります。別々に書くと、間違った組を作りがちです。そこで、使い方に名前を付けて、組で定義しました。呼ぶ側は「計算の書き込みから、コピーの読み取りへ」と読めます。</p>
+
+<h3 id="step2">3.2 ステップ2: 画面を塗る</h3>
+<!--code step2/Barrier.h-->
+<!--code step2/Barrier.cpp-->
+<!--code step2/SwapChain.h-->
+<!--code step2/SwapChain.cpp-->
+<!--code step2/main.cpp-->
+<p>実行すると、ウィンドウが暗い青になります。GPUが、あなたの指示で初めて画面に描きました。</p>
+<h4>提示の前後の指定</h4>
+<p><code>Presentation</code>だけ、同期が<code>NONE</code>、アクセスが<code>NO_ACCESS</code>です。「この送信の中に、待つ相手はいない」という意味です。</p>
+<ul>
+<li>前側: 1つ前のフレームは、別の送信で終わっています。</li>
+<li>後側: 提示は、このコマンドリストの完了を待ってから動きます。</li>
+</ul>
+<p>送信の境目では、GPUの仕事の完了とキャッシュの書き出しが保証されます。 <span class="tag">仕様</span> だから、レイアウトだけを変えれば足ります。</p>
+<h4>そのほかの値の理由</h4>
+<div class="scroll"><table>
+<tr><th>指定</th><th>理由</th></tr>
+<tr><td><code>ALL_SUBRESOURCES</code></td><td>1枚のテクスチャは、縮小版などの部分に分かれることがあります（第20章）。ここでは全体を対象にします</td></tr>
+<tr><td><code>CreateRenderTargetView</code>の<code>nullptr</code></td><td>リソースと同じ形式で見る指定。別の形式で見る例は、第20章で扱います</td></tr>
+<tr><td>クリアの最後の<code>0, nullptr</code></td><td>塗る範囲を限定しない指定</td></tr>
+</table></div>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-screen">4.1 画面で確かめる</h3>
+<p><code>RecordFrame</code>の色を変えて、違う色になることを確かめてください。3つの数は、赤、緑、青です。0が最も暗く、1が最も明るくなります。</p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>画面の色</td><td>読み戻した値が、赤25、緑64、青115</td><td><input aria-label="画面の色" data-save="color"></td></tr>
+<tr><td>デバッグ警告</td><td>0件</td><td><input aria-label="デバッグ警告" data-save="warn"></td></tr>
+</table></div>
+
+<h3 id="observe-pix">4.2 PIXで命令の並びを見る</h3>
+<p>第9章と同じ手順で、1フレームを捕まえます。この手順は、筆者がまだ確かめていません。 <span class="tag no">未確認</span></p>
+<ol>
+<li>命令の一覧で、バリア、クリア、バリア、提示の順に並ぶかを見る。</li>
+<li>クリアの命令を選び、描画先が「Back Buffer」の何番かを見る。</li>
+<li>クリアの前後で、絵の色が変わるかを見る。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>あなたの結果</th></tr>
+<tr><td>命令の並び</td><td><input aria-label="命令の並び" data-save="events"></td></tr>
+<tr><td>描画先の名前</td><td><input aria-label="描画先の名前" data-save="target"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>以下は、筆者がDebugで試した結果です。メッセージは、途中を省いて載せます。どれも筆者の環境ではTDRになりませんでした。終わったら元に戻してください。</p>
+
+<h3 id="break-none">5.1 バリアを2つとも消す</h3>
+<pre class="out"><code>[D3D12 エラー ID=538] … Using ClearRenderTargetView on Command List (…'Main List'): Resource state (0x0: D3D12_RESOURCE_STATE_[COMMON|PRESENT]) of resource (…'Back Buffer 0') (subresource: 0) is invalid for use as a render target. …</code></pre>
+<p>「COMMONのまま描画先に使っている」という指摘です。<code>Main List</code>や<code>Back Buffer 0</code>は、あなたが付けたデバッグ名です。名前があるから、どこを直すかが分かります。</p>
+
+<h3 id="break-back">5.2 戻すバリアだけを消す</h3>
+<pre class="out"><code>[D3D12 エラー ID=1334] ID3D12CommandQueue1::Present: Barrier layout(D3D12_BARRIER_LAYOUT_RENDER_TARGET), …'Back Buffer 0', subresource = [0], does not match expected layout (D3D12_BARRIER_LAYOUT_COMMON) in Present …</code></pre>
+<p>さらに3フレーム後、同じ絵がまた回ってくると、今度は「前」の指定が実際と違うというエラーも出ます。1つの忘れ物が、別の場所のエラーを呼びます。<strong>最初のメッセージから直す</strong>のが近道です。</p>
+
+<h3 id="break-pair">5.3 同期とアクセスの組を間違える</h3>
+<p><code>RenderTarget</code>の同期を、<code>SYNC_COPY</code>にします。</p>
+<pre class="out"><code>[D3D12 エラー ID=1331] ID3D12CommandList::Barrier: SyncAfter bits D3D12_BARRIER_SYNC_COPY are incompatible with AccessAfter bits D3D12_BARRIER_ACCESS_RENDER_TARGET in texture barrier at group [0], index [0].</code></pre>
+<p>「コピーの処理は、描画先としての書き込みをしない」という矛盾です。この間違いは厳しく扱われ、<code>Close</code>も0x80070057で失敗します。</p>
+
+<h3 id="break-silent">5.4 見つからない間違い</h3>
+<p>ステップ1の「前」を、「待つ相手はいない」（同期<code>NONE</code>、アクセス<code>NO_ACCESS</code>）に変えます。直前に計算があるので、これは誤りです。</p>
+<p>筆者の環境では、<strong>正しい値が読め、警告も0件</strong>でした。最も怖い種類の間違いです。別のGPUや、もっと重い計算では壊れるかもしれません。</p>
+<p>レイアウトの間違いは、デバッグレイヤーがよく見つけます。しかしバッファーには、レイアウトがありません。「前に何をしたか」は、自分で正しく書くしかないのです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 クリアは、全画素を書いていない？</summary>
+<p>筆者は、8192×8192のテクスチャを50回クリアし、1回あたりの時間を測りました。Releaseで、9回のうち最も速い値です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>1回の時間</th><th>全画素を書いたとしたときの速さ</th></tr>
+<tr><td>毎回同じ色でクリア</td><td>0.085〜0.086ミリ秒</td><td><strong>毎秒約3,100GB</strong></td></tr>
+<tr><td>50回とも違う色でクリア</td><td>0.084〜0.086ミリ秒</td><td>毎秒約3,100〜3,200GB</td></tr>
+<tr><td>クリアの後、コピー元のレイアウトへ往復</td><td>0.084〜0.086ミリ秒</td><td>毎秒約3,100〜3,200GB</td></tr>
+</table></div>
+<p>1枚は約268MBです。第6章で測ったVRAM内のコピーは、毎秒364〜382GBでした。コピーは読みと書きの両方をするので、VRAMが運んだ量はその約2倍、毎秒約750GBです。クリアの速さは、さらにその4倍です。全画素をVRAMに書いているとは考えにくい値です。</p>
+<p>GPUは、「この範囲は全部この色」という<strong>印だけ</strong>を書いているのでしょう。圧縮の一種です。 <span class="tag">測定からの推測</span></p>
+<p>NVIDIAは、クリアには専用のAPIを使うよう勧めています。シェーダーで塗ると、この最適化が効きません。最適化が効く色の数には、1フレームあたりの上限があります。 <span class="tag">NVIDIA公開情報</span></p>
+<div class="scroll"><table>
+<tr><th>世代</th><th>最適化が効くクリアの色数（1フレーム）</th></tr>
+<tr><td>Turing</td><td>10</td></tr>
+<tr><td>Ampere</td><td>25</td></tr>
+<tr><td>Ada、Blackwell</td><td>要確認（参照した資料に記載なし）</td></tr>
+</table></div>
+<p>上の測定では、50色を使っても遅くなりませんでした。Ampereの上限の25色を超えています。上限を超えた影響は、クリアの後で描いたり読んだりするときに出るのかもしれませんが、確かめていません。 <span class="tag no">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.2 圧縮とレイアウト</summary>
+<p>描画先のテクスチャは圧縮されていることが多く、読み取りやコピーでは展開されていることが多い、と仕様は説明します。 <span class="tag">仕様</span> レイアウトを変えるバリアで、展開の仕事が発生することがあるのです。</p>
+<p>6.1節の測定では、往復させても時間は変わりませんでした。少なくともこの条件のAmpereでは、展開の費用は見えません。 <span class="tag">測定</span> 塗っただけの単純な絵なので、複雑な絵でも同じとは限りません。</p>
+<p>NVIDIAの圧縮の形式や、どのレイアウトで展開するかは、公開されていません。推測で最適化せず、第39章以降の方法で測って判断します。</p>
+</details>
+
+<details class="deep"><summary>6.3 レガシー方式との対応表</summary>
+<p>本書のバリアは、<strong>Enhanced Barriers</strong>という新しい方式です。ネット上の多くのサンプルは、古い<code>ResourceBarrier</code>を使います。古い方式は、3つの指定を「状態（state）」という1つの値にまとめていました。</p>
+<div class="scroll"><table>
+<tr><th>レガシーの状態</th><th>同期</th><th>アクセス</th><th>レイアウト</th></tr>
+<tr><td><code>COMMON</code>／<code>PRESENT</code></td><td><code>ALL</code></td><td><code>COMMON</code></td><td><code>COMMON</code></td></tr>
+<tr><td><code>RENDER_TARGET</code></td><td><code>RENDER_TARGET</code></td><td><code>RENDER_TARGET</code></td><td><code>RENDER_TARGET</code></td></tr>
+<tr><td><code>UNORDERED_ACCESS</code></td><td><code>ALL_SHADING</code>など</td><td><code>UNORDERED_ACCESS</code></td><td><code>UNORDERED_ACCESS</code></td></tr>
+<tr><td><code>DEPTH_WRITE</code></td><td><code>DEPTH_STENCIL</code></td><td><code>DEPTH_STENCIL_WRITE</code></td><td><code>DEPTH_STENCIL_WRITE</code></td></tr>
+<tr><td><code>PIXEL_SHADER_RESOURCE</code></td><td><code>PIXEL_SHADING</code></td><td><code>SHADER_RESOURCE</code></td><td><code>SHADER_RESOURCE</code> *</td></tr>
+<tr><td><code>NON_PIXEL_SHADER_RESOURCE</code></td><td><code>NON_PIXEL_SHADING</code></td><td><code>SHADER_RESOURCE</code></td><td><code>SHADER_RESOURCE</code> *</td></tr>
+<tr><td><code>COPY_DEST</code></td><td><code>COPY</code></td><td><code>COPY_DEST</code></td><td><code>COPY_DEST</code> *</td></tr>
+<tr><td><code>COPY_SOURCE</code></td><td><code>COPY</code></td><td><code>COPY_SOURCE</code></td><td><code>COPY_SOURCE</code> *</td></tr>
+<tr><td><code>VERTEX_AND_CONSTANT_BUFFER</code></td><td><code>ALL_SHADING</code></td><td><code>VERTEX_BUFFER</code>と<code>CONSTANT_BUFFER</code></td><td>なし</td></tr>
+<tr><td><code>INDEX_BUFFER</code></td><td><code>INDEX_INPUT</code></td><td><code>INDEX_BUFFER</code></td><td>なし</td></tr>
+</table></div>
+<p>* 内部では、互換用の特別なレイアウトに変換されます。新しいコードを書くときは、表の値を使います。 <span class="tag">仕様</span></p>
+<h4>サンプルを読み替える</h4>
+<p>よく見る、レガシー方式の書き方です。</p>
+<pre class="out"><code>auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(
+    backBuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+list-&gt;ResourceBarrier(1, &amp;barrier);</code></pre>
+<p>次の順に読み替えます。</p>
+<ol>
+<li>対応表で、前後の状態を3つの値に分ける。</li>
+<li>同じ送信の中に、前の使用がなければ、前を<code>NONE</code>と<code>NO_ACCESS</code>にする。</li>
+<li>後の使用がなければ、後を同じように変える。</li>
+</ol>
+<p>結果は、この章の1行と同じです。</p>
+<pre class="out"><code>TextureBarrier(list, backBuffer, Presentation, RenderTarget);</code></pre>
+<p>筆者は、この章の2つのバリアをレガシー方式でも書き、読み戻した色が同じになることを確かめました。</p>
+</details>
+
+<details class="deep"><summary>6.4 2つの方式を混ぜるときの制約</summary>
+<p>別々のリソースになら、両方の方式を使えます。1つのリソースに混ぜるときは、必ず<code>COMMON</code>を経由します。 <span class="tag">仕様</span></p>
+<ul>
+<li><strong>レガシーから新方式へ</strong>: <code>ResourceBarrier</code>で<code>COMMON</code>に戻してから、<code>Barrier</code>を使う。</li>
+<li><strong>新方式からレガシーへ</strong>: <code>Barrier</code>で<code>COMMON</code>のレイアウトにし、それまでのアクセスを終わらせてから、<code>ResourceBarrier</code>を使う。</li>
+</ul>
+<p>最初のバリアだけをレガシー方式で<code>RENDER_TARGET</code>にすると、次のエラーになりました。</p>
+<pre class="out"><code>[D3D12 エラー ID=1351] ID3D12CommandList::Barrier: Resources assigned legacy states by barriers or at create time must be transitioned to common state before switching to enhanced barriers.</code></pre>
+<p>逆向きにも、落とし穴があります。<code>Presentation</code>は「この後に使う相手はいない」という宣言です。同じ送信の中で続けて<code>ResourceBarrier</code>を呼ぶと、筆者の環境ではID=1417のエラーになりました。</p>
+<p>仕様も、混ぜると余分な費用がかかりうるので、避けるよう強く勧めています。本書は、新方式だけを使います。</p>
+</details>
+
+<details class="deep"><summary>6.5 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>レガシー方式を使う</td><td>資料が多い</td><td>何を待つかを、ドライバーが推測する。最悪の場合に備えて、余分に待ちやすい</td></tr>
+<tr><td>リソースごとに、今の状態を自動で覚える</td><td>「前」を書かなくてよい</td><td>並列に記録するとき、順番が決まらず破綻する。仕組みが分かった後、第30章で考える</td></tr>
+<tr><td>いつも「すべてを待つ」</td><td>間違えにくい</td><td>関係のない仕事まで止まる。GPUの並列性を捨てることになる</td></tr>
+<tr><td>バリアを1つずつではなく、まとめて発行する</td><td>ドライバーが1回で処理できる。NVIDIAも推奨</td><td>この章では、並ぶバリアがない。複数になる章で、まとめる関数を足す</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>1回の送信で、1,024個の奇数が一致した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>画面が、指定した色になった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>同期、アクセス、レイアウトの違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>提示の前後が<code>NONE</code>でよい理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>レガシー方式のサンプルを、読み替えられる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>画面が黒いまま</td><td>クリアを記録していないか、別の絵に描いている</td><td><code>RecordFrame</code>が呼ばれているか、<code>CurrentRenderTarget</code>が今の番号を使っているかを見る</td></tr>
+<tr><td>3フレームに1回だけ色が違い、ちらつく</td><td>RTVの位置の計算が違う</td><td><code>descriptorSize_</code>を掛けているかを見る</td></tr>
+<tr><td>ID=538のエラー</td><td>バリアがない</td><td>メッセージの命令名の直前を見る</td></tr>
+<tr><td>ID=1334のエラー</td><td>「前」のレイアウトが実際と違う。または、提示の前に戻していない</td><td>最初の1件を読み、2つのレイアウト名を比べる</td></tr>
+<tr><td>ID=1331と、<code>Close</code>の失敗</td><td>同期とアクセスの組が合わない</td><td><code>Barrier.h</code>の定義を見る</td></tr>
+<tr><td><code>UINT64_MAX</code>が見つからない</td><td><code>&lt;cstdint&gt;</code>を読み込んでいない</td><td><code>Barrier.cpp</code>の先頭を見る</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>バリアは、同期、アクセス、レイアウトの3つを、前と後で伝えます。</li>
+<li>レイアウトは、テクスチャだけにあります。</li>
+<li>描画先は、ディスクリプタヒープに置いたRTVで指します。</li>
+<li>バッファーのバリアの間違いは、警告が出ないことがあります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>画面に色が付きました。しかし、CPUは今も毎フレーム、GPUの完了を待って眠っています。第11章では、GPUが働いている間に、CPUが次のフレームを準備できるようにします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月24日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html">Enhanced Barriers</a>（DirectX-Specs）: 同期、アクセス、レイアウト、対応表、混在の制約</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist7-barrier">ID3D12GraphicsCommandList7::Barrier</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12">Using Resource Barriers</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createdescriptorheap">CreateDescriptorHeap</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createrendertargetview">CreateRenderTargetView</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-clearrendertargetview">ClearRenderTargetView</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-barriers/">Advanced API Performance: Barriers</a>、<a href="https://developer.nvidia.com/blog/advanced-api-performance-clears/">Advanced API Performance: Clears</a>（NVIDIA Developer）</li>
+</ul>

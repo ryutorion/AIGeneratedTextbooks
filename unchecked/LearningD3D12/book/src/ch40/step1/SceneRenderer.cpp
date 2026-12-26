@@ -1,0 +1,272 @@
+#include "SceneRenderer.h"
+
+#include "Barrier.h"
+#include "Files.h"
+#include "Geometry.h"
+#include "LinearMath.h"
+#include "Log.h"
+#include "ModelFile.h"
+#include "ShadowMap.h"
+
+#include <cmath>
+#include <numbers>
+#include <utility>
+#include <vector>
+
+namespace
+{
+constexpr UINT64 UploadBytesPerFrame = 1024 * 1024; // 1個92バイトなので、約1万個の物に足りる
+constexpr UINT PictureTileLimit = 128; // 64KBずつで、8MB
+constexpr DXGI_FORMAT SceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT; // 1を超える値も、そのまま書ける
+
+// 画面と同じ大きさの、シーンの色と深度。
+RenderTexture CreateSceneColor(const Device& device, DescriptorHeap& descriptors, UINT width, UINT height)
+{
+    return {device, descriptors, {width, height, RenderTexture::Kind::Color, SceneFormat}, L"Scene Color"};
+}
+
+RenderTexture CreateSceneDepth(const Device& device, DescriptorHeap& descriptors, UINT width, UINT height)
+{
+    return {device, descriptors, {width, height, RenderTexture::Kind::Depth}, L"Scene Depth"};
+}
+
+// カメラの周りに散らした、count個の箱の置き場所。乱数の代わりに、番号から決める。
+std::vector<Float4x4> ScatterCrates(int count)
+{
+    std::vector<Float4x4> worlds;
+    for (int i = 0; i < count; ++i)
+    {
+        const float number = static_cast<float>(i);
+        const auto scatter = [number](float ratio) { return number * ratio - std::floor(number * ratio); }; // 0以上1未満
+        const float size = 0.15f + 0.35f * scatter(0.4142f);
+        const Float3 position{0.0f, 2.6f + 6.0f * scatter(0.7548f), 10.0f + 14.0f * scatter(0.6180f)};
+        worlds.push_back(Scaling({size, size, size}) * RotationX(number) * Translation(position) *
+                         RotationY(number * 2.39996f));
+    }
+    return worlds;
+}
+} // namespace
+
+SceneRenderer::SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width,
+                             UINT height)
+    : device_(device), memory_(device), descriptors_(device), mips_(device),
+      meshes_(device, SceneFormat, RenderTexture::DepthFormat), toneMapper_(device, SwapChain::ViewFormat),
+      environment_(device, memory_, queue, commands, descriptors_),
+      sky_(device, SceneFormat, RenderTexture::DepthFormat),
+      cube_(device, memory_, queue, commands, MakeCube(), L"Cube"),
+      sphere_(device, memory_, queue, commands, MakeSphere(), L"Sphere"),
+      vase_(device, memory_, queue, commands, descriptors_, mips_,
+            LoadModel(ExecutableFolder() / L"Assets" / L"vase.model")),
+      crate_(LoadTexture(queue, commands, L"crate.png")), floor_(LoadTexture(queue, commands, L"floor.png")),
+      white_(device, memory_, queue, commands, descriptors_, mips_, WhiteImage(), L"White Texture"),
+      gallery_(device, queue, commands, descriptors_),
+      uploads_(device, UploadBytesPerFrame, L"Upload Ring"), timer_(device, queue),
+      bloom_(device, descriptors_, width, height),
+      sceneColor_(CreateSceneColor(device, descriptors_, width, height)),
+      depth_(CreateSceneDepth(device, descriptors_, width, height)),
+      shadowMap_(device, descriptors_, {ShadowMapSize, ShadowMapSize, RenderTexture::Kind::Depth}, L"Shadow Map"),
+      load_(device),
+      scattered_(ScatterCrates(2000))
+{
+    memory_.LogUsage();
+}
+
+void SceneRenderer::Resize(UINT width, UINT height)
+{
+    bloom_ = Bloom(device_, descriptors_, width, height);
+    sceneColor_ = CreateSceneColor(device_, descriptors_, width, height);
+    depth_ = CreateSceneDepth(device_, descriptors_, width, height);
+}
+
+Texture SceneRenderer::LoadTexture(CommandQueue& queue, CommandContext& commands, const wchar_t* file)
+{
+    return {device_, memory_, queue, commands, descriptors_, mips_, LoadImageFile(file), file};
+}
+
+void SceneRenderer::ReloadTextures(CommandQueue& queue, CommandContext& commands, ReleaseQueue& releases)
+{
+    // 先に新しい画像を作る。読めなければ例外になり、古い画像のまま変わらない。
+    Texture crate = LoadTexture(queue, commands, L"crate.png");
+    Texture floor = LoadTexture(queue, commands, L"floor.png");
+    releases.Retire(std::exchange(crate_, std::move(crate)));
+    releases.Retire(std::exchange(floor_, std::move(floor)));
+    Log("画像の再読込  : ディスクリプタの空き {}個", descriptors_.FreeCount());
+    memory_.LogUsage();
+}
+
+void SceneRenderer::AddObjects(float seconds, const Float4x4& viewProjection, const Float3& cameraPosition,
+                               float pixelScale, ReleaseQueue& releases)
+{
+    // 1周しながら、互いの前と後ろを通る3つの立方体。
+    constexpr float turn = 2.0f * std::numbers::pi_v<float>;
+    for (const float start : {0.0f, turn / 3.0f, turn * 2.0f / 3.0f})
+    {
+        queue_.Add(cube_, crate_.View(),
+                   {.world = RotationX(seconds * 0.7f) * Translation({0.0f, 0.8f, 1.6f}) *
+                             RotationY(start + seconds * 0.5f)});
+    }
+
+    // 中央に1つ、奥に64個の壺。
+    vase_.AddTo(queue_, RotationY(seconds * 0.3f));
+    for (int i = 0; i < 64; ++i)
+    {
+        const float x = static_cast<float>(i % 8) * 2.0f - 7.0f;
+        const float z = static_cast<float>(i / 8) * 2.0f + 4.0f;
+        vase_.AddTo(queue_, RotationY(static_cast<float>(i)) * Translation({x, 0.0f, z}));
+    }
+
+    // 周りに浮かぶ、動かない箱。
+    for (const Float4x4& world : scattered_)
+    {
+        queue_.Add(cube_, crate_.View(), {.world = world});
+    }
+
+    // 縦に伸ばして傾けた球。法線の変換の間違いに、気づけるようにする。
+    queue_.Add(sphere_, floor_.View(),
+               {.world = Scaling({0.5f, 1.0f, 0.5f}) * RotationZ(0.5f) * RotationY(seconds) *
+                         Translation({2.8f, 0.7f, 0.0f}),
+                .uvScale = 2.0f,
+                .roughness = 0.2f});
+
+    // 材質の見本。奥の列が金属で、右へ行くほど粗い。
+    constexpr int columns = 7;
+    for (int i = 0; i < columns; ++i)
+    {
+        const float roughness = static_cast<float>(i) / static_cast<float>(columns - 1);
+        const float x = -8.6f + static_cast<float>(i) * 0.9f;
+        queue_.Add(sphere_, white_.View(),
+                   {.world = Scaling({0.4f, 0.4f, 0.4f}) * Translation({x, 0.4f, 0.0f}),
+                    .color = {0.55f, 0.03f, 0.03f, 1.0f},
+                    .roughness = roughness});
+        queue_.Add(sphere_, white_.View(),
+                   {.world = Scaling({0.4f, 0.4f, 0.4f}) * Translation({x, 1.3f, 0.6f}),
+                    .color = {1.0f, 0.77f, 0.34f, 1.0f}, // 金
+                    .metallic = 1.0f,
+                    .roughness = roughness});
+    }
+
+    gallery_.AddTo(queue_, cube_, viewProjection, cameraPosition, pixelScale,
+                   pictureLimitEnabled_ ? PictureTileLimit : Gallery::PoolTileCount, releases);
+
+    // 床。薄く広げた立方体で代用する。
+    queue_.Add(cube_, floor_.View(),
+               {.world = Scaling({100.0f, 0.1f, 100.0f}) * Translation({0.0f, -0.05f, 0.0f}), .uvScale = 20.0f});
+}
+
+void SceneRenderer::Render(FrameRing& ring, const SwapChain& swapChain, const Camera& camera, float seconds)
+{
+    const UINT frameIndex = ring.CurrentIndex();
+    ring.WaitForFreeSlot(); // この枠のメモリに書く前に、GPUが読み終わるのを待つ
+
+    const D3D12_VIEWPORT viewport{
+        .Width = static_cast<float>(swapChain.Width()),
+        .Height = static_cast<float>(swapChain.Height()),
+        .MinDepth = 0.0f,
+        .MaxDepth = 1.0f,
+    };
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(swapChain.Width()), static_cast<LONG>(swapChain.Height())};
+
+    constexpr float fovY = std::numbers::pi_v<float> / 3.0f; // 縦に60度
+    const Float4x4 viewProjection = camera.View() * Perspective(fovY, viewport.Width / viewport.Height, 0.1f);
+    const Float3 toLight = Normalize({0.5f, 0.8f, -0.6f});
+
+    uploads_.BeginFrame(frameIndex);
+    timer_.BeginFrame(frameIndex);
+    const D3D12_GPU_VIRTUAL_ADDRESS frame = uploads_.Write(FrameConstants{
+        .viewProjection = viewProjection,
+        .lightViewProjection = LightViewProjection(toLight, {0.0f, 4.0f, 0.0f}, 26.0f), // すべての箱を囲む球
+        .cameraPosition = camera.Position(),
+        .environmentPower = 1.0f,
+        .toLight = toLight,
+        .lightPower = 19.0f, // 6π。白い面が返す光は、πで割って約6になる
+    });
+
+    graph_.Clear();
+    queue_.Clear();
+    // 距離1にある長さ1の物が、画面で何画素になるか。
+    const float pixelScale = viewport.Height / (2.0f * std::tan(fovY / 2.0f));
+    AddObjects(seconds, viewProjection, camera.Position(), pixelScale, ring.Releases());
+    queue_.Prepare(uploads_, camera.Position());
+    drawCount_ = queue_.BatchCount() * 2; // 影とシーンで、1回ずつ
+
+    // パスと、読み書きするテクスチャを並べる。バリアは、ここから自動で決まる。
+    const RenderGraph::TextureId shadow = graph_.Use(shadowMap_);
+    const RenderGraph::TextureId depth = graph_.Use(depth_);
+    const RenderGraph::TextureId scene = graph_.Use(sceneColor_);
+    const RenderGraph::TextureId screen = graph_.Import(swapChain.CurrentBuffer(), Presentation, true);
+
+    if (loadAmount_ > 0)
+    {
+        graph_.AddPass("負荷", {},
+                       [this](ID3D12GraphicsCommandList* list) { load_.Record(list, loadKind_, loadAmount_); });
+    }
+
+    graph_.AddPass("影", {{shadow, DepthWrite}},
+                   [this, frame](ID3D12GraphicsCommandList* list)
+                   {
+                       const D3D12_CPU_DESCRIPTOR_HANDLE target = shadowMap_.Target();
+                       constexpr D3D12_VIEWPORT shadowViewport{
+                           .Width = ShadowMapSize, .Height = ShadowMapSize, .MaxDepth = 1.0f};
+                       constexpr D3D12_RECT shadowScissor{0, 0, ShadowMapSize, ShadowMapSize};
+                       list->OMSetRenderTargets(0, nullptr, FALSE, &target); // 色は描かない
+                       list->RSSetViewports(1, &shadowViewport);
+                       list->RSSetScissorRects(1, &shadowScissor);
+                       shadowMap_.Clear(list);
+                       meshes_.BeginShadow(list, frame);
+                       queue_.Submit(list, meshes_);
+                   });
+
+    graph_.StartList();
+    graph_.AddPass("シーン", {{shadow, PixelShaderRead}, {scene, RenderTarget}, {depth, DepthWrite}},
+                   [=, this, &camera](ID3D12GraphicsCommandList* list)
+                   {
+                       const D3D12_CPU_DESCRIPTOR_HANDLE target = sceneColor_.Target();
+                       const D3D12_CPU_DESCRIPTOR_HANDLE depthTarget = depth_.Target();
+                       list->OMSetRenderTargets(1, &target, FALSE, &depthTarget);
+                       list->RSSetViewports(1, &viewport);
+                       list->RSSetScissorRects(1, &scissor);
+                       sceneColor_.Clear(list);
+                       depth_.Clear(list);
+                       meshes_.Begin(list, frame, shadowMap_.View(), environment_.LightViews());
+                       queue_.Submit(list, meshes_);
+                       sky_.Draw(list, camera, fovY, viewport.Width / viewport.Height, environment_.SkyView(), toLight);
+                   });
+
+    graph_.StartList();
+    // 使わないときも加えておく。誰も読まなければ、Compileが省く。
+    const RenderGraph::TextureId bloom = bloom_.AddPasses(graph_, scene, sceneColor_.View());
+
+    const auto toneMap = [=, this, &swapChain](ID3D12GraphicsCommandList* list)
+    {
+        const D3D12_CPU_DESCRIPTOR_HANDLE target = swapChain.CurrentRenderTarget(); // 全体に描くので、消さなくてよい
+        list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        toneMapper_.Draw(list, sceneColor_.View(), bloomEnabled_ ? bloom_.View() : sceneColor_.View(),
+                         std::exp2(exposureStops_), bloomEnabled_ ? 0.08f : 0.0f);
+    };
+    if (bloomEnabled_)
+    {
+        graph_.AddPass("トーン", {{scene, PixelShaderRead}, {bloom, PixelShaderRead}, {screen, RenderTarget}}, toneMap);
+    }
+    else
+    {
+        graph_.AddPass("トーン", {{scene, PixelShaderRead}, {screen, RenderTarget}}, toneMap);
+    }
+    graph_.Compile(device_, timer_);
+
+    // ここから先は、共有する値を読むだけにする。
+    ring.BeginFrame(graph_.ListCount());
+    workers_.Run(graph_.ListCount(),
+                 [&](std::size_t index)
+                 {
+                     ring.Record(index,
+                                 [&](ID3D12GraphicsCommandList10* list)
+                                 {
+                                     // テーブルを使う前に、どのヒープの番地かを教える。設定は、リストごとに要る。
+                                     ID3D12DescriptorHeap* heap = descriptors_.Get();
+                                     list->SetDescriptorHeaps(1, &heap);
+                                     graph_.Record(index, list, timer_);
+                                 });
+                 });
+}

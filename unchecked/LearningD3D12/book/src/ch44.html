@@ -1,0 +1,473 @@
+<header>
+<h1>第44章 Dump Filesの導入</h1>
+<p class="lead">止まった瞬間のGPUを保存する設定を、完成させます。集める量を選べるようにし、アプリの状態と最近のログも、同じファイルに入れます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>起動の引数で、ダンプに集める情報の量を変えられます。</li>
+<li><code>.dxdmp</code>の中に、フレーム番号、カメラの位置、最近のログが入る設定になります。</li>
+<li>開発中、社内の試験、配布後で、どの設定を使うかを説明できます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch43.html">第43章</a>。最小の設定とコールバックの約束は、<a href="ch04.html">第4章</a>で説明しました。この章では繰り返しません。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1、2と完成コードの、DebugとRelease。単体テスト83個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。すべての設定を有効にした状態のGPU-Based Validationでも0件。設定ごとの負荷の計測</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>独自の情報が、実際の<code>.dxdmp</code>に入ること</strong>。GPUを止めないと、コールバックが呼ばれないためです。第45章の演習で確かめます</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 何を、どれだけ残すか</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第4章の設定で、<code>.dxdmp</code>はもう作られます。しかし、実際に調べる段になると足りません。</p>
+<ul>
+<li><strong>どの場面だったのか</strong>。GPUの状態だけでは、利用者が何をしていたか分かりません。</li>
+<li><strong>どのEXEだったのか</strong>。版が分からないと、シェーダーのPDBを選べません。</li>
+<li><strong>もっと詳しく知りたいとき</strong>。同じ問題を再現できるなら、多少遅くても詳しい記録がほしくなります。</li>
+</ul>
+
+<h3 id="sources">2.2 ダンプの中身の出どころ</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">ダンプに集まる情報</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="54" y="40" class="t">ランタイム</text>
+<text x="50" y="58" class="t">キュー、API</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="231" y="40" class="t">ドライバー</text>
+<text x="219" y="58" class="t">ウェーブ、資源</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="421" y="40" class="t">アプリ</text>
+<text x="409" y="58" class="t">状態、ログ</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="box" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="601" y="40" class="t">1つの</text>
+<text x="596" y="58" class="t">.dxdmp</text>
+</svg></div><figcaption>図44-1 3つの出どころがあります。アプリが決められるのは、2番目の量と、3番目の中身です。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>出どころ</th><th>量を決める方法</th></tr>
+<tr><td>ランタイム</td><td>常に入る。DREDを使っていれば、その記録も</td></tr>
+<tr><td>ドライバー</td><td><code>ConfigureDumpFile</code>の設定</td></tr>
+<tr><td>アプリ</td><td><code>AddBlobToDumpFile</code>。合計2MBまで <span class="tag">仕様</span></td></tr>
+</table></div>
+
+<h3 id="overhead">2.3 負荷の設定</h3>
+<div class="scroll"><table>
+<tr><th>設定</th><th>集める物 <span class="tag">仕様</span></th></tr>
+<tr><td><code>NO_OVERHEAD</code></td><td>負荷なしで分かる物。既定値</td></tr>
+<tr><td><code>MEDIUM_OVERHEAD</code>、<code>HIGH_OVERHEAD</code></td><td>ドライバーが決めた、より詳しい物</td></tr>
+<tr><td><code>SHADER_REGISTERS</code></td><td>止まったウェーブのレジスター</td></tr>
+<tr><td><code>RESOURCES</code></td><td>今あるリソースと、最近消したリソース</td></tr>
+<tr><td><code>EVENT_MARKERS</code></td><td>PIXの目印。どのパスを実行中だったか</td></tr>
+</table></div>
+<p>後の3つは、実行中に追跡が必要なので、仕様は「大きな負荷になりうる」と注意しています。中くらいと高い設定の中身は、公開されていません。APIで尋ねることもできません。 <span class="tag">仕様</span></p>
+
+<h3 id="markers">2.4 目印は、そのままでは届かない</h3>
+<p>PIXの目印は、普通はランタイムで止まり、ドライバーへ届きません。<code>EVENT_MARKERS</code>を付けるだけでは、中身が空になります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">目印の行き先</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="48" y="40" class="t">アプリ</text>
+<text x="33" y="58" class="t">BeginEvent</text>
+<path class="ar" marker-end="url(#a2)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="178" y="49" class="t">ランタイム</text>
+<path class="ar" marker-end="url(#a2)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="312" y="49" class="t">RETAILに変更</text>
+<path class="ar" marker-end="url(#a2)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="462" y="49" class="t">ドライバー</text>
+<path class="ar" marker-end="url(#a2)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="616" y="49" class="t">ダンプ</text>
+</svg></div><figcaption>図44-2 既定では、ドライバーの手前で止まります。</figcaption></figure>
+<p>そこで、<code>SetUserDefinedAnnotationMode</code>でドライバーまで届けます。設定は、<strong>その後に作ったオブジェクト</strong>だけに効きます。 <span class="tag">仕様</span> デバイスを作った直後に呼ぶ必要があります。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td><code>ConfigureDumpFile</code>、<code>SetUserDefinedAnnotationMode</code>、<code>AddBlobToDumpFile</code></td></tr>
+<tr><td>ランタイムとドライバー</td><td>ドライバーが、設定に応じて実行中の記録を増やす。止まったら、ランタイムがコールバックを呼ぶ</td></tr>
+<tr><td>GPU</td><td>設定によっては、進み具合を書く命令などが増える</td></tr>
+<tr><td>観測</td><td>PIXの「Application Blobs」と「File Details」</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch43</code>を<code>code\ch44</code>へ複製して始めます。次の191個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない191個のファイルの全文</summary>
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 集める量を選ぶ</h3>
+<p><code>CrashReport.cpp</code>が長くなったので、ダンプの準備を<code>DumpFile</code>へ分けます。設定の読み取りは<code>DumpOptions</code>に置き、テストします。</p>
+<!--code step1/DumpOptions.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<h4>引数で選ぶ</h4>
+<p>使い方は、<code>Renderer.exe dump=medium</code>のようにします。組み合わせもできます。作り直さずに変えられるので、再現できた利用者のPCで、1回だけ詳しく記録するといった使い方ができます。</p>
+<h4>対応していない設定を外す</h4>
+<p>筆者の環境の答えは<code>0x6F</code>で、<code>SHADER_REGISTERS</code>だけがありません。頼んだ設定と、実際に使う設定の両方をログに書きます。</p>
+<p>「レジスターを頼んだのに、ダンプに入っていない」という勘違いを防ぐためです。レジスターが見たいときは、<code>HIGH_OVERHEAD</code>を試します。含まれるかどうかは、第45章で確かめます。</p>
+<h4>テストでも、同じヘッダーを使う</h4>
+<p>新しい設定の名前は、Windows SDKのヘッダーにはまだありません。テストのプロジェクトにも、Agility SDKの参照を足しました。</p>
+
+<h3 id="step2">3.2 ステップ2: アプリの状態を入れる</h3>
+<!--code step2/CrashContext.h-->
+<!--code step2/CrashContext.cpp-->
+<!--code step2/Log.h-->
+<!--code step2/Log.cpp-->
+<!--code step2/DumpFile.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/Tests/CrashContextTests.cpp-->
+<!--code step2/Tests/Tests.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<h4>毎フレーム、写しておく</h4>
+<p>コールバックは、別のスレッドで、いつ呼ばれるか分かりません。その時点でカメラなどを読みに行くと、書き換え中の値を読むおそれがあります。</p>
+<p>そこで、フレームの初めに小さな構造体へ写しておき、コールバックでは写しだけを読みます。</p>
+<h4>コールバックでしないこと</h4>
+<div class="scroll"><table>
+<tr><th>避けること</th><th>理由</th></tr>
+<tr><td>デバイスやほかのD3D12のAPIを呼ぶ</td><td>使えるのは、<code>AddBlobToDumpFile</code>と<code>GetDeviceErrorCode</code>だけ <span class="tag">仕様</span></td></tr>
+<tr><td>EXEの番号を、その場で調べる</td><td>モジュールを調べるAPIは、OS全体のロックを使うことがある。起動時に求めておく</td></tr>
+<tr><td>例外を外へ出す</td><td>呼び出し元はランタイム。独自の情報が欠けても、ダンプ自体は残す</td></tr>
+</table></div>
+<h4>EXEの番号</h4>
+<p>作成時刻と大きさをつないだ値です。シンボルサーバーが、EXEを探すときに使う値と同じ形です。第47章で、PDBを探す鍵として使います。</p>
+<h4>入れない物</h4>
+<p>利用者の名前、フォルダーの場所、開いたファイルの名前は、状態に入れていません。</p>
+<p>ただし、この章のログには、EXEの場所が1行目に入っています。フォルダー名に利用者の名前が含まれることがあります。自分のPCで使う間は問題ありません。外へ送る前に取り除く処理は、第47章で作ります。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-log">4.1 設定を確かめる</h3>
+<p>Releaseを、<code>dump=resources dump=registers dump=markers</code>を付けて起動します。筆者の結果です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>行</th><th>内容</th></tr>
+<tr><td>ダンプの設定</td><td><code>no+resources+markers（希望 no+registers+resources+markers）</code></td></tr>
+<tr><td>ダンプの目印</td><td>ドライバーにも伝える</td></tr>
+</table></div>
+<p>あなたの環境で使えた設定: <input aria-label="設定" data-save="i1"></p>
+
+<h3 id="observe-cost">4.2 設定ごとの負荷</h3>
+<p>第4章で「後の章で測る」とした値です。ReleaseをGPUの周波数を固定して動かし、3,000枚を3〜4回ずつ測りました。中央値の範囲です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>CPU</th><th>GPU</th></tr>
+<tr><td><code>NO</code></td><td>0.40〜0.45ミリ秒</td><td>0.80〜0.81ミリ秒</td></tr>
+<tr><td><code>MEDIUM</code></td><td>0.39〜0.45</td><td>0.80〜0.81</td></tr>
+<tr><td><code>HIGH</code></td><td><strong>0.46〜0.51</strong></td><td>0.80〜0.81</td></tr>
+<tr><td><code>RESOURCES</code></td><td>0.40〜0.45</td><td>0.80〜0.81</td></tr>
+<tr><td><code>EVENT_MARKERS</code></td><td>0.41〜0.46</td><td>0.80〜0.81</td></tr>
+</table></div>
+<p><code>HIGH</code>だけが、同じ回の<code>NO</code>より、いつも約0.06ミリ秒長くなりました。CPU側で、記録する仕事が増えています。GPU時間の差は、見えませんでした。</p>
+<p>本書のフレームは、描画とディスパッチの数が少なめです。大きなゲームでは、差が広がるはずです。 <span class="tag">測定からの推測</span></p>
+<div class="scroll"><table>
+<tr><th>設定</th><th>あなたのCPU時間</th><th>あなたのGPU時間</th></tr>
+<tr><td>NO</td><td><input aria-label="CPU" data-save="i2"></td><td><input aria-label="GPU" data-save="i3"></td></tr>
+<tr><td>HIGH</td><td><input aria-label="CPU" data-save="i4"></td><td><input aria-label="GPU" data-save="i5"></td></tr>
+</table></div>
+
+<h3 id="observe-context">4.3 入る情報を、先に見る</h3>
+<p><code>CrashContextTests</code>の<code>WritesReadableJson</code>で、<code>DescribeContext</code>の戻り値をデバッガーで見てください。ダンプに入る文字と同じ物です。TDRを起こさなくても、中身の確認はできます。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p>GPUは止まりません。</p>
+
+<h3 id="break-late">5.1 目印の設定を遅らせる</h3>
+<p><code>SetUserDefinedAnnotationMode</code>を、<code>SceneRenderer</code>を作った後に呼ぶと、エラーは出ません。先に作ったコマンドリストの目印が、届かないだけです。設定の順番の誤りは、ダンプを開くまで気付けません。</p>
+
+<h3 id="break-outside">5.2 コールバックの外で情報を足す</h3>
+<p><code>StartDumpFile</code>の最後で、<code>dump-&gt;AddBlobToDumpFile("x", 1, 1)</code>を呼び、戻り値をログに書きます。仕様では<code>E_FAIL</code>になります。あなたの結果: <input aria-label="値" data-save="i6"></p>
+
+<h3 id="break-json">5.3 名前に引用符を入れる</h3>
+<p><code>DescribeContext</code>に渡すEXEの番号を、<code>A"B</code>に変えてテストを動かします。JSONとして読めなくなります。利用者が決める文字を入れるようになったら、引用符などを逃がす処理が必要です。今は数字だけなので、入れていません。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 階層は、上下ではなく種類</summary>
+<p><code>Tier 1</code>は、<code>MEDIUM</code>か<code>HIGH</code>だけに対応する段階です。<code>Tier 2</code>は、<code>NO_OVERHEAD</code>と、個別の設定にも対応します。</p>
+<p>普通の機能の階層と違い、数字は速さを表していません。仕様も、ほかの機能の階層とは意味が違うと断っています。 <span class="tag">仕様</span> だから、階層の数字で分岐せず、<code>DumpFileDriverOptionsMask</code>のビットを見ます。</p>
+<p>Microsoftの対応表では、NVIDIAは<strong>Turing以降、ドライバーR620以降</strong>で、3段階の負荷設定に対応します。 <span class="tag">仕様</span></p>
+<div class="scroll"><table>
+<tr><th>世代</th><th>3段階の負荷設定</th><th>本書での確認</th></tr>
+<tr><td>Turing</td><td>対応</td><td>なし</td></tr>
+<tr><td>Ampere</td><td>対応</td><td><code>0x6F</code>。目印とリソースにも対応 <span class="tag">測定</span></td></tr>
+<tr><td>Ada</td><td>対応</td><td>なし</td></tr>
+<tr><td>Blackwell</td><td>対応</td><td>なし</td></tr>
+</table></div>
+<p>個別の設定が、世代ごとにどう違うかは公開されていません。 <span class="tag">要確認</span> 自分のGPUの値で判断してください。</p>
+</details>
+
+<details class="deep"><summary>6.2 なぜ「負荷」で分けたのか</summary>
+<p>ドライバーが集める物は、会社と世代で違います。「ウェーブの番号」「ディスクリプタの履歴」のように項目で選ばせると、新しいGPUが出るたびにAPIを変えることになります。</p>
+<p>負荷で選ぶ形なら、アプリは「毎秒何枚までなら落ちてよいか」だけを決めればよくなります。代わりに、<strong>何が入るかは、開いてみるまで分かりません</strong>。</p>
+<p>個別の3つの設定は、その欠点を補うためにあります。複数の負荷を指定すると、高いほうが使われます。</p>
+</details>
+
+<details class="deep"><summary>6.3 場面ごとの設定</summary>
+<div class="scroll"><table>
+<tr><th>場面</th><th>設定</th><th>理由</th></tr>
+<tr><td>毎日の開発</td><td><code>NO</code>＋目印、DRED</td><td>負荷がほぼなく、パスの名前が分かる</td></tr>
+<tr><td>再現できる問題を調べる</td><td><code>HIGH</code>＋リソース＋目印</td><td>遅くてもよい。1回で多く集める</td></tr>
+<tr><td>社内の試験</td><td><code>MEDIUM</code>＋目印</td><td>長時間でも、動作を大きく変えない</td></tr>
+<tr><td>配布後</td><td><code>NO</code></td><td>利用者への影響を出さない</td></tr>
+</table></div>
+<p>負荷を上げると、処理のタイミングも変わります。<code>HIGH</code>では再現しなくなる問題もありえます。その場合は、<code>NO</code>で集めたダンプを何個も比べます。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>構造体を、そのままバイト列で入れる</td><td>小さい。変換がいらない</td><td>版が変わると読めない。PIXで開いても、人が読めない</td></tr>
+<tr><td>コールバックの中で、画面を保存する</td><td>場面が一目で分かる</td><td>使えないAPIが必要。個人の情報が写ることもある</td></tr>
+<tr><td>ログの全部を入れる</td><td>情報が多い</td><td>長時間動かすと、2MBを超える。原因は、最後の部分にあることが多い</td></tr>
+<tr><td><code>RetainDumpFile</code>を呼ばず、終了のコールバックで写す</td><td>ファイルが残らない</td><td>写す前にアプリが落ちると、失われる</td></tr>
+</table></div>
+<p>16KBは、本書のログで約200行分です。起動時の情報と、直前の操作の両方が、普通は入ります。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが83個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>自分の環境で使える設定が分かった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>引数を変えると、ログの「ダンプの設定」が変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>目印の設定を、最初に呼ぶ理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>コールバックの中で、してはいけないことを3つ言える</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td><code>ConfigureDumpFile</code>が失敗する</td><td>値の組み合わせの誤り</td><td><code>DescribeOptions</code>の出力。0を渡していないか</td></tr>
+<tr><td>「使えません。Windowsの更新が必要です」</td><td>OSが古い</td><td>第1章の準備の表</td></tr>
+<tr><td>目印が「非対応」</td><td>ドライバーが古い</td><td>起動時のログの、ドライバーの版</td></tr>
+<tr><td>テストで、設定の名前が見つからない</td><td>Agility SDKの参照がない</td><td><code>Tests.vcxproj</code>の<code>PackageReference</code></td></tr>
+<tr><td>ダンプに独自の情報がない</td><td>2MBを超えたか、コールバックの外で呼んだ</td><td>ログの「独自の情報を入れられません」</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>ダンプには、ランタイム、ドライバー、アプリの3つの情報が集まります。</li>
+<li>集める量は負荷で選びます。中身はドライバーが決めるので、対応のビットと実物で確かめます。</li>
+<li>目印は、最初に設定しないとドライバーへ届きません。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>準備が整いました。第45章では、無限ループのシェーダーを動かし、<code>.dxdmp</code>をPIXで開いて、原因の行までたどります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12GpuDumps.html">D3D12: DirectX Dump Files</a>、<a href="https://microsoft.github.io/DirectX-Specs/d3d/D3D12PIXMarkers.html">D3D12: PIX Markers</a>（DirectX-Specs）</li>
+<li><a href="https://learn.microsoft.com/windows/pix/directx-dump-files/overview">DirectX Dump Files</a>、<a href="https://learn.microsoft.com/windows/pix/directx-dump-files/generate-dump-files">Generate DirectX Dump Files</a>（Microsoft Learn）</li>
+<li><a href="https://devblogs.microsoft.com/directx/directx-dump-files-are-now-released/">DirectX Dump Files are now ready for your retail games</a>（DirectX Developer Blog）: ドライバーの対応表</li>
+</ul>

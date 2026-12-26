@@ -1,0 +1,40 @@
+#pragma once
+
+#include "CommandQueue.h"
+#include "Device.h"
+#include "Window.h"
+
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <array>
+
+// ウィンドウに見せる絵の置き場所。数枚のバックバッファーを順番に使う。
+// queueとwindowより後に作り、先に壊す。
+class SwapChain
+{
+public:
+    static constexpr UINT BufferCount = 3;
+    static constexpr DXGI_FORMAT Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+
+    SwapChain(const Device& device, CommandQueue& queue, const Window& window);
+    ~SwapChain();
+
+    SwapChain(const SwapChain&) = delete;
+    SwapChain& operator=(const SwapChain&) = delete;
+
+    // 次に描くバックバッファーの番号。Presentを呼ぶたびに変わる。
+    UINT CurrentIndex() const { return swapChain_->GetCurrentBackBufferIndex(); }
+    ID3D12Resource* CurrentBuffer() const { return buffers_[CurrentIndex()].Get(); }
+
+    // 描いた絵を、画面の更新に合わせて見せる。
+    void Present();
+
+private:
+    const Device& device_;
+    CommandQueue& queue_;
+    Microsoft::WRL::ComPtr<IDXGISwapChain4> swapChain_;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, BufferCount> buffers_;
+};

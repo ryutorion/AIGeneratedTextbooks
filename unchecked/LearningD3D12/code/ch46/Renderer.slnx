@@ -1,0 +1,13 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="../external/External.vcxproj">
+    <BuildType Project="Release" />
+  </Project>
+  <Project Path="Converter/Converter.vcxproj">
+    <BuildType Project="Release" />
+  </Project>
+  <Project Path="Renderer.vcxproj" />
+  <Project Path="Tests/Tests.vcxproj" />
+</Solution>

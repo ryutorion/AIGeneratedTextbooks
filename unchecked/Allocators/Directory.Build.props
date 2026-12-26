@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  すべてのプロジェクトで、プロジェクトファイルより先に読み込まれる設定。
+  vcpkg のマニフェストモードと AddressSanitizer の切り替えを行う。
+-->
+<Project>
+  <PropertyGroup Label="vcpkg">
+    <!-- 環境変数 VCPKG_ROOT があればそれを、なければ Visual Studio 同梱の vcpkg を使う -->
+    <VcpkgRoot Condition="'$(VcpkgRoot)' == '' and '$(VCPKG_ROOT)' != ''">$(VCPKG_ROOT)</VcpkgRoot>
+    <VcpkgRoot Condition="'$(VcpkgRoot)' == ''">$(VsInstallRoot)\VC\vcpkg</VcpkgRoot>
+    <VcpkgRoot>$([MSBuild]::EnsureTrailingSlash('$(VcpkgRoot)'))</VcpkgRoot>
+    <!-- vcpkg.json に従ってライブラリをインストールする -->
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <!-- 「vcpkg integrate install」によるユーザー全体の設定と二重に読み込まないようにする -->
+    <VCPkgLocalAppDataDisabled>true</VCPkgLocalAppDataDisabled>
+  </PropertyGroup>
+
+  <PropertyGroup Label="AddressSanitizer">
+    <!-- msbuild /p:GmemAsan=true で AddressSanitizer を有効にする -->
+    <EnableASAN Condition="'$(GmemAsan)' == 'true'">true</EnableASAN>
+  </PropertyGroup>
+
+  <Import Project="$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.props"
+          Condition="Exists('$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.props')" />
+</Project>

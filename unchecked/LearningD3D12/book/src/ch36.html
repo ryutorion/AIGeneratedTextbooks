@@ -1,0 +1,398 @@
+<header>
+<h1>第36章 GACLとビルド工程</h1>
+<p class="lead">絵をBC7に変えて、VRAMを1,025MBから256MBに減らします。さらにGACLで並べ替えてからZstdで縮め、ディスク上では161MBにします。最初の大きさの、およそ6分の1です。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>ビルドするだけで、48枚の絵がBC7に変わり、3つの方法で圧縮されます。</li>
+<li>GPUが圧縮したまま読める形式と、読む前に展開する形式の違いを説明できます。</li>
+<li>小さくしたときに失った品質を、数値で比べられます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch35.html">第35章</a>（圧縮とGPU展開）、<a href="ch16.html">第16章</a>（テクスチャ）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト61個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。GDeflateとGACL＋Zstdは、GPU-Based Validationでも0件。CPU展開とGPU展開の画面は、1画素も違わなかった</td></tr>
+</table></div>
+<div class="note"><p>この章から、変換ツールだけが外部のソフトウェアを使います。<code>code\external</code>に、版と入手先を書いたREADME.mdがあります。Renderer.exeには含まれません。</p></div>
+
+<h2 id="concept">2. 概念: 2種類の圧縮を重ねる</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>前章の圧縮は、読み込むときに展開します。VRAMの中では、1画素が4バイトのままです。VRAMの使用量も、描画中に読む量も減りません。GPUが<strong>展開しないまま読める形式</strong>が要ります。</p>
+
+<h3 id="block">2.2 ブロック圧縮（BCn）のしくみ</h3>
+<p>テクスチャの読み取りでは、どの画素から読むかが前もって分かりません。そこで<strong>ブロック圧縮</strong>は、4×4画素を、決まった大きさのデータに変えます。大きさが同じなら、位置は掛け算で求まります。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 170" role="img" aria-labelledby="f1t"><title id="f1t">4×4画素を、2つの色と番号で表すBC1</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="10" y="20" class="t">元の16画素（64バイト）</text><rect class="hot" x="10" y="32" width="60" height="30"/><rect class="box" x="70" y="32" width="60" height="30"/><rect class="hot" x="10" y="62" width="60" height="30"/><rect class="box" x="70" y="62" width="60" height="30"/><path class="ar" marker-end="url(#a1)" d="M150 62H220"/><text x="240" y="20" class="t">BC1のブロック（8バイト）</text><rect class="hot" x="240" y="32" width="80" height="34"/><rect class="box" x="320" y="32" width="80" height="34"/><rect class="bad" x="400" y="32" width="180" height="34"/><text x="256" y="54" class="t">端の色A</text><text x="336" y="54" class="t">端の色B</text><text x="416" y="54" class="t">番号 2ビット×16</text><text x="240" y="100" class="t">番号0→A　番号1→B　番号2→Aに近い中間　番号3→Bに近い中間</text><text x="10" y="140" class="t">4×4画素の色が1本の直線に並ぶなら、きれいに表せます。3色以上が混ざると、ずれます。</text>
+</svg></div><figcaption>図36-1 16画素を8バイトに収めます。色は2色とその中間から選びます。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>形式</th><th>1ブロック</th><th>1画素あたり</th><th>向いている物</th></tr>
+<tr><td>RGBA8</td><td>（1画素ごと）</td><td>4バイト</td><td>描画先、とても小さい絵</td></tr>
+<tr><td>BC1</td><td>8バイト</td><td>0.5バイト</td><td>不透明な色。軽さを優先する場合</td></tr>
+<tr><td>BC5</td><td>16バイト</td><td>1バイト</td><td>法線の2成分</td></tr>
+<tr><td>BC6H</td><td>16バイト</td><td>1バイト</td><td>HDRの色</td></tr>
+<tr><td>BC7</td><td>16バイト</td><td>1バイト</td><td>色と不透明度。品質を優先する場合</td></tr>
+</table></div>
+<p>BC7には8つの<strong>モード</strong>があり、ブロックごとに選べます。直線を2本や3本に増やすモードや、不透明度を別に扱うモードです。 <span class="tag">仕様</span> モードを選ぶのは変換ツールの仕事なので、変換には時間がかかります。</p>
+
+<h3 id="gacl">2.3 なぜ並べ替えると縮むのか</h3>
+<p>BC7のデータも、まだ少し縮みます。しかし、16バイトの中には色、番号、モードが混ざっています。隣のバイトとの関係が薄く、Zstdは同じ並びを見つけられません。</p>
+<p><strong>GACL</strong>（Game Asset Conditioning Library）は、似た役割のビットを集め直してからZstdに渡します。この並べ替えを<strong>シャッフル</strong>と呼びます。情報は失いません。読み込むときは、DirectStorageがGPUで元に戻します。 <span class="tag">仕様</span></p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 120" role="img" aria-labelledby="f2t"><title id="f2t">ブロックごとの並びと、役割ごとの並び</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="10" y="28" class="t">元</text><rect class="hot" x="60" y="10" width="70" height="28"/><rect class="box" x="130" y="10" width="70" height="28"/><rect class="hot" x="200" y="10" width="70" height="28"/><rect class="box" x="270" y="10" width="70" height="28"/><rect class="hot" x="340" y="10" width="70" height="28"/><rect class="box" x="410" y="10" width="70" height="28"/><text x="80" y="29" class="t">色1</text><text x="146" y="29" class="t">番号1</text><text x="220" y="29" class="t">色2</text><text x="286" y="29" class="t">番号2</text><text x="360" y="29" class="t">色3</text><text x="426" y="29" class="t">番号3</text><path class="ar" marker-end="url(#a2)" d="M270 42V72"/><text x="10" y="98" class="t">後</text><rect class="hot" x="60" y="80" width="210" height="28"/><rect class="box" x="270" y="80" width="210" height="28"/><text x="110" y="99" class="t">色1　色2　色3</text><text x="310" y="99" class="t">番号1　番号2　番号3</text>
+</svg></div><figcaption>図36-2 色は色どうし、番号は番号どうしで集まると、似た値が続きます。</figcaption></figure>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>テクスチャの形式をBC7にする。要求に<code>GaclTransformType</code>を書く</td></tr>
+<tr><td>ランタイムとドライバー</td><td>Zstdを展開し、並べ替えを戻し、ブロックのままテクスチャに写す</td></tr>
+<tr><td>GPU</td><td>テクスチャユニットが、読む画素のブロックだけを、読むたびに展開する</td></tr>
+<tr><td>観測</td><td>「絵の読み込み」の大きさ。ファイルの合計。<code>Converter.exe compare</code>の表</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch35</code>を<code>code\ch36</code>へ複製して始めます。次の132個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない132個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/ResidencyPlan.cpp-->
+<!--code step1/ResidencyPlan.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/ResidencyPlanTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+<!--code step1/main.cpp-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: ビルドの途中で変換する</h3>
+<p>変換の工程は、次の順です。どの段階も、まだないファイルだけを作ります。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f3t"><title id="f3t">絵の変換の工程</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="42" y="40" class="t">絵を描く</text>
+<text x="42" y="58" class="t">ミップも</text>
+<path class="ar" marker-end="url(#a3)" d="M124 44H148"/>
+<rect class="box" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="185" y="40" class="t">texconv</text>
+<text x="180" y="58" class="t">BC7に変換</text>
+<path class="ar" marker-end="url(#a3)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="337" y="40" class="t">GACL</text>
+<text x="326" y="58" class="t">並べ替え</text>
+<path class="ar" marker-end="url(#a3)" d="M408 44H432"/>
+<rect class="box" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="479" y="40" class="t">Zstd</text>
+<text x="464" y="58" class="t">256KBずつ</text>
+<path class="ar" marker-end="url(#a3)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="598" y="40" class="t">展開して照合</text>
+<text x="598" y="58" class="t">一致なら保存</text>
+</svg></div><figcaption>図36-3 左の3つは一度だけ。右の圧縮は、3つの方法で別々に行います。</figcaption></figure>
+<p>まず、外部のソースコードを1つのライブラリにします。</p>
+<!--code step1/Renderer.slnx-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Renderer.vcxproj-->
+<p>変換ツールは、DebugのビルドでもReleaseでビルドします。圧縮の計算はとても重く、Debugでは待ちきれないからです。<code>external</code>の<code>External.vcxproj</code>は、付属のコードにあります。</p>
+<p>次に、形式ごとの「単位」をファイルに持ち込みます。<code>rowCount</code>は、画素の行ではなく、ブロックの行を数えます。</p>
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/PackedTexture.h-->
+<p>最後に、変換と圧縮です。</p>
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/main.cpp-->
+<p>48枚で、900MB近いファイルが増えます。筆者の環境では、初回のビルドに約50秒かかりました。 <span class="tag">測定</span></p>
+<h4>2×2画素の段も、1ブロック使う</h4>
+<p>ミップの最後の2段は、4画素より小さくなります。それでも、ブロックは1つ要ります。<code>CopyTextureRegion</code>で写すときは、大きさを4の倍数に切り上げて指定します。<code>GetCopyableFootprints</code>が返す値と同じ形です。 <span class="tag">仕様</span></p>
+<h4>展開した後の大きさを、必ず照合する</h4>
+<p>並べ替えたデータには、小さな見出しが付きます。この章の1,056個の範囲では、どれも元の大きさを超えませんでした。 <span class="tag">測定</span> もし超えたら、変換ツールがエラーで止まります。大きさの合わないデータを、GPUに渡さないためです。</p>
+
+<h3 id="step2">3.2 ステップ2: GACLのファイルを読む</h3>
+<!--code step2/DirectStorageLoader.cpp-->
+<!--code step2/Gallery.cpp-->
+<!--code step2/DebugLayer.cpp-->
+<p>キューを作るときに<code>UsesGaclShuffleTransform</code>を宣言し、要求ごとに<code>GaclTransformType</code>を書きます。宣言すると、戻すためのVRAMが追加で使われます。使わないキューでは、宣言しません。 <span class="tag">仕様</span></p>
+<h4>除外した警告</h4>
+<p>GACLの要求ごとに、警告（ID=1328）が1件ずつ出ました。DirectStorageの内部が、古い関数でバッファーを作っているためです。本書のコードは、その関数を使っていません。そこで、この番号だけを除きました。ほかの警告は、これまでどおり数えます。</p>
+
+<h3 id="step3">3.3 ステップ3: 品質を測る道具</h3>
+<!--code step3/ImageQuality.h-->
+<!--code step3/ImageQuality.cpp-->
+<!--code step3/Tests/ImageQualityTests.cpp-->
+<!--code step3/Tests/Tests.vcxproj-->
+<!--code step3/Converter/PackTexture.h-->
+<!--code step3/Converter/PackTexture.cpp-->
+<!--code step3/Converter/CompareFormats.h-->
+<!--code step3/Converter/CompareFormats.cpp-->
+<!--code step3/Converter/main.cpp-->
+<!--code step3/Converter/Converter.vcxproj-->
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-load">4.1 大きさと時間</h3>
+<p>RTX 3080 Ti、ドライバー621.47、DirectStorage 1.4.0で、5回ずつ測りました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>ディスク上の大きさ</th><th>読み込み時間</th><th>CPU時間</th></tr>
+<tr><td><code>ReadFile</code>（圧縮なし）</td><td>256MB</td><td>46〜62ミリ秒</td><td>0〜31ミリ秒</td></tr>
+<tr><td>DirectStorage（圧縮なし）</td><td>256MB</td><td>43〜56ミリ秒</td><td>0〜62ミリ秒</td></tr>
+<tr><td>GDeflate、GPU</td><td>223MB</td><td>44〜55ミリ秒</td><td>0〜31ミリ秒</td></tr>
+<tr><td>GDeflate、CPU</td><td>223MB</td><td>80〜97ミリ秒</td><td>1,734〜1,875ミリ秒</td></tr>
+<tr><td>Zstd、GPU</td><td>208MB</td><td>100〜126ミリ秒</td><td>0〜94ミリ秒</td></tr>
+<tr><td>Zstd、CPU</td><td>208MB</td><td>40〜53ミリ秒</td><td>359〜625ミリ秒</td></tr>
+<tr><td><strong>GACL＋Zstd、GPU</strong></td><td><strong>161MB</strong></td><td>74〜103ミリ秒</td><td>0〜62ミリ秒</td></tr>
+<tr><td>GACL＋Zstd、CPU</td><td><strong>161MB</strong></td><td>38〜59ミリ秒</td><td>422〜1,094ミリ秒</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 222" role="img" aria-labelledby="f4t"><title id="f4t">48枚の、ディスク上の大きさ</title>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">第34章 RGBA8</text><rect class="hot" x="102" y="14" width="478.2" height="24"/><text x="588" y="30" class="t">1025MB</text>
+<text x="8" y="64" class="t">第35章 Zstd</text><rect class="hot" x="102" y="48" width="127.4" height="24"/><text x="237" y="64" class="t">273MB</text>
+<text x="8" y="98" class="t">BC7</text><rect class="hot" x="102" y="82" width="119.4" height="24"/><text x="229" y="98" class="t">256MB</text>
+<text x="8" y="132" class="t">BC7 GDeflate</text><rect class="hot" x="102" y="116" width="104.0" height="24"/><text x="214" y="132" class="t">223MB</text>
+<text x="8" y="166" class="t">BC7 Zstd</text><rect class="hot" x="102" y="150" width="97.0" height="24"/><text x="207" y="166" class="t">208MB</text>
+<text x="8" y="200" class="t">BC7 GACL Zstd</text><rect class="hot" x="102" y="184" width="75.1" height="24"/><text x="185" y="200" class="t">161MB</text>
+</svg></div><figcaption>図36-4 どれも画質はBC7と同じです。並べ替えだけで、Zstdより2割以上減りました。</figcaption></figure>
+<ul>
+<li>時間がいちばん減ったのは、BC7に変えたことの効果です。読む量も、写す量も4分の1になりました。</li>
+<li>256MBでは、圧縮なしでも約45ミリ秒です。この環境の速いディスクでは、圧縮しても速くなりませんでした。利点は、配布サイズです。</li>
+<li>GACLを加えると、ZstdのGPU展開は速くなりました。並べ替えを戻す手間より、展開するデータが減った効果のほうが大きかったようです。 <span class="tag">測定からの推測</span></li>
+<li>「CPU」と書いた行でも、並べ替えを戻す計算はGPUで動きます。 <span class="tag">仕様</span></li>
+</ul>
+<p>CPU時間は、約16ミリ秒の刻みでしか測れません。小さい値の差は、読み取らないでください。</p>
+
+<h3 id="observe-quality">4.2 品質</h3>
+<p>開発者用のコマンドプロンプトで、次を実行します。約40秒かかります。</p>
+<pre class="out"><code>cd code\ch36
+Converter\bin\Release\Converter.exe compare %TEMP%\compare ..\external\texconv\texconv.exe</code></pre>
+<div class="scroll"><table>
+<tr><th>方法</th><th>VRAM</th><th>ディスク</th><th>PSNR（平均）</th><th>あなたの結果</th></tr>
+<tr><td>RGBA8</td><td>16.00MB</td><td>4.45MB</td><td>無限大</td><td><input aria-label="RGBA8" data-save="i1"></td></tr>
+<tr><td>BC1</td><td>2.00MB</td><td>1.08MB</td><td>41.6dB</td><td><input aria-label="BC1" data-save="i2"></td></tr>
+<tr><td>BC7</td><td>4.00MB</td><td>2.50MB</td><td>53.3dB</td><td><input aria-label="BC7" data-save="i3"></td></tr>
+<tr><td>BC7＋BLER 25%</td><td>4.00MB</td><td>2.15MB</td><td>48.4dB</td><td><input aria-label="BLER25" data-save="i4"></td></tr>
+<tr><td>BC7＋BLER 50%</td><td>4.00MB</td><td>1.92MB</td><td>46.3dB</td><td><input aria-label="BLER50" data-save="i5"></td></tr>
+</table></div>
+<p>4枚の、いちばん大きい段だけの平均です。 <span class="tag">測定</span> 意味は、深掘りで説明します。</p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-linear">5.1 色の形式をsRGBから外す</h3>
+<p><code>Converter\main.cpp</code>で、変換先の<code>BC7_UNORM_SRGB</code>を<code>BC7_UNORM</code>に変えてみます。<code>FormatName</code>が「texconvに渡せない形式です」で止まり、ビルドのエラー一覧に載ります。知らない形式を黙って通さないことが、ここでの守りです。試した後は、必ず戻してください。この実験では、先に<code>code\pictures\00.bc7</code>を消す必要があります。すでにあるファイルは、作り直されないからです。</p>
+
+<h3 id="break-size">5.2 切り上げを忘れる</h3>
+<p><code>TextureUpload.cpp</code>の<code>align</code>を外し、<code>mip.width</code>をそのまま使います。2×2の段で、デバッグレイヤーが、ブロックの大きさに合わない指定を報告するはずです。 <span class="tag no">未確認</span> エラーのIDと文は、ここに記録してください: <input aria-label="切り上げを外したときの報告" data-save="i6"></p>
+
+<h3 id="break-shuffle">5.3 並べ替えの指定を忘れる</h3>
+<div class="warn"><p>頭の中だけで考えてください。壊れた入力をGPUに渡す実験は、本書では行いません。</p></div>
+<p><code>GaclTransformType</code>を書き忘れると、Zstdの展開は成功します。しかし、テクスチャには並べ替えたままの値が入ります。エラーは出ず、絵だけが崩れます。圧縮の方法を、範囲ごとにファイルへ書くのは、この間違いを防ぐためです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 可逆と非可逆を、品質で比べる</summary>
+<p><strong>PSNR</strong>は、画素の差の2乗を平均し、対数にした値です。単位はデシベルで、大きいほど元に近くなります。GACLとZstdは可逆なので、PSNRは変わりません。BC1とBC7は非可逆なので、下がります。</p>
+<p>筆者の絵では、BC1とBC7に12dB近い差が付きました。差の2乗の平均では、約15倍です。代わりに、BC1はVRAMが半分で済みます。</p>
+<p>GACLには、<strong>BLER</strong>という非可逆の処理もあります。見た目の近いブロックを、同じ内容にそろえます。同じ並びが増えるので、Zstdがよく縮めます。</p>
+<ul>
+<li>25%をそろえると、ディスクは14%減り、PSNRは約5dB下がりました。</li>
+<li>50%では23%減り、約7dB下がりました。</li>
+</ul>
+<p>VRAMは減りません。BC1に変えるほうが、ディスクもVRAMも小さくなります。BLERが役立つのは、BC7の品質が必要で、配布サイズも減らしたい場合です。</p>
+<p>PSNRには、弱点があります。人の目は、平らな面の縞には敏感で、細かい模様の中の誤差には鈍感です。PSNRは、両方を同じに数えます。最後は、ゲームの中で実際に見て決めてください。本書の絵は計算で描いた模様なので、写真とは傾向が違います。</p>
+</details>
+
+<details class="deep"><summary>6.2 法線をBC7に入れてはいけないのか</summary>
+<p>入れられますが、BC5のほうが向いています。BC5は、赤と緑を別々の直線で表します。法線のxとyは互いに独立なので、1本の直線に載せると誤差が増えます。zは、長さが1であることから計算で戻します。</p>
+<p>色とは違い、法線はsRGBではありません。<code>BC5_UNORM</code>のような、変換のない形式を使います。本書の花瓶の法線は小さいので、PNGのままにしています。</p>
+</details>
+
+<details class="deep"><summary>6.3 変換にGPUを使うと、結果は同じか</summary>
+<p>同じになるとは限りません。<code>texconv</code>は、既定ではGPUでBC7の候補を探します。CPUの実装とは、探し方が違います。筆者の環境で1枚を変換すると、GPUで0.9秒、CPUで56秒でした。 <span class="tag">測定</span></p>
+<p>チームで開発するなら、変換は1か所で行い、結果を共有します。人によって違うファイルができると、差分の配信が増えるからです。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>BCnの変換を自作する</td><td>しくみがよく分かる</td><td>BC7のモード選びは、それだけで1冊になる</td></tr>
+<tr><td><code>BC7_JOIN</code>などの新しい並べ替え</td><td>さらに縮む可能性がある</td><td>DirectStorage 1.4では、元に戻せない</td></tr>
+<tr><td>16KBごとに、画面で隣り合う順にも並べ替える</td><td>縮みやすくなる</td><td>段の大きさに条件がある。まず基本の形にする</td></tr>
+<tr><td>NVIDIAのニューラルなテクスチャ圧縮</td><td>VRAMを大きく減らせる可能性がある</td><td>シェーダーでの復元が必要で、本書の範囲を超える <span class="tag">要確認</span></td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが61個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span><code>code\pictures</code>に、<code>.bc7</code>と、3種類の圧縮したファイルが48個ずつできた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Fキーで8つの方法に切り替わり、どれも同じ絵が出た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span><code>Converter.exe compare</code>の表を記録した</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>可逆と非可逆の圧縮を、それぞれ何のために使うか説明できる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>「texconv.exeが失敗しました」と出る</td><td>実行できないか、途中のフォルダーに書けない</td><td>同じ引数で、<code>texconv.exe</code>を手で動かす</td></tr>
+<tr><td>「頼んだ形式で書いていません」と出る</td><td>段の数か形式が違う</td><td><code>-m</code>と<code>-f</code>の値。<code>texconv</code>は、省くと段を作り足す</td></tr>
+<tr><td>変換ツールがアクセス違反で落ちる</td><td>GACLに渡す出力の大きさが足りない</td><td><code>BC7_ModeSplit_Reverse</code>の前に、<code>restored</code>を確保しているか</td></tr>
+<tr><td>絵がブロックの模様に崩れる</td><td>並べ替えを戻していない</td><td><code>GaclTransformType</code>と<code>UsesGaclShuffleTransform</code></td></tr>
+<tr><td>External.libが見つからない</td><td>外部のソースコードを先にビルドしていない</td><td>ソリューションを開き直し、全体をビルドする</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>BC7は、VRAMと読み込みの両方を4分の1にします。代わりに、品質を少し失います。</li>
+<li>GACLの並べ替えは、何も失わずに、Zstdをさらに2割以上縮めました。</li>
+<li>圧縮の効果は、ディスク、VRAM、時間、品質に分けて考えます。どれを減らしたいかで、答えが変わります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>絵は小さくなりましたが、まだ全部の段をまとめて読んでいます。遠くの絵には、小さい段しか要りません。第37章では、カメラの位置から必要な段を見積もり、そこだけを読む<strong>テクスチャストリーミング</strong>を作ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://github.com/microsoft/Game-Asset-Conditioning-Library/tree/1.2.0">Game Asset Conditioning Library 1.2.0</a>（Microsoft）: <code>shuffle.h</code>、<code>blockentropy.h</code>、README</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d11/texture-block-compression-in-direct3d-11">Texture Block Compression in Direct3D 11</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/direct3d11/bc7-format">BC7 Format</a>（Microsoft Learn）</li>
+<li><a href="https://github.com/microsoft/DirectXTex/wiki/Texconv">Texconv</a>（DirectXTexのwiki）</li>
+<li><a href="https://github.com/microsoft/DirectStorage/blob/main/Docs/DeveloperGuidance.md">Using DirectStorage</a>（Microsoft）: GACLの条件</li>
+</ul>

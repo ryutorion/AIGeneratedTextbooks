@@ -1,0 +1,33 @@
+#pragma once
+
+#include "Camera.h"
+#include "CommandContext.h"
+#include "CommandQueue.h"
+#include "Cube.h"
+#include "DepthBuffer.h"
+#include "Device.h"
+#include "FrameConstantBuffer.h"
+#include "SwapChain.h"
+
+#include <windows.h>
+#include <d3d12.h>
+
+// 1フレーム分の描画を組み立てる。何をどの順に描くかは、ここに集める。
+class SceneRenderer
+{
+public:
+    SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width, UINT height);
+
+    // 描画先の大きさが変わったら呼ぶ。GPUが何も使っていないときに限る。
+    void Resize(UINT width, UINT height) { depth_ = DepthBuffer(device_, width, height); }
+
+    // バックバッファーへの描画を記録する。frameIndexはフレームの枠の番号、secondsは始めてからの秒数。
+    void Record(ID3D12GraphicsCommandList10* list, const SwapChain& swapChain, UINT frameIndex, const Camera& camera,
+                float seconds) const;
+
+private:
+    const Device& device_;
+    Cube cube_;
+    FrameConstantBuffer<FrameConstants> frameConstants_;
+    DepthBuffer depth_;
+};

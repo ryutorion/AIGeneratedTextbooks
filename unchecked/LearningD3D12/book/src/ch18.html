@@ -1,0 +1,243 @@
+<header>
+<h1>第18章 カメラ</h1>
+<p class="lead">キーボードとマウスで、作った世界の中を自由に歩き回れるようにします。速さは、フレームの間隔に左右されないようにします。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>W、A、S、Dキーで前後左右、EとQで上下に動けます。</li>
+<li>マウスの右ボタンを押しながら動かすと、見回せます。</li>
+<li>画面の更新が速くても遅くても、同じ速さで動きます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch16.html">第16章</a>（ビュー行列）。ウィンドウプロシージャは<a href="ch02.html">第2章</a>で作りました。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。テスト18個が成功。キーの動きは、プログラムからメッセージを送って確認</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>マウスで見回す操作と、手で操作したときの感触</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 見る側を動かす</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>第17章のカメラは、行列の中に数を直接書いたものでした。動かすには、位置と向きを持ち、そこからビュー行列を作る部品が要ります。</p>
+
+<h3 id="view">2.2 ビュー行列は、カメラを置く変換の逆</h3>
+<p>カメラを物体と同じように置くなら、「回してから、動かす」です。</p>
+<pre class="out"><code>置く変換   = 上下の回転 * 左右の回転 * 移動
+ビュー行列 = 移動の逆 * 左右の回転の逆 * 上下の回転の逆</code></pre>
+<p>逆の変換では、順番がひっくり返り、それぞれの向きも逆になります。靴下を履いてから靴を履いたなら、靴を脱いでから靴下を脱ぐのと同じです。一般的な逆行列の計算は要りません。</p>
+<h4>回す順番が決まっている理由</h4>
+<p>先に上下、次に左右です。逆にすると、左右の回転が、傾いた軸で行われます。下を向いて右を見ただけで、地平線が傾きます。</p>
+
+<h3 id="time">2.3 時間刻み</h3>
+<p>「1フレームに0.05進む」と書くと、毎秒60枚なら秒速3、毎秒144枚なら秒速7.2になります。そこで、<strong>前のフレームから過ぎた秒数</strong>を掛けます。この秒数を<strong>時間刻み（delta time）</strong>と呼びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 126" role="img" aria-labelledby="f1t"><title id="f1t">間隔が違っても、進む距離は時間で決まる</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">毎秒60枚</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="134" height="28" rx="3"/><text x="205" y="36" class="t">進む</text>
+<rect class="box" x="284" y="18" width="134" height="28" rx="3"/><text x="339" y="36" class="t">進む</text>
+<rect class="box" x="418" y="18" width="134" height="28" rx="3"/><text x="472" y="36" class="t">進む</text>
+<rect class="box" x="551" y="18" width="134" height="28" rx="3"/><text x="606" y="36" class="t">進む</text>
+<text x="8" y="80" class="t">毎秒30枚</text><path class="dash" d="M150 96H690"/>
+<rect class="hot" x="150" y="62" width="268" height="28" rx="3"/><text x="262" y="80" class="t">2倍進む</text>
+<rect class="hot" x="418" y="62" width="268" height="28" rx="3"/><text x="530" y="80" class="t">2倍進む</text>
+<path class="ar" marker-end="url(#a1)" d="M150 110H690"/><text x="8" y="114" class="t">時間</text>
+</svg></div><figcaption>図18-1 1フレームの長さが違っても、速さ×時間なら、同じ時刻に同じ場所へ着きます。</figcaption></figure>
+<p>例外が2つあります。</p>
+<ul>
+<li><strong>長く止まった後</strong>: ウィンドウを動かした後などは、秒数が大きくなります。そのまま掛けると、壁の向こうまで飛びます。0.1秒で頭打ちにします。</li>
+<li><strong>マウスの移動量</strong>: 届くのは、動かした量そのものです。速さではないので、秒数を掛けません。</li>
+</ul>
+
+<h3 id="rawinput">2.4 マウスの動きを受け取る</h3>
+<p>カーソルの位置の差（<code>WM_MOUSEMOVE</code>）を使うと、画面の端で動きが止まります。また、1画素に満たない動きは届かず、Windowsのカーソル加速の影響も受けます。 <span class="tag">仕様</span></p>
+<p><strong>Raw Input</strong>なら、マウスが数えた量をそのまま受け取れます。先に装置の種類を登録しておくと、<code>WM_INPUT</code>メッセージが届きます。</p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td>Win32のメッセージで入力を受け取り、ビュー行列を定数バッファーに書く</td></tr>
+<tr><td>ランタイムとドライバー</td><td>前章と同じ。描く命令は増えない</td></tr>
+<tr><td>GPU</td><td>違う行列で、同じ頂点を変換する</td></tr>
+<tr><td>観測</td><td>フレームの間隔を変えても、進む距離が変わらないことを確かめる</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch17</code>を<code>code\ch18</code>へ複製して始めます。次の42個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない42個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/ComputeTest.cpp-->
+<!--code step1/ComputeTest.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Cube.cpp-->
+<!--code step1/Cube.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthBuffer.cpp-->
+<!--code step1/DepthBuffer.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/Error.h-->
+<!--code step1/FrameConstantBuffer.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Cube.hlsli-->
+<!--code step1/Shaders/CubePS.hlsl-->
+<!--code step1/Shaders/CubeVS.hlsl-->
+<!--code step1/Shaders/Lanes.hlsl-->
+<!--code step1/Shaders/Numbers.hlsl-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Text.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: カメラの部品</h3>
+<!--code step1/Camera.h-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>絵は第17章と同じです。同じ絵になることが、正しく部品にできた証拠です。テストは18個になります。</p>
+<p>上下の回転を真上と真下の手前で止めるのは、越えると視界が逆さになるからです。</p>
+
+<h3 id="step2">3.2 ステップ2: キーボードで動く</h3>
+<!--code step2/Window.h-->
+<!--code step2/Window.cpp-->
+<!--code step2/main.cpp-->
+<p><code>TakeKeyPress</code>は「新しく押された瞬間」、<code>IsKeyDown</code>は「押している間」です。切り替えには前者、移動には後者を使います。</p>
+<p>斜めに動くときは、向きの長さを1にそろえます。そろえないと、前と右を同時に押したとき、約1.4倍速くなります。</p>
+<p><code>WM_KILLFOCUS</code>で全部離したことにするのは、大事な後始末です。Alt+Tabで切り替えた後に離したキーは、このウィンドウには届きません。</p>
+
+<h3 id="step3">3.3 ステップ3: マウスで見回す</h3>
+<!--code step3/Window.h-->
+<!--code step3/Window.cpp-->
+<!--code step3/main.cpp-->
+<p>右ボタンを押している間だけ見回します。いつもカーソルを奪うと、ウィンドウを閉じる操作の邪魔になるからです。</p>
+<p>離したときの処理は、<code>WM_RBUTTONUP</code>ではなく<code>WM_CAPTURECHANGED</code>に書きました。ほかのウィンドウが割り込んだときも、こちらは必ず届きます。カーソルが消えたままになる事故を防げます。</p>
+<p>これがこの章の完成形です。</p>
+
+<h2 id="observe">4. 観測</h2>
+<p>筆者は、押したことを伝えるメッセージをプログラムから送り、位置を記録しました。速さは秒速3です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>時間</th><th>進んだ距離</th><th>あなたの感触</th></tr>
+<tr><td>Wを押す（毎秒60枚）</td><td>2.00秒</td><td>6.00</td><td><input aria-label="Wの感触" data-save="i1"></td></tr>
+<tr><td>WとDを押す（毎秒60枚）</td><td>2.00秒</td><td>6.00</td><td><input aria-label="斜めの感触" data-save="i2"></td></tr>
+<tr><td>Wを押す（垂直同期なし、毎秒約7,000枚）</td><td>0.27秒</td><td>0.82（秒速3.0）</td><td><input aria-label="垂直同期なしの感触" data-save="i3"></td></tr>
+</table></div>
+<p>フレームの速さが100倍以上違っても、秒速3のままです。</p>
+<p>マウスは、あなたの手で確かめてください。</p>
+<div class="scroll"><table>
+<tr><th>操作</th><th>期待する動き</th><th>結果</th></tr>
+<tr><td>右ボタンを押して右へ動かす</td><td>右を向く</td><td><input aria-label="右へ向いたか" data-save="i4"></td></tr>
+<tr><td>画面の端より外まで動かし続ける</td><td>止まらずに回り続ける</td><td><input aria-label="回り続けたか" data-save="i5"></td></tr>
+<tr><td>右ボタンを離す</td><td>カーソルが、押した場所に戻る</td><td><input aria-label="戻ったか" data-save="i6"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-dt">5.1 時間刻みを掛けない</h3>
+<p><code>speed * elapsed</code>を<code>speed / 60.0f</code>にし、Vキーで垂直同期を切ります。</p>
+<p>筆者の環境では、Wを0.24秒押しただけで、100も進みました。床も立方体も、あっという間に見えなくなります。毎秒60枚の環境だけで試していると、この間違いに気づけません。</p>
+
+<h3 id="break-focus">5.2 フォーカスを失っても、離したことにしない</h3>
+<p><code>WM_KILLFOCUS</code>の<code>held_.reset()</code>を消します。Wを押したままAlt+Tabで切り替え、離してから戻ってください。</p>
+<p>筆者がメッセージで再現すると、フォーカスを失った後も、1.67秒で5.0進み続けました。元のコードでは、その場で止まります。</p>
+
+<h3 id="break-order">5.3 回す順番を逆にする</h3>
+<p><code>Rotation</code>を<code>RotationY(yaw_) * RotationX(pitch_)</code>にし、<code>View</code>も合わせて逆にします。下を向いたまま左右を見回し、地平線の傾きを確かめてください。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 回転の表し方を比べる</summary>
+<div class="scroll"><table>
+<tr><th>表し方</th><th>数</th><th>向いている用途</th><th>弱点</th></tr>
+<tr><td>yawとpitch</td><td>2個</td><td>床に立つカメラ。上下が分かりやすい</td><td>真上と真下で、左右の回転が意味を失う</td></tr>
+<tr><td>回転行列</td><td>9個</td><td>頂点に掛ける最後の形</td><td>掛け続けると、誤差で形が崩れる</td></tr>
+<tr><td>クォータニオン</td><td>4個</td><td>向きの間をなめらかにつなぐ動き、アニメーション</td><td>数を見ても、向きを想像しにくい</td></tr>
+</table></div>
+<p>1つ目の弱点を、<strong>ジンバルロック（gimbal lock）</strong>と呼びます。真下を見ていると、体を回すことと首を傾けることが、同じ動きになってしまいます。この章では、手前で止めて避けました。</p>
+<p>2つ目の弱点を、計算で確かめました。0.01ラジアンずつの小さな回転を、<code>float</code>の行列に何度も掛け、軸の長さを調べます。正しければ、ずっと1です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>掛けた回数</th><th>最も短い軸の長さ</th></tr>
+<tr><td>1,000回</td><td>0.99999</td></tr>
+<tr><td>20,000回</td><td>0.99972</td></tr>
+<tr><td>200,000回</td><td>0.99715</td></tr>
+</table></div>
+<p>毎秒60回なら、20万回は約1時間です。0.3%縮みます。だから本書のカメラは、行列を持ち続けません。角度を持ち、毎フレーム行列を作り直します。</p>
+<p>クォータニオンは、第22章でglTFの回転を読むときに使います。</p>
+</details>
+
+<details class="deep"><summary>6.2 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td><code>GetAsyncKeyState</code>で調べる</td><td>メッセージの処理が要らない</td><td>ほかのウィンドウを使っている間も、反応してしまう</td></tr>
+<tr><td><code>WM_MOUSEMOVE</code>と、カーソルを中央へ戻す方法</td><td>登録が要らない</td><td>カーソル加速が混ざる。戻す動きを除く処理も要る</td></tr>
+<tr><td>物理のように、加速と減速を付ける</td><td>なめらかに見える</td><td>測定のときに、同じ位置で止めにくい</td></tr>
+<tr><td>計算を毎秒60回に固定し、描画と分ける</td><td>物理の計算が安定する</td><td>カメラだけなら不要。衝突などを足すときに検討する</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>W、A、S、D、E、Qで動けた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>右ボタンを押しながら、見回せた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>Vキーで垂直同期を切っても、速さが変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Alt+Tabの後で、勝手に動き続けなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>ビュー行列が、逆の順番になる理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>右を向くと、世界も右へ流れる</td><td>ビュー行列で、向きを逆にしていない</td><td><code>ForwardBecomesPlusZ</code>のテストを見る</td></tr>
+<tr><td>動きがかくかくする</td><td>マウスの量に、時間刻みを掛けている</td><td><code>Turn</code>へ渡す式を見る</td></tr>
+<tr><td>リモートデスクトップで見回せない</td><td>移動量ではなく、絶対の位置で届いている</td><td><code>usFlags</code>の<code>MOUSE_MOVE_ABSOLUTE</code>を見る</td></tr>
+<tr><td>カーソルが消えたまま</td><td><code>ShowCursor</code>の回数が合っていない</td><td>表示と非表示が、必ず組になるかを見る</td></tr>
+<tr><td>キーが効かない</td><td>日本語入力が有効になっている</td><td>半角英数に切り替える</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>ビュー行列は、カメラを置く変換を、逆の順番で打ち消したものです。</li>
+<li>速さには時間刻みを掛けます。マウスの移動量には掛けません。</li>
+<li>向きは角度で持ち、行列は毎フレーム作り直します。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>近づいて見られるようになると、表面の単調さが目立ちます。第19章では、立方体に画像を貼ります。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/dxtecharts/taking-advantage-of-high-dpi-mouse-movement">Taking Advantage of High-Definition Mouse Movement</a>（Microsoft Learn）: Raw Inputを使う理由</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-input">WM_INPUT</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse">RAWMOUSE</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown">WM_KEYDOWN</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-killfocus">WM_KILLFOCUS</a>（Microsoft Learn）</li>
+</ul>

@@ -1,0 +1,372 @@
+<header>
+<h1>第34章 DirectStorageへの置換</h1>
+<p class="lead">前章で自作した読み込みを、DirectStorageに置き換えます。同じ絵を読み、行数と速さを比べます。先に結果を言うと、圧縮していない絵では、自作のほうが速いままでした。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>DirectStorageで、ディスクのファイルをVRAMのテクスチャへ直接読み込めます。</li>
+<li>要求の大きさと、途中のバッファーの容量を、理由を付けて決められます。</li>
+<li>失敗した要求の、ファイル名と位置を記録に残せます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch33.html">第33章</a>（従来方式の読み込み、画像の形式）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1・2と完成コードの、DebugとRelease。単体テスト55個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件（1種類を除外。3.2を参照）。48枚を読み終えるまで描かせ、GPU-Based Validationでも0件</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 読み込みを、まるごと頼む</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>前章では、21MBの絵を1枚ずつ読みました。実際のゲームは、もっと細かく読みます。画面に必要な部分だけを、64KB単位で毎秒数万個読むこともあります。</p>
+<p><code>ReadFile</code>は、1回ごとにOSを呼び、完了を待ち、スレッドを起こします。データが小さいほど、この手間が目立ちます。さらに、圧縮したデータはCPUで展開してから写すことになります。<strong>DirectStorage</strong>は、多数の要求をまとめて受け取り、展開までGPUに任せられるように作られたAPIです。</p>
+
+<h3 id="pipeline">2.2 要求がたどる道</h3>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">DirectStorageの読み込みの流れ</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="116" height="60" rx="5"/>
+<text x="48" y="40" class="t">アプリ</text>
+<text x="36" y="58" class="t">要求を積む</text>
+<path class="ar" marker-end="url(#a1)" d="M124 44H148"/>
+<rect class="hot" x="150" y="14" width="116" height="60" rx="5"/>
+<text x="165" y="40" class="t">DirectStorage</text>
+<text x="166" y="58" class="t">ディスクを読む</text>
+<path class="ar" marker-end="url(#a1)" d="M266 44H290"/>
+<rect class="hot" x="292" y="14" width="116" height="60" rx="5"/>
+<text x="302" y="40" class="t">途中のバッファー</text>
+<text x="337" y="58" class="t">64MB</text>
+<path class="ar" marker-end="url(#a1)" d="M408 44H432"/>
+<rect class="hot" x="434" y="14" width="116" height="60" rx="5"/>
+<text x="456" y="40" class="t">コピーキュー</text>
+<text x="474" y="58" class="t">で転送</text>
+<path class="ar" marker-end="url(#a1)" d="M550 44H574"/>
+<rect class="box" x="576" y="14" width="116" height="60" rx="5"/>
+<text x="615" y="40" class="t">VRAMの</text>
+<text x="604" y="58" class="t">テクスチャ</text>
+</svg></div><figcaption>図34-1 アプリが書くのは左端だけです。残りは、DirectStorageのスレッドが進めます。</figcaption></figure>
+<div class="scroll"><table>
+<tr><th>部品</th><th>役割</th></tr>
+<tr><td><strong>ファクトリ</strong>（<code>IDStorageFactory1</code>）</td><td>ほかの部品を作り、ファイルを開く。プロセスに1つ</td></tr>
+<tr><td><strong>キュー</strong>（<code>IDStorageQueue4</code>）</td><td>要求を受け取る。D3D12のキューとは別物</td></tr>
+<tr><td><strong>要求</strong>（<code>DSTORAGE_REQUEST</code>）</td><td>どのファイルの、どこから、どのリソースの、どこへ</td></tr>
+<tr><td><strong>ステータス</strong>（<code>IDStorageStatusArray</code>）</td><td>前のステータスから後の要求が、成功したか</td></tr>
+<tr><td><strong>途中のバッファー</strong>（ステージングバッファー）</td><td>ディスクから読んだデータを、一時的に置く</td></tr>
+</table></div>
+<p>要求が終わる順番は決まっていません。 <span class="tag">仕様</span> 一方、ステータスとフェンスの書き込みは、それより前に積んだ要求がすべて終わってから行われます。そこで、1枚分の要求を積んだ後ろに、ステータスとフェンスを1つずつ積みます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 258" role="img" aria-labelledby="f2t"><title id="f2t">1枚分の要求と、完了の印</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">要求1</text><path class="dash" d="M150 52H690"/>
+<rect class="box" x="150" y="18" width="160" height="28" rx="3"/><text x="218" y="36" class="t">読む</text>
+<rect class="box" x="332" y="18" width="54" height="28" rx="3"/><text x="347" y="36" class="t">転送</text>
+<text x="8" y="80" class="t">要求2</text><path class="dash" d="M150 96H690"/>
+<rect class="box" x="171" y="62" width="107" height="28" rx="3"/><text x="213" y="80" class="t">読む</text>
+<rect class="box" x="289" y="62" width="43" height="28" rx="3"/><text x="298" y="80" class="t">転送</text>
+<text x="8" y="124" class="t">要求3</text><path class="dash" d="M150 140H690"/>
+<rect class="box" x="193" y="106" width="171" height="28" rx="3"/><text x="266" y="124" class="t">読む</text>
+<rect class="box" x="385" y="106" width="54" height="28" rx="3"/><text x="400" y="124" class="t">転送</text>
+<text x="8" y="168" class="t">印</text><path class="dash" d="M150 184H690"/>
+<rect class="box" x="439" y="150" width="64" height="28" rx="3"/><text x="453" y="168" class="t">成功か</text>
+<rect class="hot" x="503" y="150" width="96" height="28" rx="3"/><text x="527" y="168" class="t">フェンス</text>
+<text x="8" y="212" class="t">描画</text><path class="dash" d="M150 228H690"/>
+<rect class="box" x="150" y="194" width="107" height="28" rx="3"/><text x="192" y="212" class="t">描く</text>
+<rect class="box" x="278" y="194" width="107" height="28" rx="3"/><text x="320" y="212" class="t">描く</text>
+<rect class="box" x="407" y="194" width="107" height="28" rx="3"/><text x="448" y="212" class="t">描く</text>
+<rect class="box" x="599" y="194" width="86" height="28" rx="3"/><text x="630" y="212" class="t">使う</text>
+<path class="ar" marker-end="url(#a2)" d="M150 242H690"/><text x="8" y="246" class="t">時間</text>
+</svg></div><figcaption>図34-2 要求が終わる順は前後しますが、印は必ず最後です。</figcaption></figure>
+
+<h3 id="layers">2.3 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>起きること</th></tr>
+<tr><td>API</td><td><code>EnqueueRequest</code>で積み、<code>Submit</code>で始める</td></tr>
+<tr><td>ランタイム</td><td>専用のスレッドがファイルを読み、<code>CopyTextureRegion</code>を自分のコピーキューに送る。ドライバーから見ると、前章と同じ命令になる</td></tr>
+<tr><td>GPU</td><td>コピーエンジンが、並べ方を変えてVRAMへ書く</td></tr>
+<tr><td>観測</td><td>「絵の読み込み」の行。PIXのTiming Captureで、<code>Picture Queue</code>の要求 <span class="tag no">未確認</span></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch33</code>を<code>code\ch34</code>へ複製して始めます。次の128個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない128個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/ResidencyPlan.cpp-->
+<!--code step1/ResidencyPlan.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/ResidencyPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 読む方法を差し替えられるようにする</h3>
+<p>前章の<code>TextureLoader</code>を<code>ReadFileLoader</code>に改名し、共通の窓口を<code>TextureLoader</code>として切り出します。同じ絵で比べるために、古い方法も残します。</p>
+<!--code step1/TextureLoader.h-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>条件をそろえるため、<code>ReadFileLoader</code>はOSのキャッシュを通さずに読むことにしました。DirectStorageも、標準ではキャッシュを通しません。</p>
+
+<h3 id="step2">3.2 ステップ2: DirectStorageで読む</h3>
+<p>NuGetのパッケージを1つ足します。</p>
+<!--code step2/Renderer.vcxproj-->
+<p><code>code\Directory.Packages.props</code>にも、版を固定する行を加えます。</p>
+<pre class="out"><code>&lt;PackageVersion Include="Microsoft.Direct3D.DirectStorage" Version="[1.4.0]" /&gt;</code></pre>
+<p>このパッケージは、設定ファイルをNuGetが自動で読まない場所に置いています。そこで、<code>GeneratePathProperty</code>でパッケージの場所を受け取り、自分で読み込みました。これがないと、<code>dstorage.h</code>が見つかりません。</p>
+<!--code step2/TextureFile.h-->
+<!--code step2/TextureFile.cpp-->
+<!--code step2/Tests/TextureFileTests.cpp-->
+<!--code step2/DirectStorageLoader.h-->
+<!--code step2/DirectStorageLoader.cpp-->
+<!--code step2/DebugLayer.cpp-->
+<!--code step2/Gallery.h-->
+<!--code step2/Gallery.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/main.cpp-->
+<p>これがこの章の完成形です。Fキーを押すと、読む方法が切り替わります。</p>
+<h4>256KBずつに分ける理由</h4>
+<p>要求は、途中のバッファーに収まる大きさでなければ失敗します。 <span class="tag">仕様</span> 収まっても、大きすぎると同時に読める数が減ります。Microsoftは、32KB以上を勧め、圧縮形式のZstdでは256KB以下を勧めています。次章で圧縮するので、今から256KBにしました。</p>
+<h4>頼むだけのスレッドを残した理由</h4>
+<p><code>EnqueueRequest</code>は、キューが満杯だと空くまで戻りません。テクスチャを作る<code>CreatePlacedResource2</code>とヒープの作成にも、時間がかかります。どちらも、描画のスレッドでは行いません。</p>
+<h4>ステータスとフェンスを両方使う理由</h4>
+<p>フェンスは「終わったか」を、ステータスは「成功したか」を表します。失敗しても、フェンスは進みます。フェンスだけを見ていると、壊れた絵をそのまま使ってしまいます。</p>
+<h4>除外した警告</h4>
+<p>DirectStorage 1.4.0は、中で古い<code>CheckFeatureSupport</code>を呼びます。Agility SDK 1.621のデバッグレイヤーは、これを「古いAPI」（ID=989）として警告します。アプリからは直せないので、この番号だけを<code>DebugLayer.cpp</code>で除きました。</p>
+
+<h2 id="observe">4. 観測</h2>
+<p>48枚、1,025MBを6回ずつ読みました。どちらもキャッシュを通しません。CPU時間は、描画も含むプロセス全体の値です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>方法</th><th>時間</th><th>速さ</th><th>CPU時間</th></tr>
+<tr><td>ReadFile、4スレッド</td><td>170〜172ミリ秒</td><td>毎秒6.0GB</td><td>47〜94ミリ秒</td></tr>
+<tr><td>DirectStorage、256KBずつ</td><td>217〜221ミリ秒</td><td>毎秒4.7GB</td><td>125〜188ミリ秒</td></tr>
+<tr><td>DirectStorage、4MBずつ</td><td>210〜214ミリ秒</td><td>毎秒4.8GB</td><td>31〜109ミリ秒</td></tr>
+</table></div>
+<p>この条件では、DirectStorageのほうが遅く、CPUも減りませんでした。大きなファイルを端から端まで読むだけなら、<code>ReadFile</code>の弱点は表に出ないからです。4つのスレッドが21MBずつ要求すれば、手間は無視できます。DirectStorageは、標準では送り出しのスレッドを1つしか使いません。 <span class="tag">仕様</span></p>
+<p><strong>新しいAPIに替えただけでは、速くなりません。</strong> 利点が出るのは、GPUで展開する場合（第35章）と、細かい要求が多い場合（第38章）です。</p>
+<div class="scroll"><table>
+<tr><th>見る項目</th><th>筆者の結果</th><th>あなたの結果</th></tr>
+<tr><td>Fキーで切り替えた後の、「絵の読み込み」の行</td><td>DirectStorage 毎秒4.7GB、ReadFile 毎秒6.0GB</td><td><input aria-label="両方の速さ" data-save="i1"></td></tr>
+<tr><td>切り替えた瞬間の、画面の引っかかり</td><td><span class="tag no">未確認</span></td><td><input aria-label="引っかかり" data-save="i2"></td></tr>
+<tr><td>管理者のターミナルで<code>fsutil bypassio state C:\</code></td><td><span class="tag">要確認</span>（管理者権限が必要）</td><td><input aria-label="BypassIOの状態" data-save="i3"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-eof">5.1 ファイルの終わりを越えて読む</h3>
+<p><code>.Offset = chunk.offset</code>に4096を足します。最後の要求だけが、ファイルの外へはみ出します。</p>
+<pre class="out"><code>DirectStorageの読み込みに失敗しました: HRESULT=0x89240007、…\pictures\00.textureの22028288バイト目から360192バイト</code></pre>
+<p>0x89240007は<code>E_DSTORAGE_END_OF_FILE</code>です。D3D12のデバッグレイヤーは、何も言いません。<code>RetrieveErrorRecord</code>でファイル名と位置を残したので、原因がすぐに分かります。</p>
+
+<h3 id="break-staging">5.2 途中のバッファーを小さくする</h3>
+<p><code>StagingSize</code>を512KB、<code>RequestSize</code>を1MBにします。</p>
+<pre class="out"><code>DirectStorageの読み込みに失敗しました: HRESULT=0x89240008、…\pictures\00.textureの4096バイト目から1048576バイト</code></pre>
+<p>0x89240008は<code>E_DSTORAGE_REQUEST_TOO_LARGE</code>です。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 途中のバッファーと、要求の大きさ</summary>
+<p>容量と大きさを変えて、読み込み時間を測りました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>要求の大きさ</th><th>バッファー32MB</th><th>64MB</th><th>128MB</th></tr>
+<tr><td>64KB</td><td></td><td>208〜214ミリ秒</td><td></td></tr>
+<tr><td>256KB</td><td>217〜221</td><td>217〜221</td><td>216〜221</td></tr>
+<tr><td>1MB</td><td></td><td>209〜217</td><td></td></tr>
+<tr><td>4MB</td><td></td><td>210〜214</td><td></td></tr>
+<tr><td>1枚まるごと（約21MB）</td><td><strong>302〜328</strong></td><td>215〜223</td><td></td></tr>
+</table></div>
+<p>目立って遅いのは、1か所だけです。32MBのバッファーには、21MBの要求が1つしか入りません。1つを転送し終えるまで次を読めず、ディスクとGPUが交互に休みます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 130" role="img" aria-labelledby="f3t"><title id="f3t">32MBのバッファーには21MBの要求が1つ、64MBには3つ入る</title>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="10" y="38" class="t">32MB</text><rect class="box" x="70" y="18" width="200" height="30"/><rect class="hot" x="70" y="18" width="131" height="30"/><text x="110" y="38" class="t">要求1</text><text x="214" y="38" class="t">空き</text>
+<text x="10" y="98" class="t">64MB</text><rect class="box" x="70" y="78" width="400" height="30"/><rect class="hot" x="70" y="78" width="131" height="30"/><rect class="hot" x="201" y="78" width="131" height="30"/><rect class="hot" x="332" y="78" width="131" height="30"/><text x="110" y="98" class="t">要求1</text><text x="240" y="98" class="t">要求2</text><text x="372" y="98" class="t">要求3</text>
+</svg></div><figcaption>図34-3 残りの場所に次の要求が入らないと、空いていても使えません。</figcaption></figure>
+<p>要求をバッファーの数分の1以下にすれば、容量を増やしても変わりません。容量は、使う分だけVRAMとメモリを取ります。圧縮形式を使うと、同じ容量のバッファーがVRAMにさらに2つできます。 <span class="tag">仕様</span></p>
+</details>
+
+<details class="deep"><summary>6.2 BypassIOとは</summary>
+<p>通常のファイルの読み込みは、暗号化やウイルス対策などの、いくつもの<strong>フィルター</strong>を通ります。Windows 11の<strong>BypassIO</strong>は、条件がそろったNVMeのディスクで、この道のりを短くします。DirectStorageは、使えるときに自動で使います。</p>
+<p>使えるかどうかは、ディスクとフィルターで決まります。<code>fsutil bypassio state</code>で、使えない理由も表示されます。筆者の環境では、管理者権限がないため確かめていません。 <span class="tag no">未確認</span></p>
+</details>
+
+<details class="deep"><summary>6.3 GPUで完了を待つ</summary>
+<p>この章は、CPUでフェンスの値を見ています。同じフェンスを、<code>ID3D12CommandQueue::Wait</code>で描画のキューに待たせることもできます。CPUを起こさずに、読み込みの直後から描けます。</p>
+<p>ただし、読み込みが遅れると、描画もそのまま遅れます。今すぐ必要な絵に、代わりがない場合だけの方法です。</p>
+</details>
+
+<details class="deep"><summary>6.4 採用しなかった設計</summary>
+<div class="scroll"><table>
+<tr><th>案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>1つのファイルに1つの要求</td><td>コードが短い</td><td>32MBの標準のバッファーでは遅い。絵が大きくなると失敗する</td></tr>
+<tr><td>要求ごとにステータスを付ける</td><td>失敗した要求がすぐ分かる</td><td>記録の仕組みで、最初の失敗は分かる。Microsoftも、まとまりごとに付けるよう勧めている</td></tr>
+<tr><td><code>ReadFileLoader</code>を消す</td><td>コードが減る</td><td>第38章まで、同じ条件で比べたい</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが55個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>Fキーで、記録の名前が<code>DirectStorage</code>と<code>ReadFile</code>に切り替わった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>どちらの方法でも、同じ絵が出た</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>Debugで「デバッグ警告 0件」だった</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>ステータスとフェンスの違いを説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c7"><span>圧縮しない場合に、速くならなかった理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c8"><span>実験のコードを元に戻した</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td><code>dstorage.h</code>が開けない</td><td>設定ファイルを読み込んでいない</td><td><code>Renderer.vcxproj</code>の<code>DirectStorageTargets</code></td></tr>
+<tr><td>起動時に<code>dstorage.dll</code>が見つからない</td><td>DLLが写されていない</td><td>EXEの隣に<code>dstorage.dll</code>と<code>dstoragecore.dll</code>があるか</td></tr>
+<tr><td>いつまでも読み終わらない</td><td><code>Submit</code>を呼んでいない</td><td>キューが半分埋まるまで、自動では始まらない</td></tr>
+<tr><td>0x89240007</td><td>位置か長さが、ファイルの外</td><td>記録の位置と、ファイルの長さ</td></tr>
+<tr><td>0x89240008</td><td>途中のバッファーより大きい</td><td><code>StagingSize</code>と<code>RequestSize</code></td></tr>
+<tr><td>絵の一部だけが崩れる</td><td>行の束の位置が違う</td><td><code>SplitTexture</code>のテスト</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>DirectStorageは、読み込みと転送を、要求の並びとしてまるごと引き受けます。</li>
+<li>フェンスで終わりを、ステータスで成否を確かめます。</li>
+<li>圧縮していない大きなファイルでは、素直に作った従来方式に勝てませんでした。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ディスクの速さは、毎秒6GBほどで止まりました。これ以上速くするには、読む量を減らすしかありません。第35章では、絵を圧縮して置き、GPUで展開します。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><code>dstorage.h</code>、<code>dstorageerr.h</code>、README.md（NuGetパッケージMicrosoft.Direct3D.DirectStorage 1.4.0）</li>
+<li><a href="https://github.com/microsoft/DirectStorage/blob/main/Docs/DeveloperGuidance.md">Using DirectStorage</a>（Microsoft）: 途中のバッファー、要求の大きさ</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/dstorage/dstorage/ns-dstorage-dstorage_request">DSTORAGE_REQUEST</a>（Microsoft Learn）</li>
+<li><a href="https://devblogs.microsoft.com/directx/directstorage-1-4-release-adds-support-for-zstandard/">DirectStorage 1.4 release adds support for Zstandard</a>（DirectX Developer Blog）</li>
+</ul>

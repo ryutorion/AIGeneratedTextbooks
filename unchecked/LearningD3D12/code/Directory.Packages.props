@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Direct3D.D3D12" Version="[1.621.0]" />
+    <PackageVersion Include="Microsoft.Direct3D.DirectStorage" Version="[1.4.0]" />
+    <PackageVersion Include="Microsoft.Direct3D.DXC" Version="[1.10.2611.19]" />
+    <PackageVersion Include="WinPixEventRuntime" Version="[1.0.240308001]" />
+  </ItemGroup>
+</Project>

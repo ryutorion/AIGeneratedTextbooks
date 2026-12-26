@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8E0C6B0D-6A0B-4B7E-8C55-2B7E7D5D1A05}</ProjectGuid>
+    <RootNamespace>Triage</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+    <!-- 新しい型の定義だけを使う -->
+    <Microsoft_Direct3D_D3D12_SkipLibraryCopy>true</Microsoft_Direct3D_D3D12_SkipLibraryCopy>
+    <Microsoft_Direct3D_D3D12_SkipDebugLayerCopy>true</Microsoft_Direct3D_D3D12_SkipDebugLayerCopy>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Common.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\Breadcrumbs.cpp" />
+    <ClCompile Include="..\CrashBucket.cpp" />
+    <ClCompile Include="..\CrashContext.cpp" />
+    <ClCompile Include="..\Files.cpp" />
+    <ClCompile Include="..\Json.cpp" />
+    <ClCompile Include="..\Log.cpp" />
+    <ClCompile Include="..\Shader.cpp" />
+    <ClCompile Include="DumpReader.cpp" />
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="PixLibrary.cpp" />
+    <ClCompile Include="SymbolStore.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Direct3D.D3D12" />
+  </ItemGroup>
+  <!-- インストールされているPIXから、PIX APIのヘッダーを探す -->
+  <Target Name="FindPixHeaders" BeforeTargets="ClCompile">
+    <ItemGroup>
+      <PixHeader Include="$(ProgramW6432)\Microsoft PIX\*\include\PixApi.h" />
+    </ItemGroup>
+    <Error Condition="'@(PixHeader)' == ''" Text="PIX 2610.28以降をインストールしてください" />
+    <ItemGroup>
+      <ClCompile>
+        <AdditionalIncludeDirectories>%(ClCompile.AdditionalIncludeDirectories);@(PixHeader->'%(RootDir)%(Directory)')</AdditionalIncludeDirectories>
+      </ClCompile>
+    </ItemGroup>
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

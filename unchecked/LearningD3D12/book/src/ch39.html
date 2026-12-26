@@ -1,0 +1,420 @@
+<header>
+<h1>第39章 計測の作法</h1>
+<p class="lead">CPUとGPUの時間を、フレームごとに記録し、どちらが間隔を決めているかを判定します。PIXとNsight Systemsのための目印も付けます。同じ描画でも、GPUの周波数の違いだけで、測った時間が7倍変わりました。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>フレームの間隔を決めている物が、CPU、GPU、画面の更新待ちのどれかを、根拠を示して答えられます。</li>
+<li>PIXのTiming Captureを開き、自分で付けた目印から、フレームの流れを読めます。</li>
+<li>周波数やばらつきを考えて、比べてよい値を測れます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch30.html">第30章</a>（複数のスレッドでの記録）。<a href="ch14.html">第14章</a>（待つ場所と遅延）と<a href="ch38.html">第38章</a>も参照します。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜3と完成コードの、DebugとRelease。単体テスト74個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>全対象のDebugで、デバッグレイヤーの警告は0件。負荷の組み合わせごとの判定。周波数の固定</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>PIXとNsight Systemsの画面。管理者の権限が要るため、筆者の環境では自動で確かめていない</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 待っているのは、どちらか</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>フレームレートが低いとき、シェーダーを軽くしても、CPUが遅ければ何も変わりません。先に、<strong>どちらが遅いのか</strong>を知る必要があります。</p>
+<p>CPUとGPUは、並んで働きます。1フレームの間隔は、2つの時間の足し算ではなく、長いほうで決まります。長いほうを<strong>律速</strong>の側と呼びます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 214" role="img" aria-labelledby="f1t"><title id="f1t">間隔を決める物</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="36" class="t">CPU律速 CPU</text><path class="dash" d="M150 52H690"/>
+<rect class="hot" x="150" y="18" width="171" height="28" rx="3"/><text x="221" y="36" class="t">記録1</text>
+<rect class="hot" x="321" y="18" width="171" height="28" rx="3"/><text x="392" y="36" class="t">記録2</text>
+<rect class="hot" x="492" y="18" width="171" height="28" rx="3"/><text x="563" y="36" class="t">記録3</text>
+<text x="8" y="80" class="t">CPU律速 GPU</text><path class="dash" d="M150 96H690"/>
+<rect class="box" x="321" y="62" width="54" height="28" rx="3"/><text x="336" y="80" class="t">描画</text>
+<rect class="box" x="492" y="62" width="54" height="28" rx="3"/><text x="507" y="80" class="t">描画</text>
+<text x="8" y="124" class="t">GPU律速 CPU</text><path class="dash" d="M150 140H690"/>
+<rect class="box" x="150" y="106" width="54" height="28" rx="3"/><text x="165" y="124" class="t">記録</text>
+<rect class="box" x="332" y="106" width="54" height="28" rx="3"/><text x="347" y="124" class="t">記録</text>
+<rect class="box" x="514" y="106" width="54" height="28" rx="3"/><text x="529" y="124" class="t">記録</text>
+<text x="8" y="168" class="t">GPU律速 GPU</text><path class="dash" d="M150 184H690"/>
+<rect class="hot" x="204" y="150" width="182" height="28" rx="3"/><text x="280" y="168" class="t">描画1</text>
+<rect class="hot" x="385" y="150" width="182" height="28" rx="3"/><text x="461" y="168" class="t">描画2</text>
+<path class="ar" marker-end="url(#a1)" d="M150 198H690"/><text x="8" y="202" class="t">時間</text>
+</svg></div><figcaption>図39-1 CPU律速ではGPUが休み、GPU律速ではCPUが待ちます。</figcaption></figure>
+
+<h3 id="third">2.2 もう1つの答え: 画面を待っている</h3>
+<p>垂直同期が有効なら、間隔は画面の更新で決まります。60Hzなら16.67ミリ秒です。このとき、CPUもGPUも余っています。軽くしても、数字は変わりません。最初に、垂直同期を切って比べます。</p>
+
+<h3 id="tools">2.3 道具の使い分け</h3>
+<div class="scroll"><table>
+<tr><th>道具</th><th>分かること</th><th>分からないこと</th></tr>
+<tr><td>自分で書いた計測</td><td>毎フレームの時間。判定の自動化</td><td>なぜ遅いか</td></tr>
+<tr><td><strong>PIXのTiming Capture</strong></td><td>CPUのスレッド、GPUのキュー、自分の目印を、同じ時間の軸で見る</td><td>GPUの中の、どのユニットが忙しいか</td></tr>
+<tr><td><strong>Nsight Systems</strong></td><td>上に加えて、OSやドライバー、CUDAなどの動き</td><td>同じ</td></tr>
+<tr><td>GPU Trace（次章）</td><td>GPUの中のユニットの忙しさ</td><td>CPUの細かい動き</td></tr>
+</table></div>
+<p>PIXの<strong>GPU Capture</strong>は、命令を1つずつ再生する道具です。バグ探しに使い、フレームの流れの計測には使いません。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>計測に関わること</th></tr>
+<tr><td>API</td><td><code>EndQuery</code>の時刻、<code>PIXBeginEvent</code>、<code>SetStablePowerState</code></td></tr>
+<tr><td>ランタイムとドライバー</td><td>命令をまとめて送るので、呼んだ時刻と、GPUが始める時刻は違う</td></tr>
+<tr><td>GPU</td><td>電力と温度に応じて、周波数を変える</td></tr>
+<tr><td>観測</td><td>タイトル、<code>frames.csv</code>、PIXの時間の軸、<code>nvidia-smi</code></td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch38</code>を<code>code\ch39</code>へ複製して始めます。次の149個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない149個のファイルの全文</summary>
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderQueue.cpp-->
+<!--code step1/RenderQueue.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 目印を付ける</h3>
+<p>パッケージ<code>WinPixEventRuntime</code>を使います。版は<code>Directory.Packages.props</code>に足しました。</p>
+<pre class="out"><code>&lt;PackageVersion Include="WinPixEventRuntime" Version="[1.0.240308001]" /&gt;</code></pre>
+<!--code step1/Markers.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p><code>PIXScopedEvent</code>は、その行からブロックの終わりまでを、1つの区間にします。コマンドリストを渡すと、GPUの側にも区間ができます。レンダーグラフに1か所書けば、すべてのパスに名前が付きます。</p>
+<p><code>main.cpp</code>の<code>空きを待つ</code>は、大切な目印です。CPUが働く時間と、待つ時間を見分けられます。スレッドにも名前を付けました。</p>
+
+<h3 id="step2">3.2 ステップ2: フレームごとに記録し、判定する</h3>
+<p>タイトルの値は、ならした値です。まれな引っかかりは、平均に隠れます。そこで、Pキーを押してから600枚分を、1枚ずつ記録します。</p>
+<!--code step2/Statistics.h-->
+<!--code step2/Statistics.cpp-->
+<!--code step2/Tests/StatisticsTests.cpp-->
+<!--code step2/FrameReport.h-->
+<!--code step2/FrameReport.cpp-->
+<!--code step2/Tests/FrameReportTests.cpp-->
+<!--code step2/GpuTimer.h-->
+<!--code step2/GpuTimer.cpp-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<!--code step2/Tests/Tests.vcxproj-->
+<h4>GPUの時間は、2枚遅れて届く</h4>
+<p>結果を読めるのは、そのフレームをGPUが終えた後です。届いた値を今のフレームの行に書くと、CPUとGPUで別のフレームを比べることになります。<code>FrameRecorder</code>は、遅れた分だけ戻って書きます。</p>
+<h4>9割という境目</h4>
+<p>間隔の9割を超えて働いていれば、その側が決めているとみなします。命令を送ってからGPUが始めるまで、少しの空きがあるためです。9割は経験的な値で、境目の近くでは判定が揺れます。</p>
+
+<h3 id="step3">3.3 ステップ3: わざと忙しくし、周波数を固定する</h3>
+<p>判定が正しいかは、答えの分かっている場面で確かめます。1キーでCPU、2キーでGPUの負荷を足します。</p>
+<!--code step3/BusyWork.h-->
+<!--code step3/BusyWork.cpp-->
+<!--code step3/BusyLoad.h-->
+<!--code step3/BusyLoad.cpp-->
+<!--code step3/BarrierPlan.h-->
+<!--code step3/BarrierPlan.cpp-->
+<!--code step3/Tests/BarrierPlanTests.cpp-->
+<!--code step3/Device.h-->
+<!--code step3/Device.cpp-->
+<!--code step3/SceneRenderer.h-->
+<!--code step3/SceneRenderer.cpp-->
+<!--code step3/main.cpp-->
+<!--code step3/Renderer.vcxproj-->
+<p>これがこの章の完成形です。</p>
+<p>負荷のパスは、テクスチャを使いません。今までのレンダーグラフは、使われないパスとみなして省いてしまいます。そこで「何も宣言しないパスは残す」と決めました。</p>
+<h4>SetStablePowerStateの前に、開発者モードを調べる</h4>
+<p><code>SetStablePowerState</code>は、GPUの周波数を低めに固定します。開発者モードでないPCで呼ぶと、デバイスが失われます。 <span class="tag">仕様</span> 先にレジストリの値を読み、無効なら呼びません。配布する製品には入れない機能です。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-judge">4.1 判定を確かめる</h3>
+<p>Releaseで実行し、Vキーで垂直同期を切り替え、1・2キーで負荷を足して、Pキーを押します。筆者の環境の中央値です。単位はミリ秒です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>間隔</th><th>CPU</th><th>GPU</th><th>判定</th></tr>
+<tr><td>垂直同期あり</td><td>16.66</td><td>0.49</td><td>4.14</td><td>待ち 200枚（全部）</td></tr>
+<tr><td>垂直同期あり、CPUに8ミリ秒</td><td>16.67</td><td>8.46</td><td>4.12</td><td>待ち 200枚（全部）</td></tr>
+<tr><td>垂直同期なし</td><td>0.62</td><td>0.33</td><td>0.60</td><td>GPU 560枚、待ち 37枚、CPU 3枚</td></tr>
+<tr><td>なし、CPUに8ミリ秒</td><td>8.41</td><td>8.41</td><td>0.69</td><td>CPU 200枚（全部）</td></tr>
+<tr><td>なし、GPUに3段</td><td>6.32</td><td>0.40</td><td>6.30</td><td>GPU 199枚、待ち 1枚</td></tr>
+<tr><td>なし、両方</td><td>8.41</td><td>8.40</td><td>6.30</td><td>CPU 200枚（全部）</td></tr>
+</table></div>
+<p>最後の行が、この章の要点です。GPUを6.3ミリ秒から0にしても、間隔は8.41ミリ秒のままです。</p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>あなたの間隔・CPU・GPU</th><th>判定</th></tr>
+<tr><td>垂直同期なし</td><td><input aria-label="なし" data-save="i1"></td><td><input aria-label="なし判定" data-save="i2"></td></tr>
+<tr><td>なし、CPUに8ミリ秒</td><td><input aria-label="CPU8" data-save="i3"></td><td><input aria-label="CPU8判定" data-save="i4"></td></tr>
+<tr><td>なし、GPUに3段</td><td><input aria-label="GPU3" data-save="i5"></td><td><input aria-label="GPU3判定" data-save="i6"></td></tr>
+</table></div>
+
+<h3 id="observe-clock">4.2 同じ描画が、7倍遅く見える</h3>
+<p>表の1行目と3行目は、同じ絵を描いています。それなのに、GPUの時間は4.14ミリ秒と0.60ミリ秒です。<code>nvidia-smi</code>で、実行中の周波数を0.2秒ごとに調べました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>条件</th><th>GPUの周波数</th><th>GPUの時間</th></tr>
+<tr><td>垂直同期あり</td><td>780MHzから255MHzまで下がった</td><td>4.14ミリ秒</td></tr>
+<tr><td>垂直同期なし</td><td>1,980MHz</td><td>0.60ミリ秒</td></tr>
+<tr><td>垂直同期あり、固定</td><td>1,365MHz</td><td>0.83ミリ秒</td></tr>
+<tr><td>垂直同期なし、固定</td><td>1,365MHz</td><td>0.84ミリ秒</td></tr>
+</table></div>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 154" role="img" aria-labelledby="f2t"><title id="f2t">GPUのフレームの時間</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="8" y="30" class="t">同期あり</text><rect class="hot" x="95" y="14" width="485.4" height="24"/><text x="588" y="30" class="t">4.14ミリ秒</text>
+<text x="8" y="64" class="t">同期なし</text><rect class="hot" x="95" y="48" width="70.3" height="24"/><text x="173" y="64" class="t">0.6ミリ秒</text>
+<text x="8" y="98" class="t">同期あり 固定</text><rect class="hot" x="95" y="82" width="97.3" height="24"/><text x="200" y="98" class="t">0.83ミリ秒</text>
+<text x="8" y="132" class="t">同期なし 固定</text><rect class="hot" x="95" y="116" width="98.5" height="24"/><text x="201" y="132" class="t">0.84ミリ秒</text>
+</svg></div><figcaption>図39-2 固定すると、垂直同期の有無で変わらなくなります。</figcaption></figure>
+<p>垂直同期を有効にしたまま「GPUは4ミリ秒かかる」と報告すると、間違った結論になります。</p>
+
+<h3 id="observe-pix">4.3 PIXのTiming Captureで見る</h3>
+<div class="note"><p>PIXの記録には、管理者の承認が要ります。画面の名前は、版によって変わることがあります。</p></div>
+<ol>
+<li>PIXを開き、<code>Renderer.exe</code>（Release）を起動します。</li>
+<li><strong>Start Timing Capture</strong>のオプションで、<strong>GPU timings</strong>を有効にします。</li>
+<li>記録を始め、数秒後に止めます。</li>
+<li>時間の軸を、Ctrlキーとマウスホイールで拡大します。</li>
+</ol>
+<div class="scroll"><table>
+<tr><th>見る場所</th><th>確かめること</th><th>あなたの結果</th></tr>
+<tr><td>メインスレッドの列</td><td>「記録」「送信と提示」「空きを待つ」の長さ</td><td><input aria-label="PIX CPU" data-save="i7"></td></tr>
+<tr><td>Workerの列</td><td>「記録」の間だけ、影、シーン、ブルームが並ぶか</td><td><input aria-label="PIX Worker" data-save="i8"></td></tr>
+<tr><td>Main Queueの列</td><td>GPUの区間が、記録より後に始まるか。その差</td><td><input aria-label="PIX GPU" data-save="i9"></td></tr>
+<tr><td>垂直同期なし</td><td>GPUの列に、隙間があるか</td><td><input aria-label="PIX 隙間" data-save="i10"></td></tr>
+</table></div>
+
+<h3 id="observe-nsys">4.4 Nsight Systemsで見る</h3>
+<p>Nsight Systemsでも、同じ見方ができます。管理者として起動し、対象に<code>Renderer.exe</code>を選び、DX12のトレースを有効にします。 <span class="tag">NVIDIA公開情報</span> コマンドリストごとのGPUの時間を見るには、<code>--dx12-gpu-workload</code>に当たる項目を選びます。PIXとの違いで気づいたこと: <input aria-label="Nsight Systems" data-save="i11"></p>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-shift">5.1 遅れを無視する</h3>
+<p><code>recorder.Add</code>の最後の引数を<code>0</code>に変えます。負荷を切り替えた直後の数枚で、GPUの時間が2枚ずれます。単体テスト<code>MatchesLateGpuTimeToItsFrame</code>の期待値を、紙の上でも確かめてください。</p>
+
+<h3 id="break-debug">5.2 Debugで測る</h3>
+<p>Debugビルドで、垂直同期を切って記録します。筆者の環境では、判定が「GPU」から「CPU」に変わりました。CPUの時間は0.33ミリ秒から4.55ミリ秒に、GPUの時間は0.60ミリ秒から1.18ミリ秒になりました。 <span class="tag">測定</span> CPUにはデバッグレイヤーと最適化なしの負担がかかり、GPUは暇になって周波数が下がります。<strong>性能は、必ずReleaseで測ります。</strong></p>
+
+<h3 id="break-optimize">5.3 負荷を、消えるように書く</h3>
+<p><code>BusyWork.hlsl</code>の最後の行を、<code>if (value &gt; 1000.0) Result[0] = value;</code>に変えます。2キーを押しても、GPUの時間がほとんど増えません。筆者が第38章で、実際にした間違いです。</p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 周波数を固定する、2つの方法</summary>
+<div class="scroll"><table>
+<tr><th>方法</th><th>固定する物</th><th>必要な物</th></tr>
+<tr><td><code>SetStablePowerState</code></td><td>GPUの周波数。メモリは固定しない</td><td>開発者モード</td></tr>
+<tr><td><code>nvidia-smi --lock-gpu-clocks</code>、<code>--lock-memory-clocks</code></td><td>両方</td><td>管理者のコンソール</td></tr>
+</table></div>
+<p>NVIDIAは、<code>SetStablePowerState</code>だけに頼らず、<code>nvidia-smi</code>を使うことを勧めています。 <span class="tag">NVIDIA公開情報</span> 筆者の環境では、<code>SetStablePowerState</code>で1,365MHzになりました。この値を<code>nvidia-smi</code>に渡すのが、NVIDIAの手順です。</p>
+<p>管理者のコンソールで、次のように使います。測り終えたら、<strong>必ず戻します</strong>。</p>
+<pre class="out"><code>nvidia-smi --lock-gpu-clocks=1365
+nvidia-smi --reset-gpu-clocks</code></pre>
+<div class="warn"><p>固定したままにすると、ほかのアプリも遅いままになります。戻す命令を、先にコピーしておいてください。</p></div>
+</details>
+
+<details class="deep"><summary>6.2 第38章の推測を、確かめる</summary>
+<p>第38章では、GPUを休ませた後のZstdの展開が遅いのは、周波数が原因だと推測しました。周波数を固定して、同じ実験をしました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>直前にしたこと</th><th>固定なし</th><th>1,365MHzに固定</th></tr>
+<tr><td>GPUに100ミリ秒、計算をさせる</td><td>104.9（103〜112）</td><td>136.0（134〜137）</td></tr>
+<tr><td>300ミリ秒、何もしない</td><td>224.4（116〜239）</td><td>137.2（135〜140）</td></tr>
+</table></div>
+<p>固定すると、差もばらつきも、ほとんど消えました。推測は正しかったと言えます。</p>
+<p>一方で、固定した値は、本来の速さより遅くなりました。固定は<strong>2つの案を比べる</strong>ための道具です。遊ぶ人が感じる速さは、固定しないで測ります。Microsoftの文書も、固定して得た結論を、普段の条件で確かめるように書いています。 <span class="tag">仕様</span></p>
+</details>
+
+<details class="deep"><summary>6.3 測ること自体の負担</summary>
+<p>目印の負担を測りました。<code>USE_PIX</code>を消した場合と比べて、CPUの時間の中央値は、どちらも0.34〜0.37ミリ秒でした。1フレームに10個ほどの目印なら、差はばらつきに隠れます。 <span class="tag">測定</span> 描画の1回ごとに付けると、数千回になり、話が変わります。</p>
+<p>PIXの記録中は、負担がもっと増えます。CPUサンプルを細かく取るほど、メモリの割り当てを全部記録するほど、重くなります。 <span class="tag">仕様</span> 最初はGPU timingsだけを選び、必要になった物を足してください。</p>
+<p>GPUの時刻の記録も、無料ではありません。命令の流れに区切りが入り、前後の仕事が重なりにくくなることがあります。そのため、区間を細かく分けるほど、足した時間と全体の時間がずれていきます。</p>
+</details>
+
+<details class="deep"><summary>6.4 平均、中央値、99パーセンタイル</summary>
+<p>動きの滑らかさは、平均では分かりません。100枚のうち1枚だけ50ミリ秒かかると、平均は少ししか動きませんが、人の目には引っかかって見えます。</p>
+<p>99パーセンタイルは、「100枚のうち99枚は、これより短い」という値です。600枚を記録すると、上から6番目に当たります。最大の値は、1回の偶然で決まるので、比べるのには向きません。</p>
+<p>比べるときは、枚数をそろえ、同じカメラの位置で、少なくとも3回測ります。3回の差よりも小さい改善は、改善とは言えません。</p>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>単体テストが74個とも成功した</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>1キーと2キーで、判定がCPUとGPUに変わった</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>「負荷」がGPUの時間に数ミリ秒で表れた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>垂直同期の有無で、GPUの時間が変わる理由を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c6"><span>PIXの時間の軸で、「空きを待つ」を見つけた</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>PIXに目印が出ない</td><td><code>USE_PIX</code>が、<code>pix3.h</code>より後にある。DLLがない</td><td><code>bin\Release\WinPixEventRuntime.dll</code></td></tr>
+<tr><td>目印の日本語が読めない</td><td><code>char</code>の文字列で渡した</td><td><code>L"..."</code>で渡す</td></tr>
+<tr><td>測るたびにGPUの時間が違う</td><td>周波数が変わっている</td><td>別の窓で<code>nvidia-smi --query-gpu=clocks.gr --format=csv -l 1</code></td></tr>
+<tr><td>「開発者モードではないので、できません」</td><td>Windowsの設定</td><td>設定の「開発者向け」</td></tr>
+<tr><td>いつも「待ち」と判定される</td><td>垂直同期が有効。または枚数の上限がある</td><td>Vキー</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li>間隔を決めるのは、CPU、GPU、画面の更新待ちのどれかです。長いほうだけを直します。</li>
+<li>周波数が変わると、同じ仕事の時間が数倍変わります。比べるときは固定します。</li>
+<li>判定の道具は、答えの分かっている負荷で確かめてから使います。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>GPU律速だと分かったら、次は「GPUの中の、どこが遅いのか」です。第40章では、Nsight GraphicsのGPU Traceを使い、詰まっているユニットを探します。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://devblogs.microsoft.com/pix/timing-captures-new/">Timing Captures</a>、<a href="https://devblogs.microsoft.com/pix/winpixeventruntime/">WinPixEventRuntime</a>（PIX on Windows）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-setstablepowerstate">ID3D12Device::SetStablePowerState</a>（Microsoft Learn）</li>
+<li><a href="https://developer.nvidia.com/blog/advanced-api-performance-setstablepowerstate/">Advanced API Performance: SetStablePowerState</a>（NVIDIA）</li>
+<li><a href="https://docs.nvidia.com/nsight-systems/UserGuide/index.html">Nsight Systems User Guide</a>、<a href="https://docs.nvidia.com/deploy/nvidia-smi/index.html">nvidia-smi</a>（NVIDIA）</li>
+</ul>

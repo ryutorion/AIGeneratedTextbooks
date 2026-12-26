@@ -1,0 +1,574 @@
+<header>
+<h1>第57章 総合演習</h1>
+<p class="lead">要件を数字にし、予算を分け、使う機能を選びます。設計が守られているかは、プログラムに調べさせます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>「何を作るか」を、測れる要件に書き直します。</li>
+<li>GPU、CPU、VRAMの予算を決め、処理ごとに分けます。</li>
+<li><code>Renderer.exe budget stable</code>で、予算を守れているかを自動で調べます。</li>
+<li>自分のレンダラーの設計書を書きます。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch38.html">第38章</a>（方式の比較）、<a href="ch42.html">第42章</a>（CPU側とPSO生成）、<a href="ch47.html">第47章</a>（クラッシュ解析の運用）、<a href="ch49.html">第49章</a>（バインドレス）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜2と完成コードの、DebugとRelease。単体テスト110個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>Debugでの描画と、Releaseでの予算の測定。デバッグレイヤーの警告は0件。GPU-Based Validationは、WARPで4つの作り方とも警告0件</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td>NVIDIA GPUでのGPU-Based Validation。第56章でGPUが止まったため、この章では行っていません。レイトレーシングの処理は、WARPでは調べられません。同じ処理は、第55章で検証済みです</td></tr>
+</table></div>
+
+<h2 id="concept">2. 概念: 設計は、捨てる物を決めること</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>ここまでに、たくさんの仕組みを学びました。すべてを使うのが、よい設計ではありません。</p>
+<ul>
+<li>機能を足すと、確かめる組み合わせが増える。</li>
+<li>どれも単独では速くても、合わせると1フレームに収まらない。</li>
+<li>「速くしたい」だけでは、いつ終わりにしてよいか分からない。</li>
+</ul>
+<p>そこで、先に数字を決めます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f1t"><title id="f1t">設計の進め方</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="152" height="60" rx="5"/>
+<text x="72" y="40" class="t">要件</text>
+<text x="54" y="58" class="t">測れる数字</text>
+<path class="ar" marker-end="url(#a1)" d="M160 44H184"/>
+<rect class="box" x="186" y="14" width="152" height="60" rx="5"/>
+<text x="249" y="40" class="t">予算</text>
+<text x="225" y="58" class="t">処理に分ける</text>
+<path class="ar" marker-end="url(#a1)" d="M337 44H361"/>
+<rect class="hot" x="363" y="14" width="152" height="60" rx="5"/>
+<text x="409" y="40" class="t">機能を選ぶ</text>
+<text x="409" y="58" class="t">必須と代替</text>
+<path class="ar" marker-end="url(#a1)" d="M514 44H538"/>
+<rect class="hot" x="540" y="14" width="152" height="60" rx="5"/>
+<text x="604" y="40" class="t">測る</text>
+<text x="580" y="58" class="t">自動で比べる</text>
+</svg></div><figcaption>図57-1 左から順に決めます。収まらなければ、要件か機能の選び方へ戻ります。</figcaption></figure>
+
+<h3 id="requirement">2.2 要件を数字にする</h3>
+<div class="scroll"><table>
+<tr><th>あいまいな要件</th><th>測れる要件</th></tr>
+<tr><td>なめらかに動く</td><td>1280×720で、100枚のうち95枚が4.17ミリ秒（毎秒240枚）以内</td></tr>
+<tr><td>いろいろなPCで動く</td><td>RTX 20シリーズ以降。シェーダーモデル6.9とDXR Tier 1.2に対応したドライバー</td></tr>
+<tr><td>メモリを使いすぎない</td><td>VRAMは2,048MBまで</td></tr>
+<tr><td>落ちても直せる</td><td>停止したら、ダンプ、ログ、記号ファイルがそろう</td></tr>
+</table></div>
+<p>平均ではなく95枚で決めるのは、たまに起きる引っかかりを隠さないためです。残りの5枚は、OSなどの影響を許す分です。最悪の1枚を条件にすると、1回の割り込みで不合格になり、結果が安定しません。</p>
+
+<h3 id="budget">2.3 予算を分ける</h3>
+<p>4.17ミリ秒をすべて使うと、少し重い場面で足りなくなります。2割を残し、GPUの予算を3.3ミリ秒にしました。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 150" role="img" aria-labelledby="f2t"><title id="f2t">GPUの1フレームの予算</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="10" y="40" width="61" height="44"/><text x="40" y="67" text-anchor="middle">構造</text>
+<rect class="box" x="71" y="40" width="30" height="44"/><text x="86" y="104" text-anchor="middle">選別と影</text>
+<rect class="box" x="101" y="40" width="137" height="44"/><text x="169" y="67" text-anchor="middle">シーン</text>
+<rect class="box" x="238" y="40" width="38" height="44"/><text x="257" y="104" text-anchor="middle">2回目</text>
+<rect class="box" x="276" y="40" width="114" height="44"/><text x="333" y="67" text-anchor="middle">映り込み</text>
+<rect class="box" x="390" y="40" width="84" height="44"/><text x="432" y="67" text-anchor="middle">茂み</text>
+<rect class="box" x="474" y="40" width="30" height="44"/><text x="489" y="104" text-anchor="middle">仕上げ</text>
+<rect class="hot" x="512" y="40" width="132" height="44"/><text x="578" y="67" text-anchor="middle">余白</text>
+<text x="10" y="28">0</text><text x="512" y="28" text-anchor="middle">3.3</text><text x="644" y="28" text-anchor="end">4.17ミリ秒</text>
+</svg></div><figcaption>図57-2 長さが、割り当てた時間です。合計は3.25ミリ秒で、フレームの予算3.3ミリ秒に収めます。4.17ミリ秒までの残りは、重い場面のための余白です。</figcaption></figure>
+<p>CPUの予算は、1ミリ秒です。描画のほかに、ゲームの計算や音の処理が加わることを考え、小さくしました。</p>
+
+<h3 id="choose">2.4 機能を、必須と代替に分ける</h3>
+<div class="scroll"><table>
+<tr><th>機能</th><th>扱い</th><th>使えないとき</th></tr>
+<tr><td>Enhanced Barriers、バインドレス</td><td>必須</td><td>理由を表示して終わる</td></tr>
+<tr><td>メッシュシェーダー、レイトレーシング</td><td>必須</td><td>理由を表示して終わる</td></tr>
+<tr><td>GPUによる展開</td><td>代替あり</td><td>CPUで展開する（第35章）</td></tr>
+<tr><td>レイの並べ替え（SER）</td><td>代替あり</td><td>指定しても、順番が変わらないだけ（第54章）</td></tr>
+<tr><td>ワークグラフ</td><td>代替あり</td><td>増幅シェーダーを使う（第56章）</td></tr>
+</table></div>
+<p>必須を増やすと、コードは簡単になり、動くPCは減ります。代替を増やすと、その逆です。<strong>代替を1つ足すたびに、確かめる組み合わせが増えます。</strong></p>
+
+<h3 id="layers">2.5 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>設計で決めること</th></tr>
+<tr><td>API</td><td>必須の機能と、代替のある機能</td></tr>
+<tr><td>ランタイムとドライバー</td><td>PSOを作る時期、キャッシュの残し方</td></tr>
+<tr><td>GPU</td><td>処理ごとの時間と、VRAMの予算</td></tr>
+<tr><td>観測</td><td>何を、どこで、何回測るか。止まったときに何を残すか</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch56</code>を<code>code\ch57</code>へ複製して始めます。次の276個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない276個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BushShape.cpp-->
+<!--code step1/BushShape.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Culling.cpp-->
+<!--code step1/Culling.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Device.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/GeometryCounter.cpp-->
+<!--code step1/GeometryCounter.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Leaves.cpp-->
+<!--code step1/Leaves.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Meshlet.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/ObjectList.h-->
+<!--code step1/OpacityMap.cpp-->
+<!--code step1/OpacityMap.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/RayScene.cpp-->
+<!--code step1/RayScene.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/Reflections.cpp-->
+<!--code step1/Reflections.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Cull.hlsl-->
+<!--code step1/Shaders/CullGraph.hlsl-->
+<!--code step1/Shaders/CullObject.hlsli-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/ListMS.hlsl-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshAS.hlsl-->
+<!--code step1/Shaders/MeshMS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Meshlet.hlsli-->
+<!--code step1/Shaders/MeshletCull.hlsli-->
+<!--code step1/Shaders/MeshletList.hlsli-->
+<!--code step1/Shaders/Reflections.hlsl-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/Scene.hlsli-->
+<!--code step1/Shaders/SelectMeshlet.hlsli-->
+<!--code step1/Shaders/SelectMeshlets.hlsl-->
+<!--code step1/Shaders/Shading.hlsli-->
+<!--code step1/Shaders/ShadowAS.hlsl-->
+<!--code step1/Shaders/ShadowMS.hlsl-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/Transform.hlsli-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/Shaders/Visibility.hlsli-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/StructureBuffer.cpp-->
+<!--code step1/StructureBuffer.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/OpacityMapTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkGraph.cpp-->
+<!--code step1/WorkGraph.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: 予算を、ファイルに書く</h3>
+<!--code step1/Budget.h-->
+<!--code step1/Budget.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/budget.json-->
+<!--code step1/Renderer.vcxproj-->
+<!--code step1/Tests/BudgetTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<p>単体テストが4つ増えます。画面は変わりません。</p>
+<h4>コードではなく、JSONに書く</h4>
+<p>予算は、プログラマーでない人も相談して決めます。ビルドし直さずに変えられる形にしました。読み込みには、第22章で作った<code>Json</code>を使います。</p>
+<h4>書き間違いを、読むときに見つける</h4>
+<p>処理の予算の合計が、フレームの予算を超えていたら、例外にします。守れない計画のまま、測り始めないためです。</p>
+<h4>予算のない処理は、不合格にする</h4>
+<p>新しい処理を足して、予算を決め忘れることがあります。上限を0として扱うので、必ず見つかります。</p>
+<div class="note"><p>逆の場合は見つかりません。予算にあるのに、1度も測られなかった処理は、0ミリ秒として合格になります。名前を変えたときは、注意してください。</p></div>
+
+<h3 id="step2">3.2 ステップ2: 決まった場所を回って測る</h3>
+<!--code step2/BudgetRun.h-->
+<!--code step2/BudgetRun.cpp-->
+<!--code step2/main.cpp-->
+<!--code step2/Renderer.vcxproj-->
+<p>これが本書の完成形です。次のように動かします。</p>
+<pre class="out"><code>.\bin\Release\Renderer.exe budget stable</code></pre>
+<h4>4つの場所を選んだ理由</h4>
+<p>重い処理は、場所によって違います。1か所だけで測ると、そこだけ速い設計になります。</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>重くなる処理</th></tr>
+<tr><td>始まりの場所</td><td>全体の基準</td></tr>
+<tr><td>茂みの前</td><td>茂み</td></tr>
+<tr><td>壺の後ろ</td><td>映り込み</td></tr>
+<tr><td>高い所</td><td>物の数が多い</td></tr>
+</table></div>
+<h4>初めの120枚を捨てる</h4>
+<p>場所を変えた直後は、細かい絵の読み込みが続きます。GPUの時間も、2フレーム遅れて届きます。落ち着いてから600枚を測ります。上位5%にあたる30枚が残るので、1枚の外れ値には動かされません。</p>
+<h4>結果を、終了コードで返す</h4>
+<p>収まれば0、超えれば1を返します。自動でビルドする仕組みから呼べば、遅くなった変更をその日に見つけられます。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-budget">4.1 予算と、測った値</h3>
+<p>RTX 3080 Ti、Release、<code>stable</code>での結果です。100枚に95枚が収まる値で、単位はミリ秒です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>処理</th><th>予算</th><th>始まり</th><th>茂みの前</th><th>壺の後ろ</th><th>高い所</th></tr>
+<tr><td>フレーム</td><td>3.30</td><td>1.243</td><td>1.628</td><td>1.682</td><td>1.408</td></tr>
+<tr><td>加速構造</td><td>0.40</td><td>0.249</td><td>0.247</td><td>0.248</td><td>0.248</td></tr>
+<tr><td>間引き</td><td>0.10</td><td>0.009</td><td>0.010</td><td>0.007</td><td>0.010</td></tr>
+<tr><td>影</td><td>0.10</td><td>0.019</td><td>0.019</td><td>0.019</td><td>0.019</td></tr>
+<tr><td>シーン</td><td>0.90</td><td>0.510</td><td>0.632</td><td>0.612</td><td>0.587</td></tr>
+<tr><td>間引き2</td><td>0.15</td><td>0.063</td><td>0.063</td><td>0.065</td><td>0.063</td></tr>
+<tr><td>シーン2</td><td>0.10</td><td>0.029</td><td>0.032</td><td>0.026</td><td>0.030</td></tr>
+<tr><td>映り込み</td><td>0.75</td><td>0.169</td><td>0.214</td><td><strong>0.516</strong></td><td>0.196</td></tr>
+<tr><td>茂み</td><td>0.55</td><td>0.173</td><td><strong>0.376</strong></td><td>0.164</td><td>0.231</td></tr>
+<tr><td>トーン</td><td>0.05</td><td>0.031</td><td>0.032</td><td>0.031</td><td>0.032</td></tr>
+<tr><td>ブルーム</td><td>0.15</td><td>0.072</td><td>0.072</td><td>0.072</td><td>0.072</td></tr>
+<tr><td>CPU</td><td>1.00</td><td>0.437</td><td>0.462</td><td>0.455</td><td>0.459</td></tr>
+</table></div>
+<p>VRAMは843〜844MBで、予算の2,048MBに収まりました。3回続けて動かし、3回とも合格でした。</p>
+<ul>
+<li>映り込みと茂みは、場所によって2倍以上変わりました。1か所だけの測定では、分からないことです。</li>
+<li>この場面とGPUでは、予算の半分ほどしか使っていません。解像度を上げる、物を増やす、弱いGPUも対象にする、という選択ができます。</li>
+</ul>
+<p>あなたの環境: 結果 <input aria-label="合否" data-save="i1">、いちばん予算に近い処理 <input aria-label="処理" data-save="i2">、その値 <input aria-label="値" data-save="i3"></p>
+
+<h3 id="observe-pix">4.2 PIXで、設計書と見比べる</h3>
+<p>PIXで1フレームを記録し、イベントの一覧を開きます。設計書の処理の一覧と、名前と順番が同じかを確かめます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>設計書にない処理</td><td><input aria-label="処理" data-save="i4"></td></tr>
+<tr><td>いちばん長い処理</td><td><input aria-label="処理" data-save="i5"></td></tr>
+<tr><td>思っていたより長い処理</td><td><input aria-label="処理" data-save="i6"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+<p><code>bin\Release\Assets\budget.json</code>を書き換えます。ビルドは要りません。</p>
+
+<h3 id="break-tight">5.1 予算を、守れない値にする</h3>
+<p>シーンの0.90を0.30にします。4か所とも、次のような行が出て、終了コードが1になりました。 <span class="tag">測定</span></p>
+<pre class="out"><code>  ×    0.505 /    0.300  シーン
+予算の結果    : 超えた物がある</code></pre>
+
+<h3 id="break-over">5.2 合計が、フレームを超える</h3>
+<p>シーンを1.90にします。測り始める前に、次の文を出して終わりました。 <span class="tag">測定</span></p>
+<pre class="out"><code>パスの予算の合計4.25が、フレームの予算3.30を超えています</code></pre>
+
+<h3 id="break-forget">5.3 予算を決め忘れる</h3>
+<p>「ブルーム」の名前を「予備」に変えます。ブルームが上限0の処理として、不合格になりました。 <span class="tag">測定</span> 「予備」は測られないので、0ミリ秒で合格になります。</p>
+
+<h2 id="exercise">6. 演習: 自分の設計書を書く</h2>
+
+<h3 id="template">6.1 設計書のひな形</h3>
+<p>次の8つを、1〜2ページに書きます。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>書くこと</th><th>本書での記入例</th></tr>
+<tr><td>1. 目的</td><td>誰が、何のために使うか</td><td>学習者が、D3D12の仕組みを確かめる</td></tr>
+<tr><td>2. 要件</td><td>測れる数字</td><td>2.2節の表</td></tr>
+<tr><td>3. 予算</td><td>GPU、CPU、VRAM</td><td><code>budget.json</code></td></tr>
+<tr><td>4. 処理の一覧</td><td>順番と、読む物・書く物</td><td>加速構造→間引き→影→シーン→映り込み→茂み→仕上げ</td></tr>
+<tr><td>5. リソース</td><td>大きさ、寿命、置き場所</td><td>描くテクスチャは、寿命が重ならなければ同じ場所に置く（第31章）</td></tr>
+<tr><td>6. 機能</td><td>必須と代替</td><td>2.4節の表</td></tr>
+<tr><td>7. 失敗したとき</td><td>対応外、メモリ不足、GPUの停止</td><td>理由を表示して終わる。停止ならダンプを残す</td></tr>
+<tr><td>8. 測る計画</td><td>場所、枚数、合格の条件</td><td>4か所、600枚、95枚が予算内</td></tr>
+</table></div>
+
+<h3 id="tasks">6.2 3つの課題</h3>
+<p>1つを選び、設計書を書いてから実装します。</p>
+<div class="scroll"><table>
+<tr><th>課題</th><th>要件</th><th>考えること</th></tr>
+<tr><td>A. 弱いGPU</td><td>GPUの1フレームを、いまの半分にする</td><td>何を捨てるか。絵の違いを、どう確かめるか</td></tr>
+<tr><td>B. 広い街</td><td>箱を10万個置き、予算は変えない</td><td><code>MaxObjects</code>は8,192。どの上限を、どう変えるか</td></tr>
+<tr><td>C. 4K</td><td>3840×2160で、1フレーム8.3ミリ秒</td><td>画素の数で増える処理と、増えない処理はどれか</td></tr>
+</table></div>
+<div class="warn"><p>課題Bでは、バッファーの大きさ、C++の上限、シェーダーの上限を、必ず一緒に変えてください。1つだけ大きくすると、範囲の外へ書き込み、GPUが止まることがあります。始める前に、作業中のデータを保存してください。</p></div>
+
+<h3 id="score">6.3 自分で採点する</h3>
+<div class="scroll"><table>
+<tr><th>観点</th><th>2点</th><th>1点</th><th>0点</th></tr>
+<tr><td>要件</td><td>すべて測れる</td><td>一部だけ数字</td><td>「速い」「きれい」だけ</td></tr>
+<tr><td>予算</td><td>処理ごとに分け、余白がある</td><td>合計だけ</td><td>ない</td></tr>
+<tr><td>選んだ理由</td><td>使わない案と、その理由もある</td><td>使う理由だけ</td><td>「新しいから」</td></tr>
+<tr><td>確かめ方</td><td>複数の場所で、自動</td><td>手で1か所</td><td>見た目だけ</td></tr>
+<tr><td>失敗したとき</td><td>原因を調べる物が残る</td><td>文を出して終わる</td><td>考えていない</td></tr>
+</table></div>
+<p>8点以上なら、人に見せて相談できる設計書です。0点の観点があれば、実装の前に書き直します。</p>
+
+<h2 id="deep">7. 深掘り</h2>
+<p>ここからは、読み飛ばしてもかまいません。</p>
+
+<details class="deep"><summary>7.1 本書の設計を、見直す</summary>
+<p>本書のコードは、章ごとに1つの仕組みを足せるように作りました。製品として作るなら、変えたい所があります。</p>
+<div class="scroll"><table>
+<tr><th>いまの設計</th><th>困ること</th><th>変えるなら</th></tr>
+<tr><td><code>SceneRenderer</code>が、すべての処理を知っている（<code>.cpp</code>が497行）</td><td>処理を足すたびに、同じファイルを変える</td><td>処理ごとにクラスを分け、グラフへ登録させる</td></tr>
+<tr><td>失敗は、ほとんど例外で終わる</td><td>メモリが足りないだけで終わってしまう</td><td>絵の細かさを下げて続ける。例外は、直せない失敗だけにする</td></tr>
+<tr><td>数の上限が固定（物8,192個など）</td><td>大きな場面を作れない</td><td>場面を読んだときに決め、足りなければ作り直す</td></tr>
+<tr><td>茂みは、間引きの対象でない</td><td>隠れていても、レイで調べる</td><td>間引きの結果で、レイを飛ばす範囲を決める</td></tr>
+<tr><td>三角形の作り方が4つある</td><td>確かめる組み合わせが多い</td><td>測って1つに決め、残りは消す</td></tr>
+</table></div>
+<p>固定の上限には、よい面もあります。足りないことが起動時に分かり、実行中にメモリを確保しません。<strong>悪い設計だったのではなく、目的が「学ぶこと」だったのです。</strong> 目的が変われば、よい設計も変わります。</p>
+</details>
+
+<details class="deep"><summary>7.2 機能の選び方を、測定から振り返る</summary>
+<p>同じ場面でも、新しい機能がいつも速いわけではありませんでした。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>章</th><th>試したこと</th><th>この環境での結果</th></tr>
+<tr><td>54</td><td>レイの並べ替え</td><td>RTX 30シリーズは並べ替えないので、時間は同じ</td></tr>
+<tr><td>55</td><td>Opacity Micromaps</td><td>茂みが0.453から0.348ミリ秒に。細かくしすぎると遅くなった</td></tr>
+<tr><td>56</td><td>ワークグラフ</td><td>一覧作りは、<code>ExecuteIndirect</code>の約4分の1。全体では増幅シェーダーが最速</td></tr>
+</table></div>
+<p>GPUの世代が変われば、結果も変わります。だから、結論ではなく、<strong>測る方法</strong>を残します。</p>
+</details>
+
+<details class="deep"><summary>7.3 自動の測定で、間違えやすいこと</summary>
+<ul>
+<li><code>stable</code>は、GPUの周波数を固定します。値は安定しますが、ふだんの速さではありません。利用者の体験は、固定しないで測ります。</li>
+<li>ほかのプログラムが動いていると、値が変わります。測る間は、ビルドも止めます。</li>
+<li>予算ぎりぎりの値は、合格と不合格を行き来します。「前回より10%遅い」のような比較も、併せて使います。</li>
+<li>予算は、GPUの機種ごとに要ります。1台の結果で、ほかのPCを判断できません。</li>
+</ul>
+</details>
+
+<h2 id="checklist">8. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span><code>Renderer.exe budget stable</code>が、最後まで動いた</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>予算を厳しくして、不合格になることを確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>設計書の8つの項目を、自分の言葉で埋めた</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>使わないと決めた機能を1つ挙げ、理由を言える</span></label></li>
+</ul>
+
+<h2 id="trouble">9. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>毎回、結果が変わる</td><td>周波数が固定されていない。ほかのプログラムが動いている</td><td><code>stable</code>を付けたか。タスクマネージャー</td></tr>
+<tr><td><code>stable</code>で失敗する</td><td>Windowsの開発者モードが無効</td><td>設定の「開発者向け」</td></tr>
+<tr><td>ある処理だけ、上限が0.000</td><td><code>budget.json</code>の名前が、区間の名前と違う</td><td>ログの名前と、JSONの名前を見比べる</td></tr>
+<tr><td><code>budget.json</code>を直しても変わらない</td><td>出力先ではなく、元のファイルを直した</td><td>直した後にビルドしたか</td></tr>
+</table></div>
+
+<h2 id="summary">10. まとめ</h2>
+<ul>
+<li>設計は、測れる要件から始めます。予算は処理ごとに分け、余白を残します。</li>
+<li>機能は、必須と代替に分けます。使わないと決めることも、設計です。</li>
+<li>守れているかは、複数の場所で、自動で調べます。</li>
+</ul>
+
+<h3 id="next">この本の終わりに</h3>
+<p>最初の章では、窓が1つ開くだけでした。いまは、API呼び出しがGPUで何を起こすかを考え、測り、止まったときに原因を探せます。</p>
+<p>次に作る物は、あなたが決めてください。迷ったら、6.2節の課題を1つ選び、要件を数字にすることから始めます。</p>
+
+<h3 id="references">参照元</h3>
+<p>この章の設計と値は、本書の各章の測定に基づきます。各章の仕様と資料は、それぞれの章の参照元にあります。</p>

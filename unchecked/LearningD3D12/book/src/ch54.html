@@ -1,0 +1,519 @@
+<header>
+<h1>第54章 SER</h1>
+<p class="lead">当たった物を調べる処理と、色を決める処理を分けます。その間で、レイの並べ替えをGPUに頼みます。</p>
+</header>
+
+
+<h2 id="goal">1. この章のゴール</h2>
+<ul>
+<li>隣り合うレイの行き先が、どれだけばらついているかを数えます。</li>
+<li><code>HitObject</code>で、レイの処理を2つに分けます。</li>
+<li>並べ替えのヒントを渡し、効果を測ります。</li>
+</ul>
+
+<h3 id="prerequisite">前提の章</h3>
+<p><a href="ch40.html">第40章</a>（スレッドのまとまり）と、<a href="ch53.html">第53章</a>（シェーダーテーブル）。</p>
+
+<h3 id="verification">この章の検証状況</h3>
+<div class="scroll"><table>
+<tr><th>段階</th><th>この章での対象</th></tr>
+<tr><td><span class="tag ok">ビルド確認済み</span></td><td>ステップ1〜2と完成コードの、DebugとRelease。単体テスト102個も成功</td></tr>
+<tr><td><span class="tag ok">実行確認済み</span></td><td>4つの進め方で描画。デバッグレイヤーとGPU-Based Validationの警告は0件。絵は、第53章とも、4つの間でも、全画素が一致</td></tr>
+<tr><td><span class="tag no">未確認</span></td><td><strong>並べ替えの効果。</strong> 本書のGPU（Ampere世代）は、頼んでも並べ替えません。GeForce RTX 40か50シリーズで、測ってください</td></tr>
+</table></div>
+<div class="note"><p>SER（Shader Execution Reordering）は、GeForce RTX 40シリーズ（Ada）から働く機能です。RTX 20と30では、同じプログラムが動きますが、並べ替えは行われません。Microsoftの記事によると、頼んだせいで遅くなることもありません。 <span class="tag">仕様</span></p></div>
+
+<h2 id="concept">2. 概念: 似た仕事を集めてから動かす</h2>
+
+<h3 id="problem">2.1 解決したい問題</h3>
+<p>GPUは、スレッドを32個ずつまとめて動かします（第6章）。まとまりの中で行き先が分かれると、順番に片付けるので、待つスレッドが出ます。</p>
+<p>映り込みでは、これが起こりやすくなります。隣どうしの画素でも、映る物が床だったり、空だったり、別の球だったりするからです。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 250" role="img" aria-labelledby="f1t"><title id="f1t">並べ替えの前と後</title>
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<text x="30" y="30">前: どのまとまりにも、3種類が混ざる</text>
+<rect class="box" x="30" y="44" width="60" height="38"/><rect class="hot" x="94" y="44" width="60" height="38"/><rect class="box" x="158" y="44" width="60" height="38"/><rect class="box" x="222" y="44" width="60" height="38"/>
+<text x="50" y="69">床</text><text x="114" y="69">球</text><text x="178" y="69">空</text><text x="242" y="69">床</text>
+<rect class="box" x="330" y="44" width="60" height="38"/><rect class="box" x="394" y="44" width="60" height="38"/><rect class="hot" x="458" y="44" width="60" height="38"/><rect class="hot" x="522" y="44" width="60" height="38"/>
+<text x="350" y="69">空</text><text x="414" y="69">床</text><text x="478" y="69">球</text><text x="542" y="69">球</text>
+<path class="ar" marker-end="url(#a1)" d="M306 100 V140"/><text x="322" y="126">並べ替え</text>
+<text x="30" y="168">後: 同じ仕事が集まる</text>
+<rect class="box" x="30" y="182" width="60" height="38"/><rect class="box" x="94" y="182" width="60" height="38"/><rect class="box" x="158" y="182" width="60" height="38"/><rect class="box" x="222" y="182" width="60" height="38"/>
+<text x="50" y="207">床</text><text x="114" y="207">床</text><text x="178" y="207">床</text><text x="242" y="207">空</text>
+<rect class="hot" x="330" y="182" width="60" height="38"/><rect class="hot" x="394" y="182" width="60" height="38"/><rect class="hot" x="458" y="182" width="60" height="38"/><rect class="box" x="522" y="182" width="60" height="38"/>
+<text x="350" y="207">球</text><text x="414" y="207">球</text><text x="478" y="207">球</text><text x="542" y="207">空</text>
+</svg></div><figcaption>図54-1 同じ札のレイを集めると、1つのまとまりが1種類のシェーダーだけを動かします。</figcaption></figure>
+<p>ばらつきには、2種類あります。 <span class="tag">NVIDIA公開情報</span></p>
+<div class="scroll"><table>
+<tr><th>種類</th><th>困ること</th></tr>
+<tr><td>実行のばらつき</td><td>違うシェーダーや分岐に進む。待つスレッドが出る</td></tr>
+<tr><td>データのばらつき</td><td>同じシェーダーでも、違う画像やメモリを読む。キャッシュが効きにくい</td></tr>
+</table></div>
+
+<h3 id="hit-object">2.2 HitObject</h3>
+<p><code>TraceRay</code>は、「当たりを探す」「シェーダーを動かす」を続けて行います。間に何も挟めません。</p>
+<p>シェーダーモデル6.9の<strong>HitObject</strong>は、当たった結果を変数として持ちます。これで、2つの仕事を分けられます。</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 700 88" role="img" aria-labelledby="f2t"><title id="f2t">3つに分ける</title>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="hd" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="box" x="8" y="14" width="211" height="60" rx="5"/>
+<text x="51" y="40" class="t">HitObject::TraceRay</text>
+<text x="77" y="58" class="t">当たりを探す</text>
+<path class="ar" marker-end="url(#a2)" d="M219 44H243"/>
+<rect class="hot" x="245" y="14" width="211" height="60" rx="5"/>
+<text x="291" y="40" class="t">MaybeReorderThread</text>
+<text x="308" y="58" class="t">並べ替えを頼む</text>
+<path class="ar" marker-end="url(#a2)" d="M455 44H479"/>
+<rect class="box" x="481" y="14" width="211" height="60" rx="5"/>
+<text x="567" y="40" class="t">Invoke</text>
+<text x="533" y="58" class="t">シェーダーを動かす</text>
+</svg></div><figcaption>図54-2 当たりを探した後、色を決める前に、並べ替えの機会が生まれます。</figcaption></figure>
+
+<h3 id="hint">2.3 並べ替えの頼み方</h3>
+<p><code>MaybeReorderThread</code>は、<strong>頼むだけ</strong>の関数です。名前のとおり、並べ替えないこともあります。</p>
+<div class="scroll"><table>
+<tr><th>頼み方</th><th>GPUに伝わること</th></tr>
+<tr><td><code>MaybeReorderThread(hit)</code></td><td>次に動くシェーダー</td></tr>
+<tr><td><code>MaybeReorderThread(hit, 値, ビット数)</code></td><td>加えて、アプリが付けた目印。同じ値どうしを近くに集める</td></tr>
+<tr><td><code>MaybeReorderThread(値, ビット数)</code></td><td>目印だけ</td></tr>
+</table></div>
+<p>並べ替えにも時間がかかります。得になるのは、色を決める処理が重く、ばらつきが大きいときです。</p>
+
+<h3 id="layers">2.4 4つの層で整理する</h3>
+<div class="scroll"><table>
+<tr><th>層</th><th>この章での役割</th></tr>
+<tr><td>API</td><td>HLSLの関数だけ。C++側に、並べ替えのための呼び出しはない</td></tr>
+<tr><td>ランタイムとドライバー</td><td>シェーダーモデル6.9のドライバーは、必ず受け付ける。実際に並べ替えるかは、実装が決める <span class="tag">仕様</span></td></tr>
+<tr><td>GPU</td><td>スレッドを止め、値を退避し、別の組み合わせで再開する</td></tr>
+<tr><td>観測</td><td>まとまりの中で、行き先がそろっている割合を数える</td></tr>
+</table></div>
+
+<h2 id="implementation">3. 実装</h2>
+<p><code>code\ch53</code>を<code>code\ch54</code>へ複製して始めます。次の255個は、この章では変わりません。</p>
+<details class="deep"><summary>変わらない255個のファイルの全文</summary>
+<!--code step1/Aftermath.cpp-->
+<!--code step1/Aftermath.h-->
+<!--code step1/AsyncCompute.cpp-->
+<!--code step1/AsyncCompute.h-->
+<!--code step1/Barrier.cpp-->
+<!--code step1/Barrier.h-->
+<!--code step1/BarrierPlan.cpp-->
+<!--code step1/BarrierPlan.h-->
+<!--code step1/Bloom.cpp-->
+<!--code step1/Bloom.h-->
+<!--code step1/Breadcrumbs.cpp-->
+<!--code step1/Breadcrumbs.h-->
+<!--code step1/Buffer.cpp-->
+<!--code step1/Buffer.h-->
+<!--code step1/BusyLoad.cpp-->
+<!--code step1/BusyLoad.h-->
+<!--code step1/BusyWork.cpp-->
+<!--code step1/BusyWork.h-->
+<!--code step1/Camera.h-->
+<!--code step1/CommandContext.cpp-->
+<!--code step1/CommandContext.h-->
+<!--code step1/CommandQueue.cpp-->
+<!--code step1/CommandQueue.h-->
+<!--code step1/Converter/BlockCompress.cpp-->
+<!--code step1/Converter/BlockCompress.h-->
+<!--code step1/Converter/CompareFormats.cpp-->
+<!--code step1/Converter/CompareFormats.h-->
+<!--code step1/Converter/Converter.vcxproj-->
+<!--code step1/Converter/PackTexture.cpp-->
+<!--code step1/Converter/PackTexture.h-->
+<!--code step1/Converter/main.cpp-->
+<!--code step1/CrashBucket.cpp-->
+<!--code step1/CrashBucket.h-->
+<!--code step1/CrashContext.cpp-->
+<!--code step1/CrashContext.h-->
+<!--code step1/CrashDrill.cpp-->
+<!--code step1/CrashDrill.h-->
+<!--code step1/CrashOutbox.cpp-->
+<!--code step1/CrashOutbox.h-->
+<!--code step1/CrashReport.cpp-->
+<!--code step1/CrashReport.h-->
+<!--code step1/Culling.cpp-->
+<!--code step1/Culling.h-->
+<!--code step1/DebugLayer.cpp-->
+<!--code step1/DebugLayer.h-->
+<!--code step1/DepthPyramid.cpp-->
+<!--code step1/DepthPyramid.h-->
+<!--code step1/DescriptorHeap.cpp-->
+<!--code step1/DescriptorHeap.h-->
+<!--code step1/DirectStorageLoader.cpp-->
+<!--code step1/DirectStorageLoader.h-->
+<!--code step1/DrillGate.cpp-->
+<!--code step1/DrillGate.h-->
+<!--code step1/DumpFile.cpp-->
+<!--code step1/DumpFile.h-->
+<!--code step1/DumpOptions.cpp-->
+<!--code step1/DumpOptions.h-->
+<!--code step1/EnvironmentLight.cpp-->
+<!--code step1/EnvironmentLight.h-->
+<!--code step1/Error.h-->
+<!--code step1/Files.cpp-->
+<!--code step1/Files.h-->
+<!--code step1/FrameReport.cpp-->
+<!--code step1/FrameReport.h-->
+<!--code step1/FrameRing.cpp-->
+<!--code step1/FrameRing.h-->
+<!--code step1/Gallery.cpp-->
+<!--code step1/Gallery.h-->
+<!--code step1/Geometry.cpp-->
+<!--code step1/Geometry.h-->
+<!--code step1/GeometryCounter.cpp-->
+<!--code step1/GeometryCounter.h-->
+<!--code step1/Gltf.cpp-->
+<!--code step1/Gltf.h-->
+<!--code step1/GpuMemory.cpp-->
+<!--code step1/GpuMemory.h-->
+<!--code step1/GpuModel.cpp-->
+<!--code step1/GpuModel.h-->
+<!--code step1/GpuTimer.cpp-->
+<!--code step1/GpuTimer.h-->
+<!--code step1/Image.cpp-->
+<!--code step1/Image.h-->
+<!--code step1/ImageQuality.cpp-->
+<!--code step1/ImageQuality.h-->
+<!--code step1/IndexAllocator.h-->
+<!--code step1/Json.cpp-->
+<!--code step1/Json.h-->
+<!--code step1/LinearMath.h-->
+<!--code step1/LoadComparison.cpp-->
+<!--code step1/LoadComparison.h-->
+<!--code step1/LoadMethod.cpp-->
+<!--code step1/LoadMethod.h-->
+<!--code step1/Log.cpp-->
+<!--code step1/Log.h-->
+<!--code step1/Markers.h-->
+<!--code step1/MaterialShow.cpp-->
+<!--code step1/MaterialShow.h-->
+<!--code step1/MemoryPlan.cpp-->
+<!--code step1/MemoryPlan.h-->
+<!--code step1/Mesh.cpp-->
+<!--code step1/Mesh.h-->
+<!--code step1/MeshOptimizer.cpp-->
+<!--code step1/MeshOptimizer.h-->
+<!--code step1/MeshRenderer.cpp-->
+<!--code step1/MeshRenderer.h-->
+<!--code step1/Meshlet.cpp-->
+<!--code step1/Meshlet.h-->
+<!--code step1/MipGenerator.cpp-->
+<!--code step1/MipGenerator.h-->
+<!--code step1/Model.h-->
+<!--code step1/ModelFile.cpp-->
+<!--code step1/ModelFile.h-->
+<!--code step1/ObjectList.h-->
+<!--code step1/OverlapReport.cpp-->
+<!--code step1/OverlapReport.h-->
+<!--code step1/PackedTexture.cpp-->
+<!--code step1/PackedTexture.h-->
+<!--code step1/Picture.cpp-->
+<!--code step1/Picture.h-->
+<!--code step1/Pipeline.cpp-->
+<!--code step1/Pipeline.h-->
+<!--code step1/PipelineBuilder.cpp-->
+<!--code step1/PipelineBuilder.h-->
+<!--code step1/PipelineLibrary.cpp-->
+<!--code step1/PipelineLibrary.h-->
+<!--code step1/PipelineReport.cpp-->
+<!--code step1/PipelineReport.h-->
+<!--code step1/PrivateText.cpp-->
+<!--code step1/PrivateText.h-->
+<!--code step1/RayScene.cpp-->
+<!--code step1/RayScene.h-->
+<!--code step1/ReadFileLoader.cpp-->
+<!--code step1/ReadFileLoader.h-->
+<!--code step1/ReleaseQueue.cpp-->
+<!--code step1/ReleaseQueue.h-->
+<!--code step1/RenderGraph.cpp-->
+<!--code step1/RenderGraph.h-->
+<!--code step1/RenderTexture.cpp-->
+<!--code step1/RenderTexture.h-->
+<!--code step1/Renderer.slnx-->
+<!--code step1/Shader.cpp-->
+<!--code step1/Shader.h-->
+<!--code step1/Shaders/Bloom.hlsli-->
+<!--code step1/Shaders/BloomBlur.hlsl-->
+<!--code step1/Shaders/BloomDown.hlsl-->
+<!--code step1/Shaders/Brdf.hlsli-->
+<!--code step1/Shaders/BrdfTable.hlsl-->
+<!--code step1/Shaders/BusyWork.hlsl-->
+<!--code step1/Shaders/Cull.hlsl-->
+<!--code step1/Shaders/DepthReduce.hlsl-->
+<!--code step1/Shaders/Downsample.hlsl-->
+<!--code step1/Shaders/DrillBreak.hlsl-->
+<!--code step1/Shaders/DrillLink.hlsl-->
+<!--code step1/Shaders/DrillLoop.hlsl-->
+<!--code step1/Shaders/DrillRange.hlsl-->
+<!--code step1/Shaders/DrillRead.hlsl-->
+<!--code step1/Shaders/DrillTable.hlsl-->
+<!--code step1/Shaders/DrillWalk.hlsl-->
+<!--code step1/Shaders/Environment.hlsli-->
+<!--code step1/Shaders/FullscreenVS.hlsl-->
+<!--code step1/Shaders/IrradianceCube.hlsl-->
+<!--code step1/Shaders/Lighting.hlsli-->
+<!--code step1/Shaders/MaterialPS.hlsl-->
+<!--code step1/Shaders/Mesh.hlsli-->
+<!--code step1/Shaders/MeshAS.hlsl-->
+<!--code step1/Shaders/MeshMS.hlsl-->
+<!--code step1/Shaders/MeshPS.hlsl-->
+<!--code step1/Shaders/MeshVS.hlsl-->
+<!--code step1/Shaders/Meshlet.hlsli-->
+<!--code step1/Shaders/MeshletCull.hlsli-->
+<!--code step1/Shaders/Sampling.hlsli-->
+<!--code step1/Shaders/Scene.hlsli-->
+<!--code step1/Shaders/Shading.hlsli-->
+<!--code step1/Shaders/ShadowAS.hlsl-->
+<!--code step1/Shaders/ShadowMS.hlsl-->
+<!--code step1/Shaders/ShadowVS.hlsl-->
+<!--code step1/Shaders/SkyCube.hlsl-->
+<!--code step1/Shaders/SkyPS.hlsl-->
+<!--code step1/Shaders/SpecularCube.hlsl-->
+<!--code step1/Shaders/ToneMapPS.hlsl-->
+<!--code step1/Shaders/Transform.hlsli-->
+<!--code step1/Shaders/UnitFillPS.hlsl-->
+<!--code step1/Shaders/UnitMemory.hlsl-->
+<!--code step1/Shaders/UnitTriangleVS.hlsl-->
+<!--code step1/Shaders/Visibility.hlsli-->
+<!--code step1/ShadowMap.cpp-->
+<!--code step1/ShadowMap.h-->
+<!--code step1/SkyRenderer.cpp-->
+<!--code step1/SkyRenderer.h-->
+<!--code step1/Statistics.cpp-->
+<!--code step1/Statistics.h-->
+<!--code step1/StreamingPlan.cpp-->
+<!--code step1/StreamingPlan.h-->
+<!--code step1/StreamingTexture.cpp-->
+<!--code step1/StreamingTexture.h-->
+<!--code step1/SwapChain.cpp-->
+<!--code step1/SwapChain.h-->
+<!--code step1/Tests/BarrierPlanTests.cpp-->
+<!--code step1/Tests/BreadcrumbsTests.cpp-->
+<!--code step1/Tests/CrashBucketTests.cpp-->
+<!--code step1/Tests/CrashContextTests.cpp-->
+<!--code step1/Tests/CrashOutboxTests.cpp-->
+<!--code step1/Tests/DrillGateTests.cpp-->
+<!--code step1/Tests/DumpOptionsTests.cpp-->
+<!--code step1/Tests/FrameReportTests.cpp-->
+<!--code step1/Tests/GltfTests.cpp-->
+<!--code step1/Tests/ImageQualityTests.cpp-->
+<!--code step1/Tests/IndexAllocatorTests.cpp-->
+<!--code step1/Tests/JsonTests.cpp-->
+<!--code step1/Tests/LinearMathTests.cpp-->
+<!--code step1/Tests/MemoryPlanTests.cpp-->
+<!--code step1/Tests/MeshOptimizerTests.cpp-->
+<!--code step1/Tests/MeshletTests.cpp-->
+<!--code step1/Tests/PackedTextureTests.cpp-->
+<!--code step1/Tests/PrivateTextTests.cpp-->
+<!--code step1/Tests/StatisticsTests.cpp-->
+<!--code step1/Tests/StreamingPlanTests.cpp-->
+<!--code step1/Tests/Tests.vcxproj-->
+<!--code step1/Tests/TextureFileTests.cpp-->
+<!--code step1/Tests/VisibilityTests.cpp-->
+<!--code step1/Tests/WorkerPoolTests.cpp-->
+<!--code step1/Text.h-->
+<!--code step1/Texture.cpp-->
+<!--code step1/Texture.h-->
+<!--code step1/TextureFile.cpp-->
+<!--code step1/TextureFile.h-->
+<!--code step1/TextureLoader.h-->
+<!--code step1/TextureUpload.cpp-->
+<!--code step1/TextureUpload.h-->
+<!--code step1/TilePool.cpp-->
+<!--code step1/TilePool.h-->
+<!--code step1/TimeoutReport.cpp-->
+<!--code step1/TimeoutReport.h-->
+<!--code step1/ToneMapper.cpp-->
+<!--code step1/ToneMapper.h-->
+<!--code step1/Triage/DumpReader.cpp-->
+<!--code step1/Triage/DumpReader.h-->
+<!--code step1/Triage/PixLibrary.cpp-->
+<!--code step1/Triage/PixLibrary.h-->
+<!--code step1/Triage/SymbolStore.cpp-->
+<!--code step1/Triage/SymbolStore.h-->
+<!--code step1/Triage/Triage.vcxproj-->
+<!--code step1/Triage/main.cpp-->
+<!--code step1/UnitLoad.cpp-->
+<!--code step1/UnitLoad.h-->
+<!--code step1/UnitReport.cpp-->
+<!--code step1/UnitReport.h-->
+<!--code step1/UploadRing.cpp-->
+<!--code step1/UploadRing.h-->
+<!--code step1/Visibility.h-->
+<!--code step1/Window.cpp-->
+<!--code step1/Window.h-->
+<!--code step1/WorkerPool.cpp-->
+<!--code step1/WorkerPool.h-->
+<!--code step1/app.manifest-->
+</details>
+
+<h3 id="step1">3.1 ステップ1: レイの処理を分け、4つの進め方を用意する</h3>
+<!--code step1/Device.h-->
+<!--code step1/Device.cpp-->
+<!--code step1/Reflections.h-->
+<!--code step1/Reflections.cpp-->
+<!--code step1/Shaders/Reflections.hlsl-->
+<!--code step1/SceneRenderer.h-->
+<!--code step1/SceneRenderer.cpp-->
+<!--code step1/main.cpp-->
+<!--code step1/Renderer.vcxproj-->
+<p>Oキーで、進め方が変わります。</p>
+<div class="scroll"><table>
+<tr><th>進め方</th><th>レイ生成シェーダー</th></tr>
+<tr><td>続けて行う</td><td><code>RayGeneration</code>（第53章と同じ）</td></tr>
+<tr><td>2つに分ける</td><td><code>RayGenerationInTwoSteps</code>。並べ替えは頼まない</td></tr>
+<tr><td>シェーダーごとに並べ替える</td><td><code>RayGenerationByHit</code></td></tr>
+<tr><td>シェーダーと画像ごとに並べ替える</td><td><code>RayGenerationByImage</code></td></tr>
+</table></div>
+<p>「2つに分ける」を入れたのは、分けたことの影響と、並べ替えの効果を、別々に測るためです。</p>
+<h4>ペイロードに、読み書きの約束を書く</h4>
+<p>シェーダーモデル6.7から、ペイロードには<code>[raypayload]</code>と、<code>read</code>、<code>write</code>の指定が必要です。 <span class="tag">仕様</span> だれが書き、だれが読むかが分かるので、コンパイラーは、要らない値を運ばずに済みます。</p>
+<p>書いていて、2つのつまずきがありました。</p>
+<ul>
+<li><code>color</code>は、レイの先のシェーダーだけが書きます。初めに<code>0</code>を入れると、「使われない代入」という警告になります。必要なメンバーにだけ代入しました。</li>
+<li>ペイロードを、別の構造体のメンバーにすると、本書のDXC（1.10.2611.19）は内部エラーで止まりました。<code>Payload</code>だけの変数にすると通ります。 <span class="tag">測定</span></li>
+</ul>
+<h4>目印には、画像の番号を使う</h4>
+<p>目印に使えるビットは限られます。実装は、全部を見ないこともあります。 <span class="tag">仕様</span> 本書では、画像の番号の下4ビットを渡します。同じ画像を読むレイが集まれば、キャッシュが効きやすくなると考えたからです。</p>
+<h4>対応を確かめる</h4>
+<p>シェーダーモデル6.9は、起動時に必須にしました。並べ替えるかどうかは、<code>OPTIONS22</code>の<code>ShaderExecutionReorderingActuallyReorders</code>で分かります。本書のGPUでは「頼まれても並べ替えない」と出ました。 <span class="tag">測定</span></p>
+
+<h3 id="step2">3.2 ステップ2: まとまりのばらつきを数える</h3>
+<!--code step2/Reflections.h-->
+<!--code step2/Reflections.cpp-->
+<!--code step2/Shaders/Reflections.hlsl-->
+<!--code step2/SceneRenderer.h-->
+<!--code step2/SceneRenderer.cpp-->
+<!--code step2/main.cpp-->
+<p>これがこの章の完成形です。</p>
+<p><code>Invoke</code>の直前で、一緒に動いているスレッドの行き先を比べます。全員が同じなら、<code>WaveActiveAllEqual</code>が真になります。</p>
+<p>結果は、64フレームに1回だけ数えます。全スレッドが同じ所へ足し込むと、その待ち時間が、測りたい時間に混ざるからです。</p>
+
+<h2 id="observe">4. 観測</h2>
+
+<h3 id="observe-wave">4.1 ばらつきの大きさ</h3>
+<p>1280×720で、終了時の「レイのまとまり」を読みました。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>レイ</th><th>まとまり</th><th>行き先がそろっていた割合</th></tr>
+<tr><td>壺のすぐ前</td><td>425,447</td><td>13,783</td><td>81%</td></tr>
+<tr><td>金色の球の前</td><td>115,161</td><td>3,964</td><td>57%</td></tr>
+</table></div>
+<ul>
+<li>壺の前では、床と空が大きく映ります。隣の行き先は、ほとんど同じです。</li>
+<li>球の前では、曲がった面が、いろいろな向きへレイを返します。<strong>43%のまとまりで、2種類以上のシェーダーを順番に動かしています。</strong></li>
+<li>まとまり1つに入っているレイは、平均で30.9個と29.1個でした。32個に近いので、空きは多くありません。</li>
+</ul>
+<p>並べ替えを頼む進め方でも、この数は1つも変わりませんでした。並べ替えていないことが、ここからも分かります。</p>
+
+<h3 id="observe-time">4.2 時間を比べる</h3>
+<p>Release、垂直同期なし、<code>stable</code>で、1,500フレームを2回ずつ測りました。映り込みだけの時間（ミリ秒）です。 <span class="tag">測定</span></p>
+<div class="scroll"><table>
+<tr><th>進め方</th><th>壺のすぐ前</th><th>金色の球の前</th><th>あなたの環境（球の前）</th></tr>
+<tr><td>続けて行う</td><td>0.151</td><td>0.081</td><td><input aria-label="a" data-save="i1"></td></tr>
+<tr><td>2つに分ける</td><td>0.151</td><td>0.081</td><td><input aria-label="b" data-save="i2"></td></tr>
+<tr><td>シェーダーごと</td><td>0.151</td><td>0.081</td><td><input aria-label="c" data-save="i3"></td></tr>
+<tr><td>シェーダーと画像ごと</td><td>0.151</td><td>0.081</td><td><input aria-label="d" data-save="i4"></td></tr>
+</table></div>
+<p>4つとも同じでした。このGPUでは、分けても、頼んでも、損も得もありません。</p>
+<p>起動時に「頼まれると並べ替える」と出たGPUでは、次の順に見てください。</p>
+<ul>
+<li>まず、「そろっていた割合」が上がったか: <input aria-label="割合" data-save="i5"></li>
+<li>次に、時間が減ったか。割合が上がったのに時間が減らなければ、並べ替えの費用が、得を打ち消しています。</li>
+</ul>
+<p>この場面の光の計算は軽いので、大きな得は期待できません。Microsoftの記事には、専用のサンプルをRTX 4090で動かし、40%速くなった例があります。NVIDIAの記事には、パストレーシングのような、重くてばらつく処理の例があります。</p>
+
+<h3 id="observe-nsight">4.3 Nsight Graphicsで、待っているスレッドを見る</h3>
+<p>GPU Traceで<code>DispatchRays</code>を選び、1つのまとまりの中で、働いていたスレッドの割合を探します。</p>
+<div class="scroll"><table>
+<tr><th>項目</th><th>あなたの結果</th></tr>
+<tr><td>表示の名前</td><td><input aria-label="名前" data-save="i6"></td></tr>
+<tr><td>続けて行うとき</td><td><input aria-label="前" data-save="i7"></td></tr>
+<tr><td>並べ替えたとき</td><td><input aria-label="後" data-save="i8"></td></tr>
+</table></div>
+
+<h2 id="break">5. わざと壊す実験</h2>
+
+<h3 id="break-hint">5.1 役に立たない目印を渡す</h3>
+<p><code>TraceInTwoSteps</code>の<code>Objects[hit.GetInstanceID()].texture</code>を、<code>pixel.x &amp; 15</code>に変えます。隣り合う画素を、わざと別の組に分ける目印です。絵は変わらないはずです。並べ替えは、結果ではなく順番だけを変えるからです。並べ替えるGPUでは、遅くなることがあります。 <span class="tag no">未確認</span>あなたの環境での時間: <input aria-label="時間" data-save="i9"></p>
+
+<h3 id="break-count">5.2 毎フレーム数える</h3>
+<p><code>Reflections.cpp</code>の<code>CountInterval</code>を<code>1</code>にします。計測のための処理が、計測の結果を変えることを確かめる実験です。 <span class="tag no">未確認</span>増えた時間: <input aria-label="時間" data-save="i10"></p>
+
+<h2 id="deep">6. 深掘り</h2>
+<p>ここからは、読み飛ばしても次章へ進めます。</p>
+
+<details class="deep"><summary>6.1 退避する状態の量</summary>
+<p>並べ替えると、スレッドは別のまとまりへ移ります。後で使う値は、メモリに退避し、移った先で読み戻さなければなりません。だから、並べ替えの前後で生きている値が多いほど、費用が増えます。 <span class="tag">NVIDIA公開情報</span></p>
+<p><code>TraceInTwoSteps</code>で生き残るのは、次の値です。</p>
+<div class="scroll"><table>
+<tr><th>値</th><th>大きさ</th></tr>
+<tr><td><code>pixel</code></td><td>8バイト</td></tr>
+<tr><td><code>reflection.reflectance</code></td><td>12バイト</td></tr>
+<tr><td><code>payload</code>の<code>roughness</code>と<code>depth</code></td><td>8バイト</td></tr>
+<tr><td><code>hit</code></td><td>実装が決める。大きさは非公開 <span class="tag">要確認</span></td></tr>
+</table></div>
+<p><code>pixel</code>は、<code>DispatchRaysIndex()</code>からいつでも作り直せます。計算し直せる値は残さない、というのが基本の工夫です。</p>
+<p>わざと256バイト（<code>float4</code>を16個）の値を加え、<code>TraceRay</code>の前で読む場合と、<code>Invoke</code>の後で読む場合を比べました。</p>
+<div class="scroll"><table>
+<tr><th>場所</th><th>加えない</th><th>前で読む（残す）</th><th>後で読む（残さない）</th></tr>
+<tr><td>壺のすぐ前</td><td>0.151</td><td>0.152〜0.153</td><td>0.152</td></tr>
+<tr><td>金色の球の前</td><td>0.081</td><td>0.082〜0.083</td><td>0.082</td></tr>
+</table></div>
+<p>時間はミリ秒です。 <span class="tag">測定</span> 差は0.001ミリ秒以内で、残すことの費用は見えませんでした。並べ替えないGPUでは、移る先がないので、安く済んだと考えられます。コンパイラーが、読む処理を後ろへ動かした可能性もあります。 <span class="tag">測定からの推測</span> 並べ替えるGPUで比べると、違う結果になるかもしれません。</p>
+</details>
+
+<details class="deep"><summary>6.2 世代による違い</summary>
+<div class="scroll"><table>
+<tr><th>世代</th><th>シェーダーモデル6.9のSER</th></tr>
+<tr><td>Turing（RTX 20）</td><td>受け付けるが、並べ替えない</td></tr>
+<tr><td>Ampere（RTX 30）</td><td>受け付けるが、並べ替えない。本書でも確認</td></tr>
+<tr><td>Ada（RTX 40）</td><td>並べ替える</td></tr>
+<tr><td>Blackwell（RTX 50）</td><td>並べ替える</td></tr>
+</table></div>
+<p>出典は、Microsoftの記事です。並べ替えの回路の内部は公開されていないので、本書では説明しません。 <span class="tag">要確認</span></p>
+</details>
+
+<details class="deep"><summary>6.3 採用しなかった案</summary>
+<div class="scroll"><table>
+<tr><th>採用しなかった案</th><th>利点</th><th>採用しなかった理由</th></tr>
+<tr><td>NVAPIのSER</td><td>6.9より前のシェーダーでも使える</td><td>NVIDIAだけの拡張。標準の機能で足りる</td></tr>
+<tr><td>自分で並べ替える（コンピュートで並び替え）</td><td>どのGPUでも効く</td><td>途中の値をすべてメモリに書く。この軽い処理では損になりやすい</td></tr>
+<tr><td>影のレイも<code>HitObject</code>で飛ばす</td><td>ばらつきを減らせる</td><td>影は、当たったかどうかだけ。シェーダーを動かさないので、<code>RayQuery</code>で足りる</td></tr>
+</table></div>
+</details>
+
+<h2 id="checklist">7. 完了チェックリスト</h2>
+<ul class="check">
+<li><label><input type="checkbox" data-save="c1"><span>DebugとReleaseの両方でビルドできた</span></label></li>
+<li><label><input type="checkbox" data-save="c2"><span>Oキーで進め方を変えても、絵が変わらなかった</span></label></li>
+<li><label><input type="checkbox" data-save="c3"><span>自分のGPUが並べ替えるかどうかを、起動時のログで確かめた</span></label></li>
+<li><label><input type="checkbox" data-save="c4"><span>「そろっていた割合」の意味を説明できる</span></label></li>
+<li><label><input type="checkbox" data-save="c5"><span>並べ替えが損になる場合を、1つ挙げられる</span></label></li>
+</ul>
+
+<h2 id="trouble">8. トラブルシューティング</h2>
+<div class="scroll"><table>
+<tr><th>症状</th><th>原因</th><th>確認方法</th></tr>
+<tr><td>起動時に、シェーダーモデルの例外が出る</td><td>ドライバーが6.9に対応していない</td><td>ログのシェーダーモデル。ドライバーを更新する</td></tr>
+<tr><td>「使われない代入」の警告で止まる</td><td><code>write</code>にない場所で、値を入れた</td><td><code>[raypayload]</code>の指定と見比べる</td></tr>
+<tr><td>DXCが内部エラーで止まる</td><td>ペイロードを、別の構造体に入れた</td><td>変数を分けて宣言する</td></tr>
+<tr><td>並べ替えても速くならない</td><td>GPUが対応していない。または、処理が軽い</td><td>起動時のログと、「そろっていた割合」</td></tr>
+</table></div>
+
+<h2 id="summary">9. まとめ</h2>
+<ul>
+<li><code>HitObject</code>は、当たりを探す所と、色を決める所を分けます。</li>
+<li><code>MaybeReorderThread</code>は頼むだけです。働くのは、RTX 40シリーズからです。</li>
+<li>得になるかどうかは、ばらつき、処理の重さ、残す値の量で決まります。</li>
+</ul>
+
+<h3 id="next">次章への接続</h3>
+<p>ここまでの物は、すべて不透明でした。葉のように穴のある三角形では、レイが通るたびに、シェーダーに聞きに戻ります。第55章では、その回数を減らします。</p>
+
+<h3 id="references">参照元</h3>
+<p>2026年12月25日に確認しました。</p>
+<ul>
+<li><a href="https://microsoft.github.io/hlsl-specs/proposals/0027-shader-execution-reordering/">Shader Execution Reordering（HLSL proposal 0027）</a>（Microsoft）</li>
+<li><a href="https://microsoft.github.io/DirectX-Specs/d3d/HLSL_ShaderModel6_9.html">HLSL Shader Model 6.9</a>（DirectX-Specs）</li>
+<li><a href="https://devblogs.microsoft.com/directx/ser/">D3D12 Shader Execution Reordering</a>（DirectX Developer Blog）</li>
+<li><a href="https://developer.nvidia.com/blog/improve-shader-performance-and-in-game-frame-rates-with-shader-execution-reordering/">Improve Shader Performance and In-Game Frame Rates with Shader Execution Reordering</a>（NVIDIA）</li>
+</ul>

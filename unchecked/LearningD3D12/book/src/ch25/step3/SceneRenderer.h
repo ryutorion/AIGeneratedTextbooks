@@ -1,0 +1,70 @@
+#pragma once
+
+#include "Camera.h"
+#include "CommandContext.h"
+#include "CommandQueue.h"
+#include "DepthBuffer.h"
+#include "DescriptorHeap.h"
+#include "Device.h"
+#include "GpuModel.h"
+#include "GpuTimer.h"
+#include "Mesh.h"
+#include "MeshRenderer.h"
+#include "MipGenerator.h"
+#include "ReleaseQueue.h"
+#include "RenderQueue.h"
+#include "ShadowMap.h"
+#include "SwapChain.h"
+#include "Texture.h"
+#include "UploadRing.h"
+
+#include <windows.h>
+#include <d3d12.h>
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+// 1フレーム分の描画を組み立てる。何をどの順に描くかは、ここに集める。
+class SceneRenderer
+{
+public:
+    SceneRenderer(const Device& device, CommandQueue& queue, CommandContext& commands, UINT width, UINT height);
+
+    // 描画先の大きさが変わったら呼ぶ。GPUが何も使っていないときに限る。
+    void Resize(UINT width, UINT height) { depth_ = DepthBuffer(device_, width, height); }
+
+    // 画像をファイルから読み直す。古い画像は、描き終わるまでreleasesに預ける。Recordの前に呼ぶ。
+    void ReloadTextures(CommandQueue& queue, CommandContext& commands, ReleaseQueue& releases);
+
+    // バックバッファーへの描画を記録する。frameIndexはフレームの枠の番号、secondsは始めてからの秒数。
+    void Record(ID3D12GraphicsCommandList10* list, const SwapChain& swapChain, UINT frameIndex, const Camera& camera,
+                float seconds);
+
+    // 直前のRecordで、描画の命令を何回出したか。
+    std::size_t DrawCount() const { return drawCount_; }
+
+    // GPUの時間。
+    std::span<const GpuTimer::Result> GpuTimes() const { return timer_.Results(); }
+
+private:
+    // 描く物を、すべて一覧に加える。
+    void AddObjects(float seconds);
+
+    const Device& device_;
+    DescriptorHeap descriptors_;
+    MipGenerator mips_;
+    MeshRenderer meshes_;
+    Mesh cube_;
+    Mesh sphere_;
+    GpuModel vase_;
+    Texture crate_;
+    Texture floor_;
+    UploadRing uploads_;
+    GpuTimer timer_;
+    DepthBuffer depth_;
+    ShadowMap shadowMap_;
+    RenderQueue queue_;
+    std::size_t drawCount_ = 0; // 直前のフレームのもの
+    std::vector<Float4x4> scattered_;
+};
