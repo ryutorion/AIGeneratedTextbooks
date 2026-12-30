@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第28章 TLS：スレッドごとの変数 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch27.html">← 第27章</a> ／ <a href="index.html">目次</a> ／ <a href="ch29.html">第29章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第28章 TLS：スレッドごとの変数</h1>
+
+<p>この章のプログラムは、リンクも起動もでき、終了コードも0です。それなのに、表示される値が間違っています。リンカーの不具合の中でも、最も気付きにくい種類です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch28/tls.cpp</p>
+<pre data-src="samples/ch28/tls.cpp">
+#include &lt;cstdint&gt;
+#include &lt;cstdio&gt;
+#include &lt;thread&gt;
+
+thread_local int counter = 7;
+alignas(64) thread_local char buffer[64] = "aligned";
+
+void show(const char* name) {
+    counter++;
+    std::printf("%s: counter = %d, buffer = \"%s\", aligned = %d\n", name, counter, buffer,
+                reinterpret_cast&lt;std::uintptr_t&gt;(buffer) % 64 == 0);
+}
+
+int main() {
+    show("main  ");
+    std::thread(show, "thread").join();
+    show("main  ");
+}</pre>
+
+<p><code>thread_local</code>を付けた変数は、スレッドごとに別のものになります。どのスレッドでも<code>counter</code>は7から始まるので、表示は8、8、9となるはずです。</p>
+
+<pre data-log="ch28-before#link">
+&gt; minilink tls.obj 2&gt;$null; .\tls.exe
+main  : counter = 1, buffer = "-", aligned = 0
+thread: counter = 5636204, buffer = "", aligned = 0
+main  : counter = 2, buffer = "-", aligned = 0
+[exit code: 0]</pre>
+
+<p>エラーも警告もなく、でたらめな値になりました。<code>buffer</code>の中身もアラインメントも違います。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>初期値のひな形</h3>
+
+<p>スレッドは実行中にいくつでも作られるので、変数の場所をリンカーが決めておくことはできません。そこで、次のように分担します。</p>
+
+<div class="table"><table>
+<tr><th>担当</th><th>仕事</th></tr>
+<tr><td>リンカー</td><td>初期値を並べた<b>ひな形（テンプレート）</b>を作り、場所をヘッダーに書く</td></tr>
+<tr><td>ローダー</td><td>スレッドができるたびに、ひな形をスレッド専用のメモリーへ複製する</td></tr>
+<tr><td>コンパイラー</td><td>「自分のスレッドのメモリー + ひな形の中での位置」を計算するコードを作る</td></tr>
+</table></div>
+
+<p>この仕組みを<b>スレッドローカルストレージ（TLS）</b>と呼びます。</p>
+
+<p>ひな形は、<code>.tls</code>で始まるセクションです。CRTが<code>.tls</code>（始まりの目印）と<code>.tls$ZZZ</code>（終わりの目印）を用意し、コンパイラーは<code>.tls$</code>に変数を置きます。ここでも、名前順の整列が使われています。</p>
+
+<pre data-log="ch28#object">
+&gt; (minilink --dump tls.obj) -match "^ +3 +\.tls|_tls_index|SECREL" | Select-Object -First 4
+   3  .tls$                  80     12DF    64  data read write
+ 175  00000000 UNDEF    0  external  _tls_index
+  0000000B  REL32           0  #175 _tls_index
+  00000019  SECREL          0  #8 ?counter@@3HA
+[exit code: 0]</pre>
+
+<h3>変数の番地の求め方</h3>
+
+<pre data-log="ch28#code">
+&gt; (dumpbin /nologo /disasm tls.obj) -match "gs:|_tls_index|SECREL" | Select-Object -First 3
+  0000000000000009: 8B 05 00 00 00 00  mov         eax,dword ptr [_tls_index]
+  000000000000000F: 65 48 8B 0C 25 58  mov         rcx,qword ptr gs:[58h]
+  0000000000000028: 8B 0D 00 00 00 00  mov         ecx,dword ptr [_tls_index]
+[exit code: 0]</pre>
+
+<ol>
+<li><code>_tls_index</code>を読む。このEXEのTLSに付けられた番号で、ローダーが書き込む</li>
+<li><code>gs:[58h]</code>から、自分のスレッドの表を得る。表の何番目かが1の番号で、そこに専用のメモリーの番地がある</li>
+<li>変数の位置を足す。これが<code>SECREL</code>再配置（第11章）で、セクションの先頭からの距離を表す</li>
+</ol>
+
+<h3>TLSディレクトリー</h3>
+
+<p>ローダーは、データディレクトリーの9番から<b>TLSディレクトリー</b>を見つけます。CRTが<code>_tls_used</code>という名前で用意している、40バイトの構造体です。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>意味</th></tr>
+<tr><td>0、8</td><td>ひな形の始まりと終わりの番地</td></tr>
+<tr><td>10</td><td><code>_tls_index</code>の番地</td></tr>
+<tr><td>18</td><td>スレッドの開始と終了のときに呼ぶ関数の表</td></tr>
+<tr><td>20</td><td>後ろに加える0の大きさ</td></tr>
+<tr><td>24</td><td>アラインメント</td></tr>
+</table></div>
+
+<p>ここまでのminilinkは、この場所をヘッダーに書いていませんでした。ローダーはTLSがないと判断し、<code>_tls_index</code>は0のままになります。その結果、別のDLLの領域を読み書きしていたのです。</p>
+
+<p>もう1つ、アラインメントの欄はリンカーが埋めなければなりません。<code>buffer</code>が64の倍数を要求していることは、すべてのオブジェクトを見たリンカーにしか分からないからです。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/tls.h</p>
+<pre data-src="src/minilink_core/tls.h">
+#pragma once
+
+#include "minilink_core/image.h"
+#include "minilink_core/layout.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// CRTの _tls_used があれば、TLSディレクトリーとしてヘッダーに登録する。
+// 再配置を適用した後に呼ぶ。
+void set_tls_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image&amp; image);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/tls.cpp</p>
+<pre data-src="src/minilink_core/tls.cpp">
+#include "minilink_core/tls.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/pe.h"
+
+namespace minilink {
+
+void set_tls_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image&amp; image) {
+    const Definition* definition = symbols.find("_tls_used");
+    if (!definition || definition-&gt;symbol-&gt;section_number &lt;= 0) return;
+    const Placement&amp; placement =
+        layout.placements[definition-&gt;object_index][definition-&gt;symbol-&gt;section_number - 1];
+    if (placement.section_number == 0) return;
+
+    ImageSection&amp; section = image.sections[placement.section_number - 1];
+    const std::uint64_t offset = std::uint64_t{placement.offset} + definition-&gt;symbol-&gt;value;
+    if (offset + sizeof(pe::TlsDirectory) &gt; section.data.size()) return;
+    image.directories[pe::kDirectoryTls] = {.rva = section.rva + static_cast&lt;std::uint32_t&gt;(offset),
+                                            .size = sizeof(pe::TlsDirectory)};
+
+    // テンプレートのアラインメントを知っているのはリンカーだけなので、CRTは0のままにしている。
+    std::uint32_t alignment = 0;
+    for (const OutputSection&amp; output : layout.sections) {
+        for (const PlacedSection&amp; input : output.inputs) {
+            if (!input.section-&gt;name.starts_with(".tls")) continue;
+            alignment =
+                std::max(alignment, input.section-&gt;characteristics &amp; coff::kSectionAlignMask);
+        }
+    }
+    const auto field =
+        std::span(section.data)
+            .subspan(offset + offsetof(pe::TlsDirectory, characteristics), sizeof(std::uint32_t));
+    store_le(field, 0, load_le&lt;std::uint32_t&gt;(field, 0) | alignment);
+}
+
+}  // namespace minilink</pre>
+
+<p>アラインメントの表し方は、セクションの属性と同じ4ビットです。<code>.tls</code>で始まる入力セクションのうち、最大のものを使います。</p>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -23,6 +23,7 @@ struct DataDirectory {
+ 
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
++inline constexpr std::size_t kDirectoryTls = 9;
+ inline constexpr std::size_t kDirectoryLoadConfig = 10;
+ inline constexpr std::size_t kDirectoryImportAddressTable = 12;
+ 
+@@ -36,6 +37,17 @@ struct ImportDescriptor {
+ };
+ static_assert(sizeof(ImportDescriptor) == 20);
+ 
++// スレッドごとの変数の、初期値の場所など。値はRVAではなく、番地そのもの。
++struct TlsDirectory {
++    std::uint64_t template_start;
++    std::uint64_t template_end;
++    std::uint64_t index;      // _tls_index の番地。ローダーがここに番号を書く
++    std::uint64_t callbacks;  // スレッドの開始と終了のときに呼ぶ関数の表
++    std::uint32_t zero_fill;
++    std::uint32_t characteristics;  // テンプレートのアラインメント
++};
++static_assert(sizeof(TlsDirectory) == 40);
++
+ // PE32+（64ビット）のオプショナルヘッダー。
+ struct OptionalHeader {
+     std::uint16_t magic;</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -12,6 +12,7 @@
+ #include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/synthetic.h"
++#include "minilink_core/tls.h"
+ #include "minilink_core/undefined.h"
+ 
+ namespace minilink {
+@@ -159,6 +160,7 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+         relocate(section, output, objects, symbols, *layout, diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
++    set_tls_directory(symbols, *layout, image);
+     return image;
+ }
+ </pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -68,6 +68,8 @@
+     &lt;ClInclude Include="synthetic.h" /&gt;
+     &lt;ClCompile Include="text.cpp" /&gt;
+     &lt;ClInclude Include="text.h" /&gt;
++    &lt;ClCompile Include="tls.cpp" /&gt;
++    &lt;ClInclude Include="tls.h" /&gt;
+     &lt;ClCompile Include="undefined.cpp" /&gt;
+     &lt;ClInclude Include="undefined.h" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -187,6 +187,20 @@ TEST_F(LinkerTest, KeepsUserDefinitionOfLinkerSymbol) {
+     EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 7u);
+ }
+ 
++TEST_F(LinkerTest, SetsTlsDirectoryWithLargestAlignment) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    const int data = builder.add_section(".rdata", 0x40400040, std::string(48, '\0'));
++    builder.add_section(".tls", 0xC0400040, "12345678");      // 8バイト
++    builder.add_section(".tls$ZZZ", 0xC0700040, "12345678");  // 64バイト
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_symbol("_tls_used", 8, data, coff::kClassExternal);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(image-&gt;directories[9].rva, 0x2008u);
++    EXPECT_EQ(image-&gt;directories[9].size, 40u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[1].data, 8 + 36), 0x00700000u);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 28</pre>
+
+<pre data-log="ch28#link">
+&gt; minilink tls.obj 2&gt;$null; .\tls.exe
+main  : counter = 8, buffer = "aligned", aligned = 1
+thread: counter = 8, buffer = "aligned", aligned = 1
+main  : counter = 9, buffer = "aligned", aligned = 1
+[exit code: 0]</pre>
+
+<p>8、8、9になりました。アラインメントも正しくなっています。静的CRTでも同じ結果です。</p>
+
+<pre data-log="ch28#static">
+&gt; minilink mt.obj 2&gt;$null; .\mt.exe
+main  : counter = 8, buffer = "aligned", aligned = 1
+thread: counter = 8, buffer = "aligned", aligned = 1
+main  : counter = 9, buffer = "aligned", aligned = 1
+[exit code: 0]</pre>
+
+<pre data-log="ch28#directory">
+&gt; (dumpbin /nologo /tls tls.exe) -match "Raw Data|TLS|Characteristics|align|Zero"
+Dump of file tls.exe
+  Section contains the following TLS directory:
+    0000000140001000 Start of raw data
+    00000001400010C0 End of raw data
+                   0 Size of zero fill
+            00700000 Characteristics
+                       64 byte align
+    TLS Callbacks
+        1000 .tls
+[exit code: 0]</pre>
+
+<p>ひな形は<code>1000</code>から<code>10C0</code>までです。<code>counter</code>の4バイトと<code>buffer</code>の64バイトだけなら<code>80</code>で足りますが、CRTの目印の変数と、アラインメントのすき間が加わっています。</p>
+
+<p>テストは累計134件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch28#map-ms">
+&gt; link /nologo tls.obj /OUT:ms.exe; .\ms.exe; (dumpbin /nologo /tls ms.exe) -match "Characteristics|align"; (dumpbin /nologo /headers ms.exe) -match "^ +\S+ name"
+main  : counter = 8, buffer = "aligned", aligned = 1
+thread: counter = 8, buffer = "aligned", aligned = 1
+main  : counter = 9, buffer = "aligned", aligned = 1
+            00700000 Characteristics
+                       64 byte align
+   .text name
+  .rdata name
+   .data name
+  .pdata name
+  .reloc name
+[exit code: 0]</pre>
+
+<p>アラインメントは同じ値になりました。<code>link.exe</code>のEXEには、<code>.tls</code>という独立したセクションがありません。ひな形は複製の元になるだけで、書き換える必要がないからです。minilinkでは独立したセクションのままにしました。</p>
+
+<p>スレッドの開始と終了のときに呼ばれる関数の表（TLSコールバック）は、<code>.CRT$XLA</code>から<code>.CRT$XLZ</code>の間に並びます。<code>thread_local</code>な変数のデストラクターは、この仕組みを使って呼ばれます。</p>
+
+<p>DLLのTLSには、歴史的に注意点がありました。Windows Vistaより前では、<code>LoadLibrary</code>で後から読み込んだDLLの<code>__declspec(thread)</code>が動きませんでした。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>TLSは、ひな形をスレッドごとに複製して実現する</li>
+<li>ディレクトリーを登録し忘れても、起動はする。値だけが間違う</li>
+<li>アラインメントはリンカーが埋める</li>
+</ul>
+
+<ol>
+<li><code>thread_local std::string name = "x";</code>のように、コンストラクターが必要な変数の初期値は、ひな形に入りますか。</li>
+<li>ひな形が1MBあるプログラムで、スレッドを100個作ると、メモリーはどれだけ使いますか。</li>
+<li>この章のような「エラーにならない不具合」を、リンカーの作者はどうすれば早く見つけられるでしょうか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch28">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .tls Section」「The TLS Directory」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/cpp/thread">thread</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch27.html">← 第27章 <code>main</code> の前と後</a> ／ <a href="index.html">目次</a> ／ <a href="ch29.html">第29章 C++例外とアンワインド →</a></footer>
+</body>
+</html>

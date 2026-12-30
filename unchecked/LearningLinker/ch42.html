@@ -1,0 +1,1627 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第42章 PDBという小さなファイルシステム - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch41.html">← 第41章</a> ／ <a href="index.html">目次</a> ／ <a href="ch43.html">第43章 →</a></nav>
+<p class="part">第9部 デバッグ情報</p>
+<h1>第42章 PDBという小さなファイルシステム</h1>
+
+<p>前の章で、EXEにPDBの名前を書きました。この章では、そのPDBを作ります。まず、外部シンボルの名前が分かるところまで進めます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>自分のコールスタックを表示するプログラムです。C++23の<code>std::stacktrace</code>を使います。</p>
+
+<p class="file">samples/ch42/stack.cpp</p>
+<pre data-src="samples/ch42/stack.cpp">
+#include &lt;iostream&gt;
+#include &lt;stacktrace&gt;
+
+static void show() {
+    std::cout &lt;&lt; std::stacktrace::current() &lt;&lt; '\n';
+}
+
+void inner(int n) {
+    if (n == 0) {
+        show();
+    } else {
+        inner(n - 1);
+    }
+}
+
+int main() {
+    inner(1);
+}</pre>
+
+<pre data-log="ch42-before#link">
+&gt; minilink stack.obj /DEBUG
+[exit code: 0]</pre>
+
+<pre data-log="ch42-before#run">
+&gt; .\stack.exe
+0&gt; stack+0x2F35B
+1&gt; stack+0x2F3B4
+2&gt; stack+0x2F3C4
+3&gt; stack+0x2F3DE
+4&gt; stack+0x3A2EF
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<p>番地しか分かりません。<code>stack.pdb</code>がないからです。<code>KERNEL32</code>と<code>ntdll</code>の名前が出るのは、これらのDLLがエクスポート表を持っているためです。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>ファイルの中のファイルシステム</h3>
+
+<p>PDBは、<b>MSF（Multi-Stream Format）</b>という入れ物を使います。1つのファイルの中に、複数の<b>ストリーム（stream）</b>が入っています。ストリームは、名前や番号の付いたファイルのようなものです。</p>
+
+<p>MSFは、ファイルを4096バイトの<b>ブロック</b>に区切ります。1つのストリームは、離れたブロックに分かれていても構いません。</p>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="ストリームとブロック">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="62" y="31" text-anchor="end">ファイル</text>
+  <rect class="box" x="72" y="8" width="150" height="36"/><text x="147" y="31" text-anchor="middle">0 先頭の情報</text>
+  <rect class="box" x="222" y="8" width="214" height="36"/><text x="329" y="31" text-anchor="middle">1,2 空きブロック表</text>
+  <rect class="box" x="436" y="8" width="34" height="36"/><text x="453" y="31" text-anchor="middle">3</text>
+  <rect class="box" x="470" y="8" width="34" height="36"/><text x="486" y="31" text-anchor="middle">4</text>
+  <rect class="box" x="503" y="8" width="34" height="36"/><text x="520" y="31" text-anchor="middle">5</text>
+  <rect class="box" x="537" y="8" width="173" height="36"/><text x="623" y="31" text-anchor="middle">6 *一覧の場所</text>
+  <text x="62" y="115" text-anchor="end">一覧</text>
+  <rect class="hot" x="72" y="92" width="300" height="36"/><text x="222" y="115" text-anchor="middle">ストリーム1 → ブロック3</text>
+  <rect class="hot" x="372" y="92" width="333" height="36"/><text x="539" y="115" text-anchor="middle">ストリーム2 → ブロック4、5</text>
+  <path class="arrow" marker-end="url(#a1)" d="M623 44L222 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M222 92L453 47"/>
+  <path class="arrow" marker-end="url(#a1)" d="M539 92L486 47"/>
+</svg>
+<figcaption>図42-1　ストリームとブロック</figcaption>
+</figure>
+
+<p>読むときは、次の順にたどります。</p>
+
+<ol>
+<li>先頭の情報（スーパーブロック）から、「一覧のあるブロックの番号」を書いたブロックを知る</li>
+<li>そこから、一覧（ストリームディレクトリー）を読む</li>
+<li>一覧から、各ストリームの大きさと、ブロックの番号を知る</li>
+</ol>
+
+<p>手で計算してみます。8445952バイトのPDBは、8445952 ÷ 4096 = 2062ブロックです。空きブロック表は1ブロックが1ビットなので、2062ビット、258バイトで足ります。</p>
+
+<p>気を付けることが1つあります。<b>4096ブロックごとに、2番目と3番目のブロックは、必ず空きブロック表の場所</b>です。使わなくても、空けておかなければなりません。16MBを超えて初めて問題になるので、小さな入力だけを試すと見落とします。</p>
+
+<h3>最低限必要なストリーム</h3>
+
+<div class="table"><table>
+<tr><th>番号</th><th>名前</th><th>内容</th></tr>
+<tr><td>1</td><td>PDB情報</td><td>GUID、age、名前の付いたストリームの一覧</td></tr>
+<tr><td>2</td><td>TPI</td><td>型</td></tr>
+<tr><td>3</td><td>DBI</td><td>モジュール、セクションの割り当て、ほかのストリームの番号</td></tr>
+<tr><td>4</td><td>IPI</td><td>関数の識別子やソースファイル名など</td></tr>
+<tr><td>可変</td><td>公開シンボル</td><td>外部シンボルの名前と番地</td></tr>
+<tr><td>可変</td><td>セクションヘッダー</td><td>EXEのセクションヘッダーの写し</td></tr>
+</table></div>
+
+<p>minilinkは、型の情報を入れません。TPIとIPIは空にします。変数の値を見る機能は使えませんが、関数名と行番号は出せます（第43章）。</p>
+
+<h3>公開シンボルを探す2つの方法</h3>
+
+<p>公開シンボルのレコードには、名前、セクションの番号、セクションの中の位置が入っています。これを、2つの表から探せるようにします。</p>
+
+<ul>
+<li><b>名前から</b>：ハッシュ表。4096組に分ける</li>
+<li><b>番地から</b>：番地の順に並べた、レコードの位置の一覧</li>
+</ul>
+
+<p>コールスタックに必要なのは、2番目です。</p>
+
+<h2>3. 実装</h2>
+
+<h3>仕様について</h3>
+
+<p>PDBの正式な仕様書はありません。Microsoftが公開した<a href="https://github.com/microsoft/microsoft-pdb">microsoft-pdb</a>のコードと、LLVMが調べてまとめた文書が手掛かりです。以下の値には、「なぜその値なのか分からないが、いつもこうなっている」ものが含まれます。</p>
+
+<h3>MSF</h3>
+
+<p class="file">src/minilink_core/msf.h</p>
+<pre data-src="src/minilink_core/msf.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;expected&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// MSF形式のファイルを作る。streams の添字が、ストリームの番号になる。
+// 大きすぎて書けないときは、理由を返す。
+std::expected&lt;std::vector&lt;std::byte&gt;, std::string&gt; write_msf(
+    const std::vector&lt;std::vector&lt;std::byte&gt;&gt;&amp; streams);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/msf.cpp</p>
+<pre data-src="src/minilink_core/msf.cpp">
+#include "minilink_core/msf.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstring&gt;
+#include &lt;span&gt;
+
+#include "minilink_core/bytes.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kBlockSize = 4096;
+
+struct SuperBlock {
+    char magic[32];
+    std::uint32_t block_size;
+    std::uint32_t free_block_map;  // 使っている空きブロック表。1か2
+    std::uint32_t block_count;
+    std::uint32_t directory_size;
+    std::uint32_t unknown;
+    std::uint32_t directory_map;  // ディレクトリーのあるブロックの番号を並べたブロック
+};
+static_assert(sizeof(SuperBlock) == 56);
+
+// 文字列の後ろに NUL が1つ加わり、ちょうど32バイトになる。
+constexpr char kMagic[] =
+    "Microsoft C/C++ MSF 7.00\r\n\x1A"
+    "DS\0\0";
+static_assert(sizeof(kMagic) == sizeof(SuperBlock::magic));
+
+class MsfWriter {
+public:
+    // data を、空いているブロックに分けて書く。使ったブロックの番号を返す。
+    std::vector&lt;std::uint32_t&gt; add(std::span&lt;const std::byte&gt; data) {
+        std::vector&lt;std::uint32_t&gt; blocks;
+        for (std::size_t i = 0; i &lt; data.size(); i += kBlockSize) {
+            const auto part = data.subspan(i, std::min&lt;std::size_t&gt;(kBlockSize, data.size() - i));
+            blocks.push_back(allocate());
+            std::ranges::copy(part, block(blocks.back()));
+        }
+        return blocks;
+    }
+
+    std::vector&lt;std::byte&gt; finish(std::uint32_t directory_size, std::uint32_t directory_map) {
+        const auto count = static_cast&lt;std::uint32_t&gt;(out_.size() / kBlockSize);
+        SuperBlock super{.block_size = kBlockSize,
+                         .free_block_map = 1,
+                         .block_count = count,
+                         .directory_size = directory_size,
+                         .directory_map = directory_map};
+        std::memcpy(super.magic, kMagic, sizeof(kMagic));
+        std::ranges::copy(std::as_bytes(std::span(&amp;super, 1)), out_.begin());
+
+        // 空きブロック表は、1ビットが1ブロック。0が使用中で、1が空き。
+        std::vector&lt;std::byte&gt; map((count + kBlockSize - 1) / kBlockSize * kBlockSize,
+                                   std::byte{0xFF});
+        for (std::uint32_t i = 0; i &lt; count; ++i) map[i / 8] &amp;= ~(std::byte{1} &lt;&lt; (i % 8));
+        for (std::uint32_t i = 0; std::size_t{i} * kBlockSize + 1 &lt; count; ++i) {
+            const std::uint32_t first = i * kBlockSize + 1;
+            std::ranges::copy(std::span(map).subspan(std::size_t{i} * kBlockSize, kBlockSize),
+                              block(first));
+            // 2つ目の表は、更新するときのもの。1回で書き終えるので使わない。
+            if (first + 1 &lt; count) std::fill_n(block(first + 1), kBlockSize, std::byte{0xFF});
+        }
+        return std::move(out_);
+    }
+
+private:
+    std::vector&lt;std::byte&gt;::iterator block(std::uint32_t number) {
+        return out_.begin() + static_cast&lt;std::ptrdiff_t&gt;(std::size_t{number} * kBlockSize);
+    }
+
+    std::uint32_t allocate() {
+        // 4096ブロックごとに、2番目と3番目は空きブロック表のために空けておく。
+        std::size_t number = out_.size() / kBlockSize;
+        while (number % kBlockSize == 1 || number % kBlockSize == 2) ++number;
+        out_.resize((number + 1) * kBlockSize);
+        return static_cast&lt;std::uint32_t&gt;(number);
+    }
+
+    std::vector&lt;std::byte&gt; out_ = std::vector&lt;std::byte&gt;(kBlockSize * std::size_t{3});
+};
+
+}  // namespace
+
+std::expected&lt;std::vector&lt;std::byte&gt;, std::string&gt; write_msf(
+    const std::vector&lt;std::vector&lt;std::byte&gt;&gt;&amp; streams) {
+    MsfWriter writer;
+    std::vector&lt;std::byte&gt; directory;
+    append(directory, static_cast&lt;std::uint32_t&gt;(streams.size()));
+    for (const auto&amp; stream : streams) {
+        if (stream.size() &gt; INT32_MAX) return std::unexpected("a PDB stream is larger than 2 GB");
+        append(directory, static_cast&lt;std::uint32_t&gt;(stream.size()));
+    }
+    for (const auto&amp; stream : streams) {
+        for (const std::uint32_t number : writer.add(stream)) append(directory, number);
+    }
+
+    std::vector&lt;std::byte&gt; map;
+    for (const std::uint32_t number : writer.add(directory)) append(map, number);
+    // 番号の並びは、1ブロックに収まらなければならない。
+    if (map.size() &gt; kBlockSize) return std::unexpected("the PDB has too many blocks");
+    const std::uint32_t directory_map = writer.add(map).front();
+    return writer.finish(static_cast&lt;std::uint32_t&gt;(directory.size()), directory_map);
+}
+
+}  // namespace minilink</pre>
+
+<p><code>SuperBlock</code>の識別子は、27文字の文章の後に、<code>1A 44 53 00 00 00</code>が続きます。<code>"\x1A" "DS"</code>と文字列を分けたのは、続けて書くと<code>\x1AD</code>と解釈されるからです。</p>
+
+<h3>構造体</h3>
+
+<p class="file">src/minilink_core/pdb_format.h</p>
+<pre data-src="src/minilink_core/pdb_format.h">
+#pragma once
+
+#include &lt;cstdint&gt;
+
+// PDBの中で使う構造体。どれもリトルエンディアンで、すき間なく並ぶ。
+namespace minilink::pdb {
+
+// 番号が決まっているストリーム
+inline constexpr std::uint16_t kStreamInfo = 1;
+inline constexpr std::uint16_t kStreamTypes = 2;
+inline constexpr std::uint16_t kStreamDebugInfo = 3;
+inline constexpr std::uint16_t kStreamIds = 4;
+inline constexpr std::uint16_t kNoStream = 0xFFFF;
+
+struct InfoHeader {
+    std::uint32_t version;    // kInfoVersion
+    std::uint32_t signature;  // 作成した日時
+    std::uint32_t age;
+    std::uint8_t guid[16];
+};
+static_assert(sizeof(InfoHeader) == 28);
+inline constexpr std::uint32_t kInfoVersion = 20000404;
+inline constexpr std::uint32_t kFeatureVc140 = 20140508;
+
+struct TypesHeader {
+    std::uint32_t version;  // kTypesVersion
+    std::uint32_t header_size;
+    std::uint32_t first_index;
+    std::uint32_t end_index;
+    std::uint32_t record_bytes;
+    std::uint16_t hash_stream;
+    std::uint16_t hash_aux_stream;
+    std::uint32_t hash_key_size;
+    std::uint32_t bucket_count;
+    std::uint32_t hash_values[2];  // 位置と大きさ
+    std::uint32_t index_offsets[2];
+    std::uint32_t hash_adjusters[2];
+};
+static_assert(sizeof(TypesHeader) == 56);
+inline constexpr std::uint32_t kTypesVersion = 20040203;
+inline constexpr std::uint32_t kFirstTypeIndex = 0x1000;
+
+struct DebugInfoHeader {
+    std::int32_t signature;  // -1
+    std::uint32_t version;   // kDebugInfoVersion
+    std::uint32_t age;
+    std::uint16_t globals_stream;
+    std::uint16_t build_number;
+    std::uint16_t publics_stream;
+    std::uint16_t dll_version;
+    std::uint16_t symbols_stream;
+    std::uint16_t dll_build;
+    std::uint32_t modules_size;  // ここから、後ろに続く7つの部分の大きさ
+    std::uint32_t contributions_size;
+    std::uint32_t section_map_size;
+    std::uint32_t files_size;
+    std::uint32_t type_servers_size;
+    std::uint32_t mfc_type_server;  // これだけは大きさではない
+    std::uint32_t streams_size;
+    std::uint32_t edit_names_size;
+    std::uint16_t flags;
+    std::uint16_t machine;
+    std::uint32_t reserved;
+};
+static_assert(sizeof(DebugInfoHeader) == 64);
+inline constexpr std::uint32_t kDebugInfoVersion = 19990903;
+
+// 出力のどこが、どのモジュールから来たか。
+struct Contribution {
+    std::uint16_t section;  // 1から始まる
+    std::uint16_t padding1;
+    std::uint32_t offset;
+    std::uint32_t size;
+    std::uint32_t characteristics;
+    std::uint16_t module_index;
+    std::uint16_t padding2;
+    std::uint32_t data_crc;
+    std::uint32_t relocation_crc;
+};
+static_assert(sizeof(Contribution) == 28);
+inline constexpr std::uint32_t kContributionsVersion = 0xEFFE0000 + 19970605;
+
+// この後ろに、モジュール名とオブジェクトファイル名が続く。
+struct ModuleHeader {
+    std::uint32_t reserved1;
+    Contribution first;
+    std::uint16_t flags;
+    std::uint16_t stream;  // なければ kNoStream
+    std::uint32_t symbols_size;
+    std::uint32_t old_lines_size;
+    std::uint32_t lines_size;
+    std::uint16_t file_count;
+    std::uint16_t padding;
+    std::uint32_t reserved2;
+    std::uint32_t source_name;
+    std::uint32_t pdb_name;
+};
+static_assert(sizeof(ModuleHeader) == 64);
+
+struct SectionMapEntry {
+    std::uint16_t flags;
+    std::uint16_t overlay;
+    std::uint16_t group;
+    std::uint16_t frame;
+    std::uint16_t section_name;
+    std::uint16_t class_name;
+    std::uint32_t offset;
+    std::uint32_t length;
+};
+static_assert(sizeof(SectionMapEntry) == 20);
+
+struct PublicsHeader {
+    std::uint32_t hash_size;
+    std::uint32_t address_map_size;
+    std::uint32_t thunk_count;
+    std::uint32_t thunk_size;
+    std::uint16_t thunk_section;
+    std::uint16_t padding;
+    std::uint32_t thunk_offset;
+    std::uint32_t section_count;
+};
+static_assert(sizeof(PublicsHeader) == 28);
+
+struct SymbolHashHeader {
+    std::uint32_t signature;  // 0xFFFFFFFF
+    std::uint32_t version;    // kSymbolHashVersion
+    std::uint32_t records_size;
+    std::uint32_t buckets_size;
+};
+static_assert(sizeof(SymbolHashHeader) == 16);
+inline constexpr std::uint32_t kSymbolHashVersion = 0xEFFE0000 + 19990810;
+
+// 公開シンボル。この後ろに名前が続く。
+struct PublicSymbol {
+    std::uint16_t length;  // この欄を除いた大きさ
+    std::uint16_t kind;    // kSymbolPublic
+    std::uint32_t flags;
+    std::uint32_t offset;
+    std::uint16_t section;
+};
+// 最後の名前まで詰めて書くので、構造体の末尾の詰め物は書かない。
+inline constexpr std::size_t kPublicSymbolSize = 14;
+inline constexpr std::uint16_t kSymbolPublic = 0x110E;
+inline constexpr std::uint32_t kPublicFunction = 2;
+
+}  // namespace minilink::pdb</pre>
+
+<h3>ハッシュ表</h3>
+
+<p class="file">src/minilink_core/pdb_hash.h</p>
+<pre data-src="src/minilink_core/pdb_hash.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// PDBの中のハッシュ表で使う、文字列のハッシュ値。計算方法は形式の一部として決まっている。
+std::uint32_t hash_pdb_string(std::string_view text);
+
+// 名前から、シンボルのレコードを探すための表。
+struct SymbolName {
+    std::string_view name;
+    std::uint32_t offset = 0;  // レコードのストリームの中での位置
+};
+std::vector&lt;std::byte&gt; make_symbol_hash(std::span&lt;const SymbolName&gt; symbols);
+
+// ストリームの名前から、番号を探すための表。
+struct NamedStream {
+    std::string_view name;
+    std::uint32_t number = 0;
+};
+std::vector&lt;std::byte&gt; make_named_stream_map(std::span&lt;const NamedStream&gt; streams);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/pdb_hash.cpp</p>
+<pre data-src="src/minilink_core/pdb_hash.cpp">
+#include "minilink_core/pdb_hash.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstring&gt;
+#include &lt;string&gt;
+#include &lt;tuple&gt;
+
+#include "minilink_core/bytes.h"
+#include "minilink_core/pdb_format.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kBucketCount = 4096;
+
+std::string to_lower_ascii(std::string_view text) {
+    std::string lower(text);
+    for (char&amp; c : lower) {
+        if (c &gt;= 'A' &amp;&amp; c &lt;= 'Z') c = static_cast&lt;char&gt;(c - 'A' + 'a');
+    }
+    return lower;
+}
+
+}  // namespace
+
+std::uint32_t hash_pdb_string(std::string_view text) {
+    std::uint32_t hash = 0;
+    while (text.size() &gt;= 4) {
+        std::uint32_t word = 0;
+        std::memcpy(&amp;word, text.data(), 4);
+        hash ^= word;
+        text.remove_prefix(4);
+    }
+    if (text.size() &gt;= 2) {
+        std::uint16_t half = 0;
+        std::memcpy(&amp;half, text.data(), 2);
+        hash ^= half;
+        text.remove_prefix(2);
+    }
+    if (!text.empty()) hash ^= static_cast&lt;std::uint8_t&gt;(text[0]);
+    hash |= 0x20202020;  // 英字の大文字と小文字を、同じ値にする
+    hash ^= hash &gt;&gt; 11;
+    return hash ^ (hash &gt;&gt; 16);
+}
+
+std::vector&lt;std::byte&gt; make_symbol_hash(std::span&lt;const SymbolName&gt; symbols) {
+    struct Item {
+        std::uint32_t bucket;
+        std::string name;
+        std::uint32_t offset;
+    };
+    std::vector&lt;Item&gt; items;
+    items.reserve(symbols.size());
+    for (const SymbolName&amp; s : symbols) {
+        items.push_back({hash_pdb_string(s.name) % kBucketCount, to_lower_ascii(s.name), s.offset});
+    }
+    // 同じ組の中は、短い名前から順に並べる。読む側は、この順を頼りに探すのをやめる。
+    std::ranges::sort(items, {}, [](const Item&amp; i) {
+        return std::tuple(i.bucket, i.name.size(), std::string_view(i.name), i.offset);
+    });
+
+    // 使っている組を表すビットと、その組の最初の位置。
+    std::vector&lt;std::uint32_t&gt; present(kBucketCount / 32 + 1);
+    std::vector&lt;std::uint32_t&gt; starts;
+    for (std::size_t i = 0; i &lt; items.size(); ++i) {
+        if (i != 0 &amp;&amp; items[i].bucket == items[i - 1].bucket) continue;
+        present[items[i].bucket / 32] |= 1u &lt;&lt; (items[i].bucket % 32);
+        // 32ビット版のプログラムがメモリー上で使っていた、12バイトの構造体で数える。
+        starts.push_back(static_cast&lt;std::uint32_t&gt;(i * 12));
+    }
+
+    std::vector&lt;std::byte&gt; out;
+    append(out, pdb::SymbolHashHeader{.signature = 0xFFFFFFFF,
+                                      .version = pdb::kSymbolHashVersion,
+                                      .records_size = static_cast&lt;std::uint32_t&gt;(items.size() * 8),
+                                      .buckets_size = static_cast&lt;std::uint32_t&gt;(
+                                          (present.size() + starts.size()) * 4)});
+    for (const Item&amp; item : items) {
+        append(out, item.offset + 1);   // 0は「なし」を表す
+        append(out, std::uint32_t{1});  // 参照の数
+    }
+    out.append_range(std::as_bytes(std::span(present)));
+    out.append_range(std::as_bytes(std::span(starts)));
+    return out;
+}
+
+std::vector&lt;std::byte&gt; make_named_stream_map(std::span&lt;const NamedStream&gt; streams) {
+    std::vector&lt;std::byte&gt; names;
+    // 3分の1以上は空けておく。
+    const auto capacity = static_cast&lt;std::uint32_t&gt;(std::max&lt;std::size_t&gt;(8, streams.size() * 2));
+    struct Slot {
+        bool used = false;
+        std::uint32_t key = 0;
+        std::uint32_t value = 0;
+    };
+    std::vector&lt;Slot&gt; slots(capacity);
+    for (const NamedStream&amp; stream : streams) {
+        std::uint32_t i = static_cast&lt;std::uint16_t&gt;(hash_pdb_string(stream.name)) % capacity;
+        while (slots[i].used) i = (i + 1) % capacity;  // 埋まっていれば、次を使う
+        slots[i] = {true, static_cast&lt;std::uint32_t&gt;(names.size()), stream.number};
+        append_string(names, stream.name);
+    }
+
+    std::vector&lt;std::byte&gt; out;
+    append(out, static_cast&lt;std::uint32_t&gt;(names.size()));
+    out.append_range(names);
+    append(out, static_cast&lt;std::uint32_t&gt;(streams.size()));
+    append(out, capacity);
+    std::vector&lt;std::uint32_t&gt; present((capacity + 31) / 32);
+    for (std::uint32_t i = 0; i &lt; capacity; ++i) {
+        if (slots[i].used) present[i / 32] |= 1u &lt;&lt; (i % 32);
+    }
+    append(out, static_cast&lt;std::uint32_t&gt;(present.size()));
+    out.append_range(std::as_bytes(std::span(present)));
+    append(out, std::uint32_t{0});  // 削除した印の数
+    for (const Slot&amp; slot : slots) {
+        if (!slot.used) continue;
+        append(out, slot.key);
+        append(out, slot.value);
+    }
+    append(out, std::uint32_t{0});
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<p><code>starts</code>の12倍は、奇妙に見えます。これは、昔の32ビットのプログラムがメモリー上で使っていた構造体の大きさです。ファイルにあるレコードは8バイトなのに、位置は12バイトで数えます。形式を変えられないまま、今も残っています。</p>
+
+<h3>組み立て</h3>
+
+<p class="file">src/minilink_core/pdb.h</p>
+<pre data-src="src/minilink_core/pdb.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/content_hash.h"
+#include "minilink_core/image.h"
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// PDBの中身。書き出す前に、GUIDを決める。
+struct Pdb {
+    std::vector&lt;std::vector&lt;std::byte&gt;&gt; streams;
+
+    // EXEのRSDSレコードと同じ値を書く。
+    void set_guid(const Guid&amp; guid);
+};
+
+Pdb make_pdb(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+             const SymbolTable&amp; symbols);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/pdb.cpp</p>
+<pre data-src="src/minilink_core/pdb.cpp">
+#include "minilink_core/pdb.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstring&gt;
+#include &lt;span&gt;
+#include &lt;tuple&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/bytes.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/pdb_format.h"
+#include "minilink_core/pdb_hash.h"
+#include "minilink_core/placed_symbols.h"
+
+namespace minilink {
+namespace {
+
+using Bytes = std::vector&lt;std::byte&gt;;
+
+void align4(Bytes&amp; out) {
+    while (out.size() % 4 != 0) out.push_back(std::byte{0});
+}
+
+std::uint32_t size32(const Bytes&amp; bytes) {
+    return static_cast&lt;std::uint32_t&gt;(bytes.size());
+}
+
+// 型の情報のストリーム。型は1つも入れない。
+Bytes make_empty_types() {
+    Bytes out;
+    append(out, pdb::TypesHeader{.version = pdb::kTypesVersion,
+                                 .header_size = sizeof(pdb::TypesHeader),
+                                 .first_index = pdb::kFirstTypeIndex,
+                                 .end_index = pdb::kFirstTypeIndex,
+                                 .hash_stream = pdb::kNoStream,
+                                 .hash_aux_stream = pdb::kNoStream,
+                                 .hash_key_size = 4,
+                                 .bucket_count = 0x3FFFF});
+    return out;
+}
+
+// ファイル名などの文字列を集めた表。空の文字列だけを入れる。
+Bytes make_string_table() {
+    Bytes out;
+    append(out, std::uint32_t{0xEFFEEFFE});
+    append(out, std::uint32_t{1});  // ハッシュの計算方法
+    append(out, std::uint32_t{1});  // 文字列の大きさ
+    out.push_back(std::byte{0});
+    append(out, std::uint32_t{1});  // 組の数
+    append(out, std::uint32_t{0});
+    append(out, std::uint32_t{0});  // 文字列の数
+    return out;
+}
+
+class PdbBuilder {
+public:
+    PdbBuilder(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+               const SymbolTable&amp; symbols)
+        : image_(image), layout_(layout), objects_(objects), symbols_(symbols) {}
+
+    Pdb build() {
+        streams_.resize(5);
+        streams_[pdb::kStreamTypes] = make_empty_types();
+        streams_[pdb::kStreamIds] = make_empty_types();
+        const NamedStream names[] = {{"/names", add_stream(make_string_table())},
+                                     {"/LinkInfo", add_stream({})}};
+        Bytes info;
+        append(info, pdb::InfoHeader{.version = pdb::kInfoVersion, .age = 1});
+        info.append_range(make_named_stream_map(names));
+        append(info, pdb::kFeatureVc140);
+        streams_[pdb::kStreamInfo] = std::move(info);
+        add_publics();
+        streams_[pdb::kStreamDebugInfo] = make_debug_info();
+        return Pdb{std::move(streams_)};
+    }
+
+private:
+    std::uint16_t add_stream(Bytes data) {
+        streams_.push_back(std::move(data));
+        return static_cast&lt;std::uint16_t&gt;(streams_.size() - 1);
+    }
+
+    // 外部シンボルの名前と場所。
+    void add_publics() {
+        Bytes records;
+        std::vector&lt;SymbolName&gt; names;
+        struct Address {
+            std::uint16_t section;
+            std::uint32_t offset;
+            std::uint32_t record;
+        };
+        std::vector&lt;Address&gt; addresses;
+        for (const PlacedSymbol&amp; s : collect_symbols(layout_, objects_, symbols_)) {
+            if (!s.symbol-&gt;is_global()) continue;
+            const std::uint32_t record = size32(records);
+            names.push_back({s.symbol-&gt;name, record});
+            addresses.push_back({s.section_number, s.offset, record});
+
+            const pdb::PublicSymbol header{
+                .length = static_cast&lt;std::uint16_t&gt;(
+                    (pdb::kPublicSymbolSize + s.symbol-&gt;name.size() + 1 + 3) / 4 * 4 - 2),
+                .kind = pdb::kSymbolPublic,
+                .flags = s.is_function() ? pdb::kPublicFunction : 0,
+                .offset = s.offset,
+                .section = s.section_number};
+            records.append_range(
+                std::as_bytes(std::span(&amp;header, 1)).first(pdb::kPublicSymbolSize));
+            append_string(records, s.symbol-&gt;name);
+            align4(records);
+        }
+        const Bytes hash = make_symbol_hash(names);
+        std::ranges::sort(addresses, {}, [](const Address&amp; a) {
+            return std::tuple(a.section, a.offset, a.record);
+        });
+
+        Bytes publics;
+        append(publics, pdb::PublicsHeader{
+                            .hash_size = size32(hash),
+                            .address_map_size = static_cast&lt;std::uint32_t&gt;(addresses.size() * 4)});
+        publics.append_range(hash);
+        for (const Address&amp; a : addresses) append(publics, a.record);
+
+        symbols_stream_ = add_stream(std::move(records));
+        publics_stream_ = add_stream(std::move(publics));
+        globals_stream_ = add_stream(make_symbol_hash({}));  // 型や定数の名前。まだ入れない
+    }
+
+    Bytes make_debug_info() {
+        const std::vector&lt;pdb::Contribution&gt; contributions = make_contributions();
+        const Bytes modules = make_modules(contributions);
+        Bytes contribution_bytes;
+        append(contribution_bytes, pdb::kContributionsVersion);
+        contribution_bytes.append_range(std::as_bytes(std::span(contributions)));
+        const Bytes section_map = make_section_map();
+        const Bytes files = make_files();
+        const Bytes edit_names = make_string_table();
+
+        // 追加のストリームの番号。6番目が、EXEのセクションヘッダーの写し。
+        std::uint16_t extra[11];
+        std::ranges::fill(extra, pdb::kNoStream);
+        extra[5] = add_stream(make_section_headers(image_));
+
+        Bytes out;
+        append(out, pdb::DebugInfoHeader{.signature = -1,
+                                         .version = pdb::kDebugInfoVersion,
+                                         .age = 1,
+                                         .globals_stream = globals_stream_,
+                                         .build_number = 0x8000 | (14 &lt;&lt; 8),
+                                         .publics_stream = publics_stream_,
+                                         .symbols_stream = symbols_stream_,
+                                         .modules_size = size32(modules),
+                                         .contributions_size = size32(contribution_bytes),
+                                         .section_map_size = size32(section_map),
+                                         .files_size = size32(files),
+                                         .streams_size = sizeof(extra),
+                                         .edit_names_size = size32(edit_names),
+                                         .machine = coff::kMachineAmd64});
+        out.append_range(modules);
+        out.append_range(contribution_bytes);
+        out.append_range(section_map);
+        out.append_range(files);
+        out.append_range(edit_names);
+        out.append_range(std::as_bytes(std::span(extra)));
+        return out;
+    }
+
+    // 番地の順に並ぶ。
+    std::vector&lt;pdb::Contribution&gt; make_contributions() const {
+        std::vector&lt;pdb::Contribution&gt; result;
+        for (std::size_t i = 0; i &lt; layout_.sections.size(); ++i) {
+            for (const PlacedSection&amp; input : layout_.sections[i].inputs) {
+                if (input.section-&gt;size == 0) continue;
+                result.push_back({.section = static_cast&lt;std::uint16_t&gt;(i + 1),
+                                  .offset = input.offset,
+                                  .size = input.section-&gt;size,
+                                  .characteristics = input.section-&gt;characteristics,
+                                  .module_index = static_cast&lt;std::uint16_t&gt;(input.object_index)});
+            }
+        }
+        return result;
+    }
+
+    // 1つのオブジェクトが、1つのモジュールになる。
+    Bytes make_modules(std::span&lt;const pdb::Contribution&gt; contributions) const {
+        std::vector&lt;const pdb::Contribution*&gt; first(objects_.size());
+        for (const pdb::Contribution&amp; c : contributions) {
+            if (!first[c.module_index]) first[c.module_index] = &amp;c;
+        }
+        Bytes out;
+        for (std::size_t i = 0; i &lt; objects_.size(); ++i) {
+            append(out,
+                   pdb::ModuleHeader{.first = first[i] ? *first[i]
+                                                       : pdb::Contribution{.section = 0xFFFF,
+                                                                           .size = 0xFFFFFFFF,
+                                                                           .module_index = 0xFFFF},
+                                     .stream = pdb::kNoStream});
+            append_string(out, objects_[i]-&gt;path);
+            append_string(out, objects_[i]-&gt;path);
+            align4(out);
+        }
+        return out;
+    }
+
+    // セクションの大きさと保護属性。最後に、絶対番地を表す1項目を加える。
+    Bytes make_section_map() const {
+        const auto count = static_cast&lt;std::uint16_t&gt;(image_.sections.size() + 1);
+        Bytes out;
+        append(out, count);
+        append(out, count);
+        for (std::uint16_t i = 1; i &lt;= count; ++i) {
+            pdb::SectionMapEntry entry{
+                .frame = i, .section_name = 0xFFFF, .class_name = 0xFFFF, .length = 0xFFFFFFFF};
+            if (i == count) {
+                entry.flags = 0x208;  // 32ビットの、絶対番地
+            } else {
+                const ImageSection&amp; section = image_.sections[i - 1u];
+                entry.flags = 0x108;  // 32ビットの、セクションの番号
+                if (section.characteristics &amp; coff::kSectionRead) entry.flags |= 1;
+                if (section.characteristics &amp; coff::kSectionWrite) entry.flags |= 2;
+                if (section.characteristics &amp; coff::kSectionExecute) entry.flags |= 4;
+                entry.length = section.virtual_size;
+            }
+            append(out, entry);
+        }
+        return out;
+    }
+
+    // モジュールごとの、ソースファイルの一覧。まだ、すべて0個とする。
+    Bytes make_files() const {
+        Bytes out;
+        append(out, static_cast&lt;std::uint16_t&gt;(objects_.size()));
+        append(out, std::uint16_t{0});
+        for (std::size_t i = 0; i &lt; objects_.size(); ++i) {
+            append(out, static_cast&lt;std::uint16_t&gt;(i));
+        }
+        for (std::size_t i = 0; i &lt; objects_.size(); ++i) append(out, std::uint16_t{0});
+        align4(out);
+        return out;
+    }
+
+    const Image&amp; image_;
+    const Layout&amp; layout_;
+    const ObjectList&amp; objects_;
+    const SymbolTable&amp; symbols_;
+    std::vector&lt;Bytes&gt; streams_;
+    std::uint16_t symbols_stream_ = 0;
+    std::uint16_t publics_stream_ = 0;
+    std::uint16_t globals_stream_ = 0;
+};
+
+}  // namespace
+
+void Pdb::set_guid(const Guid&amp; guid) {
+    std::ranges::copy(guid, streams[pdb::kStreamInfo].begin() + offsetof(pdb::InfoHeader, guid));
+}
+
+Pdb make_pdb(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+             const SymbolTable&amp; symbols) {
+    return PdbBuilder(image, layout, objects, symbols).build();
+}
+
+}  // namespace minilink</pre>
+
+<p>「どのシンボルがどこにあるか」は、第37章のマップファイルでも調べました。同じ処理を2つ持たないように、分けて共有します。</p>
+
+<p class="file">src/minilink_core/placed_symbols.h</p>
+<pre data-src="src/minilink_core/placed_symbols.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// 出力に入ったシンボルと、その場所。
+struct PlacedSymbol {
+    const Symbol* symbol = nullptr;
+    std::size_t object_index = 0;
+    std::uint32_t rva = 0;
+    std::uint16_t section_number = 0;  // 出力セクションの番号。1から始まる
+    std::uint32_t offset = 0;          // 出力セクションの先頭からの距離
+
+    bool is_function() const;
+};
+
+// 外部シンボルと静的な関数を集める。捨てたものや、選ばれなかった定義は含めない。
+// オブジェクトの順、その中ではシンボル表の順に並ぶ。
+std::vector&lt;PlacedSymbol&gt; collect_symbols(const Layout&amp; layout, const ObjectList&amp; objects,
+                                          const SymbolTable&amp; symbols);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/placed_symbols.cpp</p>
+<pre data-src="src/minilink_core/placed_symbols.cpp">
+#include "minilink_core/placed_symbols.h"
+
+namespace minilink {
+
+bool PlacedSymbol::is_function() const {
+    constexpr std::uint16_t kFunctionType = 0x20;
+    return symbol-&gt;type == kFunctionType;
+}
+
+std::vector&lt;PlacedSymbol&gt; collect_symbols(const Layout&amp; layout, const ObjectList&amp; objects,
+                                          const SymbolTable&amp; symbols) {
+    std::vector&lt;PlacedSymbol&gt; result;
+    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+        for (const Symbol&amp; symbol : objects[i]-&gt;symbols) {
+            if (symbol.section_number &lt;= 0) continue;
+            const Placement&amp; placement = layout.placements[i][symbol.section_number - 1];
+            if (placement.section_number == 0) continue;
+            const PlacedSymbol placed{.symbol = &amp;symbol,
+                                      .object_index = i,
+                                      .rva = placement.rva + symbol.value,
+                                      .section_number = placement.section_number,
+                                      .offset = placement.offset + symbol.value};
+            if (symbol.is_global()) {
+                if (resolve(i, *objects[i], symbol, symbols).symbol != &amp;symbol) continue;
+            } else if (!placed.is_function()) {
+                continue;
+            }
+            result.push_back(placed);
+        }
+    }
+    return result;
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/map_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/map_file.cpp">
+@@ -4,25 +4,18 @@
+ #include &lt;cstdint&gt;
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
+-#include &lt;map&gt;
++#include &lt;span&gt;
+ #include &lt;string_view&gt;
+ #include &lt;tuple&gt;
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/placed_symbols.h"
+ 
+ namespace minilink {
+ namespace {
+ 
+-struct Entry {
+-    std::uint32_t rva;
+-    std::uint16_t section_number;
+-    std::uint32_t offset;  // 出力セクションの先頭からの距離
+-    std::string_view name;
+-    std::string_view object;
+-};
+-
+ // ".idata$5$0001$i" のように長く分かれた名前は、2つ目の $ より前でまとめる。
+ std::string_view group_name(std::string_view name) {
+     const std::size_t first = name.find('$');
+@@ -71,12 +64,14 @@ void append_objects(std::string&amp; out, const Layout&amp; layout, const ObjectList&amp; ob
+     }
+ }
+ 
+-void append_symbols(std::string&amp; out, std::vector&lt;Entry&gt; entries, std::uint64_t base) {
+-    std::ranges::sort(entries, {},
+-                      [](const Entry&amp; e) { return std::tuple(e.rva, e.name, e.object); });
+-    for (const Entry&amp; e : entries) {
++// 外部シンボルか、静的な関数のどちらかだけを書く。
++void append_symbols(std::string&amp; out, std::span&lt;const PlacedSymbol&gt; all, bool is_public,
++                    const ObjectList&amp; objects, std::uint64_t base) {
++    for (const PlacedSymbol&amp; s : all) {
++        if (s.symbol-&gt;is_global() != is_public) continue;
+         std::format_to(std::back_inserter(out), " {:04x}:{:08x}       {:&lt;26} {:016x} {}\n",
+-                       e.section_number, e.offset, e.name, base + e.rva, e.object);
++                       s.section_number, s.offset, s.symbol-&gt;name, base + s.rva,
++                       objects[s.object_index]-&gt;path);
+     }
+ }
+ 
+@@ -84,36 +79,21 @@ void append_symbols(std::string&amp; out, std::vector&lt;Entry&gt; entries, std::uint64_t
+ 
+ std::string make_map(const std::string&amp; name, const Image&amp; image, const Layout&amp; layout,
+                      const ObjectList&amp; objects, const SymbolTable&amp; symbols) {
+-    std::vector&lt;Entry&gt; publics;
+-    std::vector&lt;Entry&gt; statics;
+-    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+-        for (const Symbol&amp; symbol : objects[i]-&gt;symbols) {
+-            if (symbol.section_number &lt;= 0) continue;
+-            constexpr std::uint16_t kFunctionType = 0x20;
+-            const bool is_public = symbol.is_global();
+-            if (!is_public &amp;&amp; symbol.type != kFunctionType) continue;
+-            if (is_public &amp;&amp; resolve(i, *objects[i], symbol, symbols).symbol != &amp;symbol) continue;
+-            const Placement&amp; placement = layout.placements[i][symbol.section_number - 1];
+-            if (placement.section_number == 0) continue;
+-            (is_public ? publics : statics)
+-                .push_back({.rva = placement.rva + symbol.value,
+-                            .section_number = placement.section_number,
+-                            .offset = placement.offset + symbol.value,
+-                            .name = symbol.name,
+-                            .object = objects[i]-&gt;path});
+-        }
+-    }
++    std::vector&lt;PlacedSymbol&gt; all = collect_symbols(layout, objects, symbols);
++    std::ranges::sort(all, {}, [&amp;](const PlacedSymbol&amp; s) {
++        return std::tuple(s.rva, s.symbol-&gt;name, std::string_view(objects[s.object_index]-&gt;path));
++    });
+ 
+     std::string out =
+         std::format(" {}\n\n Preferred load address is {:016x}\n\n", name, image.base);
+     append_groups(out, layout);
+     append_objects(out, layout, objects);
+     out += "\n  Address         Publics by Value              Rva+Base         Object\n\n";
+-    append_symbols(out, std::move(publics), image.base);
++    append_symbols(out, all, true, objects, image.base);
+     std::format_to(std::back_inserter(out),
+                    "\n entry point at        {:016x}\n\n Static symbols\n\n",
+                    image.entry_rva == 0 ? 0 : image.base + image.entry_rva);
+-    append_symbols(out, std::move(statics), image.base);
++    append_symbols(out, all, false, objects, image.base);
+     return out;
+ }
+ </pre>
+
+<p>セクションヘッダーを作る部分も、PDBと共有します。</p>
+
+<p class="file">src/minilink_core/image.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.h">
+@@ -30,7 +30,8 @@ struct Image {
+     bool dynamic_base = false;             // 別の番地に置かれても動くか
+     bool dll = false;
+     std::uint16_t subsystem = pe::kSubsystemConsole;
+-    std::uint32_t entry_rva = 0;  // 0なら、実行を始める場所がない
++    std::uint32_t entry_rva = 0;        // 0なら、実行を始める場所がない
++    std::uint32_t time_date_stamp = 0;  // 日時の代わりに、内容から決めた値を入れる
+     std::array&lt;pe::DataDirectory, 16&gt; directories{};
+     std::vector&lt;ImageSection&gt; sections;  // rva の小さい順
+ };
+@@ -41,6 +42,9 @@ std::uint32_t headers_size(std::size_t section_count);
+ // 最初のセクションを置ける位置。
+ std::uint32_t first_section_rva(std::size_t section_count);
+ 
++// セクションヘッダーを並べたもの。ファイルにあるものと同じ内容になる。
++std::vector&lt;std::byte&gt; make_section_headers(const Image&amp; image);
++
+ // sections[index] の中身を書く、ファイル上の位置。
+ std::uint32_t section_file_offset(const Image&amp; image, std::size_t index);
+ </pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -23,7 +23,7 @@ coff::FileHeader make_file_header(const Image&amp; image) {
+     return {
+         .machine = coff::kMachineAmd64,
+         .number_of_sections = static_cast&lt;std::uint16_t&gt;(image.sections.size()),
+-        .time_date_stamp = 0,  // 同じ入力から、いつも同じ出力を作る
++        .time_date_stamp = image.time_date_stamp,
+         .size_of_optional_header = sizeof(pe::OptionalHeader),
+         .characteristics = static_cast&lt;std::uint16_t&gt;(
+             pe::kFileExecutable | pe::kFileLargeAddressAware |
+@@ -90,13 +90,8 @@ std::uint32_t section_file_offset(const Image&amp; image, std::size_t index) {
+     return offset;
+ }
+ 
+-std::vector&lt;std::byte&gt; write_image(const Image&amp; image) {
++std::vector&lt;std::byte&gt; make_section_headers(const Image&amp; image) {
+     std::vector&lt;std::byte&gt; out;
+-    append(out, pe::DosHeader{.magic = {'M', 'Z'}, .pe_offset = sizeof(pe::DosHeader)});
+-    append(out, kPeSignature);
+-    append(out, make_file_header(image));
+-    append(out, make_optional_header(image));
+-
+     std::uint32_t file_offset = headers_size(image.sections.size());
+     for (const ImageSection&amp; section : image.sections) {
+         assert(section.rva % kSectionAlignment == 0);
+@@ -116,6 +111,16 @@ std::vector&lt;std::byte&gt; write_image(const Image&amp; image) {
+         append(out, header);
+         file_offset += raw_size;
+     }
++    return out;
++}
++
++std::vector&lt;std::byte&gt; write_image(const Image&amp; image) {
++    std::vector&lt;std::byte&gt; out;
++    append(out, pe::DosHeader{.magic = {'M', 'Z'}, .pe_offset = sizeof(pe::DosHeader)});
++    append(out, kPeSignature);
++    append(out, make_file_header(image));
++    append(out, make_optional_header(image));
++    out.append_range(make_section_headers(image));
+ 
+     // ヘッダーと各セクションの後ろは、次の区切りまで0で埋める。
+     out.resize(headers_size(image.sections.size()));</pre>
+
+<h3>GUIDの計算を直す</h3>
+
+<p>前の章の計算方法では、機械語が同じなら、PDBの内容が違ってもGUIDが同じになりました。PDBの内容も計算に加えます。</p>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -19,8 +19,10 @@
+ #include "minilink_core/library_path.h"
+ #include "minilink_core/linker.h"
+ #include "minilink_core/map_file.h"
++#include "minilink_core/msf.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/parallel.h"
++#include "minilink_core/pdb.h"
+ #include "minilink_core/resolver.h"
+ #include "minilink_core/stage_timer.h"
+ #include "minilink_core/text.h"
+@@ -43,7 +45,7 @@ constexpr const char* kHelp =
+     "  /FIXED            same as /DYNAMICBASE:NO\n"
+     "  /OPT:REF|NOREF    discard (default) or keep unreferenced functions\n"
+     "  /OPT:ICF|NOICF    merge (default) or keep identical functions\n"
+-    "  /DEBUG            record which PDB file belongs to the output\n"
++    "  /DEBUG            write debug information to a PDB file\n"
+     "  /PDB:file         name of the PDB file\n"
+     "  /MAP[:file]       write a map file that shows what is in the output\n"
+     "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
+@@ -147,10 +149,21 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+     };
+     timer.start("write files");
+     if (options.debug) {
++        Pdb pdb = make_pdb(result-&gt;image, result-&gt;layout, resolver.objects(), resolver.symbols());
+         // 日時や乱数を使わず、内容から決める。同じ入力なら、同じ値になる。
++        // EXEが同じでもPDBが違えば、違う値にする。
+         ContentHash hash;
+         hash.add(write_image(result-&gt;image));
+-        set_pdb_guid(result-&gt;image, hash.finish());
++        for (const auto&amp; stream : pdb.streams) hash.add(stream);
++        const Guid guid = hash.finish();
++        set_pdb_guid(result-&gt;image, guid);
++        pdb.set_guid(guid);
++        if (const auto bytes = write_msf(pdb.streams)) {
++            write(options.pdb, *bytes);
++        } else {
++            diagnostics.error(DiagCode::CannotWriteFile,
++                              std::format("cannot write '{}': {}", options.pdb, bytes.error()));
++        }
+     }
+     write(options.output, write_image(result-&gt;image));
+     if (options.make_map) {</pre>
+
+<p>PEヘッダーの日時にも、GUIDの一部を入れます。デバッガーは、この値とイメージの大きさで、EXEの版を見分けます。0のままだと、<code>cdb</code>は「日時を確かめられない」と警告しました。</p>
+
+<p class="file">src/minilink_core/debug_directory.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/debug_directory.h">
+@@ -18,6 +18,7 @@ std::unique_ptr&lt;ObjectFile&gt; make_debug_directory(std::string_view pdb_path);
+ void set_debug_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image&amp; image);
+ 
+ // EXEとPDBの組を表す値を、RSDSレコードに書く。
++// 日時の欄も、この値の一部にする。デバッガーは、EXEの版を見分けるために使う。
+ void set_pdb_guid(Image&amp; image, const Guid&amp; guid);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/debug_directory.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/debug_directory.cpp">
+@@ -58,11 +58,15 @@ void set_debug_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image
+ void set_pdb_guid(Image&amp; image, const Guid&amp; guid) {
+     const std::uint32_t rva = image.directories[pe::kDirectoryDebug].rva;
+     if (rva == 0) return;
++    image.time_date_stamp = load_le&lt;std::uint32_t&gt;(guid, 0);
+     for (ImageSection&amp; section : image.sections) {
+         if (rva &lt; section.rva || rva - section.rva &gt;= section.data.size()) continue;
+         const std::size_t offset =
+             rva - section.rva + kRecordOffset + offsetof(pe::CodeViewRecord, guid);
+         std::ranges::copy(guid, section.data.begin() + static_cast&lt;std::ptrdiff_t&gt;(offset));
++        store_le(std::span(section.data),
++                 rva - section.rva + offsetof(pe::DebugDirectory, time_date_stamp),
++                 image.time_date_stamp);
+     }
+ }
+ </pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -75,13 +75,22 @@
+     &lt;ClInclude Include="linker_symbols.h" /&gt;
+     &lt;ClCompile Include="map_file.cpp" /&gt;
+     &lt;ClInclude Include="map_file.h" /&gt;
++    &lt;ClCompile Include="msf.cpp" /&gt;
++    &lt;ClInclude Include="msf.h" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+     &lt;ClCompile Include="object_file.cpp" /&gt;
+     &lt;ClCompile Include="object_writer.cpp" /&gt;
+     &lt;ClInclude Include="object_writer.h" /&gt;
+     &lt;ClCompile Include="parallel.cpp" /&gt;
+     &lt;ClInclude Include="parallel.h" /&gt;
++    &lt;ClCompile Include="pdb.cpp" /&gt;
++    &lt;ClInclude Include="pdb.h" /&gt;
++    &lt;ClInclude Include="pdb_format.h" /&gt;
++    &lt;ClCompile Include="pdb_hash.cpp" /&gt;
++    &lt;ClInclude Include="pdb_hash.h" /&gt;
+     &lt;ClInclude Include="pe.h" /&gt;
++    &lt;ClCompile Include="placed_symbols.cpp" /&gt;
++    &lt;ClInclude Include="placed_symbols.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;
+     &lt;ClCompile Include="resolver.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p>書いたMSFを、テストの側で読み直します。4096ブロックを超える大きさも試します。</p>
+
+<p class="file">tests/msf_test.cpp</p>
+<pre data-src="tests/msf_test.cpp">
+#include "minilink_core/msf.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/bytes.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::size_t kBlock = 4096;
+using Bytes = std::vector&lt;std::byte&gt;;
+
+std::uint32_t u32(const Bytes&amp; bytes, std::size_t offset) {
+    return load_le&lt;std::uint32_t&gt;(bytes, offset);
+}
+
+// ブロックの番号の並び（list から count 個）をたどって、つなげる。
+Bytes read_blocks(const Bytes&amp; file, const Bytes&amp; list, std::size_t offset, std::size_t size) {
+    Bytes out;
+    while (out.size() &lt; size) {
+        const std::size_t number = u32(list, offset);
+        // 空きブロック表の場所は、使ってはいけない。
+        EXPECT_TRUE(number % kBlock != 1 &amp;&amp; number % kBlock != 2) &lt;&lt; number;
+        out.append_range(
+            std::span(file).subspan(number * kBlock, std::min(kBlock, size - out.size())));
+        offset += 4;
+    }
+    return out;
+}
+
+std::vector&lt;Bytes&gt; read_streams(const Bytes&amp; file) {
+    const std::uint32_t directory_size = u32(file, 44);
+    const Bytes map(file.begin() + static_cast&lt;std::ptrdiff_t&gt;(u32(file, 52) * kBlock), file.end());
+    const Bytes directory = read_blocks(file, map, 0, directory_size);
+    std::vector&lt;Bytes&gt; streams;
+    const std::uint32_t count = u32(directory, 0);
+    std::size_t blocks = 4 + count * std::size_t{4};
+    for (std::uint32_t i = 0; i &lt; count; ++i) {
+        const std::uint32_t size = u32(directory, 4 + i * std::size_t{4});
+        streams.push_back(read_blocks(file, directory, blocks, size));
+        blocks += (size + kBlock - 1) / kBlock * 4;
+    }
+    return streams;
+}
+
+TEST(Msf, StreamsCanBeReadBack) {
+    const std::vector&lt;Bytes&gt; streams = {
+        {}, Bytes(1, std::byte{1}), Bytes(4096, std::byte{2}), Bytes(4097, std::byte{3})};
+    const Bytes file = write_msf(streams).value();
+    EXPECT_TRUE(as_text(file).starts_with("Microsoft C/C++ MSF 7.00\r\n"));
+    EXPECT_EQ(u32(file, 40) * kBlock, file.size());
+    EXPECT_EQ(read_streams(file), streams);
+}
+
+TEST(Msf, SkipsFreeBlockMapsInLargeFiles) {
+    Bytes large(4200 * kBlock);
+    for (std::size_t i = 0; i &lt; large.size(); i += kBlock) {
+        large[i] = static_cast&lt;std::byte&gt;(i / kBlock);
+    }
+    const Bytes file = write_msf({{}, large, Bytes(5, std::byte{9})}).value();
+    const std::vector&lt;Bytes&gt; streams = read_streams(file);
+    EXPECT_EQ(streams[1], large);
+    EXPECT_EQ(streams[2], Bytes(5, std::byte{9}));
+
+    // 1つ目の空きブロック表は、使っているブロックが0になっている。
+    const std::uint32_t count = u32(file, 40);
+    for (std::uint32_t i = 0; i &lt; 8 * kBlock; i += 7) {
+        const bool is_free = ((file[kBlock + i / 8] &gt;&gt; (i % 8)) &amp; std::byte{1}) != std::byte{0};
+        ASSERT_EQ(is_free, i &gt;= count) &lt;&lt; i;
+    }
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/pdb_hash_test.cpp</p>
+<pre data-src="tests/pdb_hash_test.cpp">
+#include "minilink_core/pdb_hash.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+
+namespace minilink {
+namespace {
+
+TEST(PdbHash, IgnoresCaseOfAscii) {
+    EXPECT_EQ(hash_pdb_string("Main"), hash_pdb_string("mAIN"));
+    EXPECT_NE(hash_pdb_string("main"), hash_pdb_string("mainx"));
+    // "a" の 0x61 に 0x20202020 を重ね、上の桁を下へ混ぜる。手で計算した値。
+    EXPECT_EQ(hash_pdb_string("a"), 0x20242465u ^ 0x2024u);
+}
+
+// 名前から、書かれた手順どおりに探す。
+std::vector&lt;std::uint32_t&gt; find(const std::vector&lt;std::byte&gt;&amp; table, const std::string&amp; name) {
+    auto u32 = [&amp;](std::size_t offset) { return load_le&lt;std::uint32_t&gt;(table, offset); };
+    const std::size_t bitmap = 16 + u32(8);
+    const std::size_t starts = bitmap + 129 * 4;
+    const std::uint32_t bucket = hash_pdb_string(name) % 4096;
+    if (!(u32(bitmap + bucket / 32 * 4) &gt;&gt; (bucket % 32) &amp; 1)) return {};
+    std::size_t rank = 0;  // これより前にある、使っている組の数
+    for (std::uint32_t i = 0; i &lt; bucket; ++i) rank += u32(bitmap + i / 32 * 4) &gt;&gt; (i % 32) &amp; 1;
+    const std::size_t first = u32(starts + rank * 4) / 12;
+    const bool is_last = starts + rank * 4 + 4 &gt;= table.size();
+    const std::size_t end = is_last ? u32(8) / 8 : u32(starts + rank * 4 + 4) / 12;
+    std::vector&lt;std::uint32_t&gt; offsets;
+    for (std::size_t i = first; i &lt; end; ++i) offsets.push_back(u32(16 + i * 8) - 1);
+    return offsets;
+}
+
+TEST(PdbHash, FindsEverySymbol) {
+    std::vector&lt;std::string&gt; names;
+    for (int i = 0; i &lt; 5000; ++i) names.push_back("symbol" + std::to_string(i));
+    std::vector&lt;SymbolName&gt; symbols;
+    for (std::uint32_t i = 0; i &lt; names.size(); ++i) symbols.push_back({names[i], i * 16});
+    const auto table = make_symbol_hash(symbols);
+    for (std::uint32_t i = 0; i &lt; names.size(); ++i) {
+        const auto found = find(table, names[i]);
+        ASSERT_TRUE(std::ranges::contains(found, i * 16)) &lt;&lt; names[i];
+    }
+    EXPECT_TRUE(find(make_symbol_hash({}), "x").empty());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -6,6 +6,7 @@
+ 
+ #include "archive_builder.h"
+ #include "memory_file_system.h"
++#include "minilink_core/bytes.h"
+ #include "obj_builder.h"
+ 
+ namespace minilink {
+@@ -103,6 +104,32 @@ TEST(Driver, ResultDoesNotDependOnThreads) {
+     for (int i = 0; i &lt; 20; ++i) EXPECT_EQ(link("/THREADS:8").errors, errors);
+ }
+ 
++TEST(Driver, ImageAndPdbHaveSameGuid) {
++    MemoryFileSystem files;
++    files.add("a.obj", object_with_entry());
++    auto guid = [&amp;] {
++        const RunResult result = run_with(files, {"a.obj", "/ENTRY:entry", "/DEBUG"});
++        EXPECT_EQ(result.errors, "");
++        const FileData image = files.read("a.exe").value();
++        const FileData pdb = files.read("a.pdb").value();
++        const std::string_view record = as_text(image).substr(as_text(image).find("RSDS"));
++        const std::string value(record.substr(4, 16));
++        EXPECT_EQ(record.substr(24, 6), std::string_view("a.pdb\0", 6));
++        EXPECT_NE(as_text(pdb).find(value), std::string_view::npos);
++        return value;
++    };
++    const std::string first = guid();
++    EXPECT_EQ(guid(), first);
++
++    // 機械語が同じでも、PDBの内容が変われば、違う値になる。
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_symbol("another", 0, text, coff::kClassExternal);
++    files.add("a.obj", builder.build());
++    EXPECT_NE(guid(), first);
++}
++
+ TEST(Driver, FindsDefaultLibraryInFolders) {
+     ObjBuilder builder;
+     const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -37,12 +37,14 @@
+     &lt;ClCompile Include="file_kind_test.cpp" /&gt;
+     &lt;ClCompile Include="file_system_test.cpp" /&gt;
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
++    &lt;ClCompile Include="msf_test.cpp" /&gt;
+     &lt;ClInclude Include="obj_builder.h" /&gt;
+     &lt;ClCompile Include="image_test.cpp" /&gt;
+     &lt;ClCompile Include="layout_test.cpp" /&gt;
+     &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="parallel_test.cpp" /&gt;
++    &lt;ClCompile Include="pdb_hash_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="resolver_test.cpp" /&gt;
+     &lt;ClCompile Include="stage_timer_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 42</pre>
+
+<pre data-log="ch42#link">
+&gt; minilink stack.obj /DEBUG
+[exit code: 0]</pre>
+
+<pre data-log="ch42#run">
+&gt; .\stack.exe
+0&gt; stack!_scrt_ucrt_dll_is_in_use &lt;PERF&gt; (stack+0x2f35b)
+1&gt; stack!inner+0x14
+2&gt; stack!inner+0x24
+3&gt; stack!main+0xE
+4&gt; stack!std::basic_streambuf&lt;char,std::char_traits&lt;char&gt; &gt;::xsputn+0x2BF
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<p><code>main</code>と<code>inner</code>の名前が出ました。同じEXEで、変わったのはPDBがあることだけです。</p>
+
+<p>EXEとPDBのGUIDは一致しています。</p>
+
+<pre data-log="ch42#guid">
+&gt; &amp; { dumpbin /nologo /headers stack.exe | Select-String "RSDS|time date stamp"; llvm-pdbutil dump -summary stack.pdb | Select-String "GUID|Age" }
+        FABEA2FB time date stamp Tue Apr 24 03:52:43 2103
+    FABEA2FB cv            22 0001411C    1351C    Format: RSDS, {FABEA2FB-CAEA-54A8-58CD-1744D702EEB1}, 1, stack.pdb
+  Age: 1
+  GUID: {FABEA2FB-CAEA-54A8-58CD-1744D702EEB1}
+[exit code: 0]</pre>
+
+<p><code>dumpbin</code>は、日時の欄をそのまま日付として表示します。minilinkが入れたのは日時ではないので、この日付に意味はありません。</p>
+
+<p>LLVMの<code>llvm-pdbutil</code>でも読めます。</p>
+
+<pre data-log="ch42#streams">
+&gt; llvm-pdbutil dump -streams stack.pdb
+
+
+                          Streams
+============================================================
+  Stream  0 (     0 bytes): [Old MSF Directory]
+  Stream  1 (    93 bytes): [PDB Stream]
+  Stream  2 (    56 bytes): [TPI Stream]
+  Stream  3 (619215 bytes): [DBI Stream]
+  Stream  4 (    56 bytes): [IPI Stream]
+  Stream  5 (    25 bytes): [Named Stream "/names"]
+  Stream  6 (     0 bytes): [Named Stream "/LinkInfo"]
+  Stream  7 (600148 bytes): [Symbol Records]
+  Stream  8 ( 98832 bytes): [Public Symbol Hash]
+  Stream  9 (   532 bytes): [Global Symbol Hash]
+  Stream 10 (   240 bytes): [Section Header Data]
+
+[exit code: 0]</pre>
+
+<pre data-log="ch42#publics">
+&gt; &amp; { llvm-pdbutil dump -publics stack.pdb | Select-String "\[size.*(inner@@|show@@|``main``)" -Context 0,1 }
+&gt;    19596 | S_PUB32 [size = 20] `main`
+             flags = function, addr = 0003:0976
+&gt;    19564 | S_PUB32 [size = 32] `?inner@@YAXH@Z`
+             flags = function, addr = 0003:0928
+[exit code: 0]</pre>
+
+<p>番地から探すとき、デバッガーは「その番地より前にある、最も近いシンボル」を選びます。</p>
+
+<h3>間違った名前</h3>
+
+<p>先頭の行を、もう一度見てください。<code>show</code>のはずが、<code>_scrt_ucrt_dll_is_in_use</code>と表示されています。<code>main</code>を呼んだ関数も、<code>std::basic_streambuf</code>とは考えられません。</p>
+
+<p><code>show</code>は<code>static</code>な関数なので、公開シンボルに入っていません。そこで、直前にある別の関数の名前が選ばれました。<code>link.exe</code>では、正しい名前と行番号が出ます。</p>
+
+<pre data-log="ch42#ms">
+&gt; &amp; { link /nologo /DEBUG stack.obj /OUT:ms.exe; .\ms.exe; Get-Item stack.pdb, ms.pdb | ForEach-Object { "{0,-10}{1,9} bytes" -f $_.Name, $_.Length } }
+0&gt; build\samples\ch42\stack.cpp(5): ms!show+0x1B
+1&gt; build\samples\ch42\stack.cpp(10): ms!inner+0x14
+2&gt; build\samples\ch42\stack.cpp(12): ms!inner+0x24
+3&gt; build\samples\ch42\stack.cpp(17): ms!main+0xE
+4&gt; F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl(288): ms!__scrt_common_main_seh+0x10F
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+stack.pdb   1372160 bytes
+ms.pdb     14495744 bytes
+[exit code: 0]</pre>
+
+<p>名前が出ないことより、間違った名前が出ることのほうが、調べる人を迷わせます。次の章で直します。PDBの大きさが10倍も違うのも、<code>link.exe</code>が型や行番号などを入れているからです。</p>
+
+<h3>古いPDBは使われない</h3>
+
+<p>別のオプションで作り直した後、PDBだけを前のものに戻します。</p>
+
+<pre data-log="ch42#old">
+&gt; &amp; { Copy-Item stack.pdb keep.pdb; minilink stack.obj /DEBUG /OPT:REF; Copy-Item keep.pdb stack.pdb; .\stack.exe }
+0&gt; stack+0x135B
+1&gt; stack+0x13B4
+2&gt; stack+0x13C4
+3&gt; stack+0x13DE
+4&gt; stack+0x95FF
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<p>GUIDが違うので、名前は表示されません。間違った名前を出すより、よい動作です。</p>
+
+<h3>大きな入力</h3>
+
+<pre data-log="ch42#generate">
+&gt; &amp; { minilink_benchmarks --generate gen 400; Set-Location gen; minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /DEBUG /TIME; Get-Item big.pdb | ForEach-Object Length; llvm-pdbutil dump -summary big.pdb | Select-String "blocks|streams"; Set-Location .. }
+read and parse           24.1 ms
+resolve symbols         118.6 ms
+bind references           8.6 ms
+layout                   18.9 ms
+copy sections             4.9 ms
+relocate                  3.6 ms
+finish tables             3.4 ms
+write files              49.5 ms
+total                   231.7 ms
+8445952
+  Number of blocks: 2062
+  Number of streams: 11
+[exit code: 0]</pre>
+
+<p>8MBのPDBを含めても、書き出しは約50ミリ秒でした。</p>
+
+<p>テストは累計178件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>は、PDBを作る仕事を、<code>mspdbsrv.exe</code>という別のプログラムに任せることがあります。<code>cl /Zi</code>で複数のコンパイラーが同じPDBに書くときに、順番を整理するためです。</p>
+
+<p>LLDは、自分でPDBを書きます。1つのPDBに、すべての型を重複なくまとめる処理が、最も時間のかかる部分です。</p>
+
+<p>ブロックの大きさは、4096以外もあり得ます。手元の<code>link.exe</code>に、オプションの一覧には出てこない<code>/PDBPAGESIZE:8192</code>を付けると受け付けられ、できたPDBの「ブロックの大きさ」は8192になりました。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>PDBは、ストリームを入れたMSFファイル</li>
+<li>公開シンボルだけでも、外部の関数の名前は分かる</li>
+<li>近い名前を選ぶ仕組みなので、足りないシンボルがあると間違った名前が出る</li>
+</ul>
+
+<ol>
+<li>5000バイトのストリームと、4096バイトのストリームは、それぞれ何ブロック使いますか。</li>
+<li>ブロック4097番に、ストリームの中身を書いてしまうと、何が起こり得ますか。</li>
+<li>公開シンボルのハッシュ表が壊れていて、番地順の一覧だけが正しいとき、何ができて、何ができませんか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch42">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://llvm.org/docs/PDB/index.html">The PDB File Format</a>（LLVM）</li>
+<li><a href="https://llvm.org/docs/PDB/MsfFile.html">The MSF File Format</a>（LLVM）</li>
+<li><a href="https://llvm.org/docs/PDB/PdbStream.html">The PDB Info Stream</a>、<a href="https://llvm.org/docs/PDB/DbiStream.html">The PDB DBI Stream</a>、<a href="https://llvm.org/docs/PDB/HashTable.html">The PDB Serialized Hash Table Format</a>（LLVM）</li>
+<li><a href="https://github.com/microsoft/microsoft-pdb">microsoft-pdb</a>（Microsoft）：<code>PDB/dbi/gsi.h</code></li>
+</ul>
+
+<footer><a href="ch41.html">← 第41章 EXEとPDBを結び付ける</a> ／ <a href="index.html">目次</a> ／ <a href="ch43.html">第43章 関数名と行番号 →</a></footer>
+</body>
+</html>

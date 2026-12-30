@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録D PEとCOFFのフィールド一覧 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="appC.html">← 付録C</a> ／ <a href="index.html">目次</a> ／ <a href="appE.html">付録E →</a></nav>
+<p class="part">付録</p>
+<h1>付録D PEとCOFFのフィールド一覧</h1>
+
+<p>位置と大きさは、すべてバイト単位です。複数バイトの整数は、リトルエンディアンです。本書のコードでの定義は、<code>src/minilink_core/coff.h</code>と<code>src/minilink_core/pe.h</code>にあります。</p>
+
+<h2>COFFファイルヘッダー（20バイト）</h2>
+
+<p>オブジェクトの先頭と、EXEのPEシグネチャーの直後にあります。<a href="ch04.html">第4章</a>、<a href="ch08.html">第8章</a>で使いました。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>内容</th></tr>
+<tr><td>0</td><td>2</td><td><code>Machine</code></td><td>機種番号。x64は<code>8664</code></td></tr>
+<tr><td>2</td><td>2</td><td><code>NumberOfSections</code></td><td>セクションの数</td></tr>
+<tr><td>4</td><td>4</td><td><code>TimeDateStamp</code></td><td>作成日時。内容から作った値のこともある</td></tr>
+<tr><td>8</td><td>4</td><td><code>PointerToSymbolTable</code></td><td>シンボル表の位置。EXEでは0</td></tr>
+<tr><td>12</td><td>4</td><td><code>NumberOfSymbols</code></td><td>シンボルの数。補助レコードも数える</td></tr>
+<tr><td>16</td><td>2</td><td><code>SizeOfOptionalHeader</code></td><td>オプショナルヘッダーの大きさ。オブジェクトでは0</td></tr>
+<tr><td>18</td><td>2</td><td><code>Characteristics</code></td><td>属性</td></tr>
+</table></div>
+
+<h2>セクションヘッダー（40バイト）</h2>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>オブジェクトでの内容</th><th>EXEでの内容</th></tr>
+<tr><td>0</td><td>8</td><td><code>Name</code></td><td>名前。長ければ<code>/番号</code></td><td>名前</td></tr>
+<tr><td>8</td><td>4</td><td><code>VirtualSize</code></td><td>0</td><td>メモリー上の大きさ</td></tr>
+<tr><td>12</td><td>4</td><td><code>VirtualAddress</code></td><td>0</td><td>RVA</td></tr>
+<tr><td>16</td><td>4</td><td><code>SizeOfRawData</code></td><td>大きさ</td><td>ファイル上の大きさ</td></tr>
+<tr><td>20</td><td>4</td><td><code>PointerToRawData</code></td><td>中身の位置</td><td>中身の位置</td></tr>
+<tr><td>24</td><td>4</td><td><code>PointerToRelocations</code></td><td>再配置の位置</td><td>0</td></tr>
+<tr><td>28</td><td>4</td><td><code>PointerToLinenumbers</code></td><td>使わない</td><td>使わない</td></tr>
+<tr><td>32</td><td>2</td><td><code>NumberOfRelocations</code></td><td>再配置の数</td><td>0</td></tr>
+<tr><td>34</td><td>2</td><td><code>NumberOfLinenumbers</code></td><td>使わない</td><td>使わない</td></tr>
+<tr><td>36</td><td>4</td><td><code>Characteristics</code></td><td>属性</td><td>属性</td></tr>
+</table></div>
+
+<p>本書で使った属性は、次のとおりです。</p>
+
+<div class="table"><table>
+<tr><th>値</th><th>意味</th></tr>
+<tr><td><code>00000020</code></td><td>コード</td></tr>
+<tr><td><code>00000040</code></td><td>初期値のあるデータ</td></tr>
+<tr><td><code>00000080</code></td><td>初期値のないデータ</td></tr>
+<tr><td><code>00000200</code></td><td>情報（<code>.drectve</code>など）</td></tr>
+<tr><td><code>00000800</code></td><td>出力に入れない</td></tr>
+<tr><td><code>00001000</code></td><td>COMDAT</td></tr>
+<tr><td><code>00F00000</code></td><td>アラインメント。値が<code>n</code>なら、2の<code>n-1</code>乗</td></tr>
+<tr><td><code>01000000</code></td><td>再配置の数が、16ビットの欄に入らない</td></tr>
+<tr><td><code>02000000</code></td><td>読み込んだ後は捨ててよい</td></tr>
+<tr><td><code>20000000</code></td><td>実行できる</td></tr>
+<tr><td><code>40000000</code></td><td>読める</td></tr>
+<tr><td><code>80000000</code></td><td>書き込める</td></tr>
+</table></div>
+
+<h2>シンボル（18バイト、<code>/bigobj</code>では20バイト）</h2>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>内容</th></tr>
+<tr><td>0</td><td>8</td><td><code>Name</code></td><td>名前。先頭4バイトが0なら、続く4バイトが文字列テーブルの位置</td></tr>
+<tr><td>8</td><td>4</td><td><code>Value</code></td><td>セクションの中の位置など</td></tr>
+<tr><td>12</td><td>2（4）</td><td><code>SectionNumber</code></td><td>セクションの番号。0は未定義、-1は絶対、-2はデバッグ</td></tr>
+<tr><td>14（16）</td><td>2</td><td><code>Type</code></td><td>関数なら<code>20</code></td></tr>
+<tr><td>16（18）</td><td>1</td><td><code>StorageClass</code></td><td>2は外部、3は静的、105は弱い外部など</td></tr>
+<tr><td>17（19）</td><td>1</td><td><code>NumberOfAuxSymbols</code></td><td>続く補助レコードの数</td></tr>
+</table></div>
+
+<p>かっこの中は、<code>/bigobj</code>の場合です。</p>
+
+<h2>再配置（10バイト）</h2>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>内容</th></tr>
+<tr><td>0</td><td>4</td><td><code>VirtualAddress</code></td><td>書き換える位置</td></tr>
+<tr><td>4</td><td>4</td><td><code>SymbolTableIndex</code></td><td>行き先のシンボルの番号</td></tr>
+<tr><td>8</td><td>2</td><td><code>Type</code></td><td>タイプ（付録A）</td></tr>
+</table></div>
+
+<h2>オプショナルヘッダー（PE32+、240バイト）</h2>
+
+<p>EXEとDLLにあります。minilinkが意味のある値を書く欄だけを挙げます。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>内容</th></tr>
+<tr><td>0</td><td>2</td><td><code>Magic</code></td><td><code>20B</code></td></tr>
+<tr><td>4</td><td>4</td><td><code>SizeOfCode</code></td><td>コードの大きさの合計</td></tr>
+<tr><td>8</td><td>4</td><td><code>SizeOfInitializedData</code></td><td>初期値のあるデータの合計</td></tr>
+<tr><td>16</td><td>4</td><td><code>AddressOfEntryPoint</code></td><td>実行を始めるRVA</td></tr>
+<tr><td>20</td><td>4</td><td><code>BaseOfCode</code></td><td>コードの先頭のRVA</td></tr>
+<tr><td>24</td><td>8</td><td><code>ImageBase</code></td><td>イメージベース</td></tr>
+<tr><td>32</td><td>4</td><td><code>SectionAlignment</code></td><td>メモリー上でそろえる間隔。4096</td></tr>
+<tr><td>36</td><td>4</td><td><code>FileAlignment</code></td><td>ファイル上でそろえる間隔。512</td></tr>
+<tr><td>40</td><td>4</td><td><code>Major/MinorOperatingSystemVersion</code></td><td>必要なWindowsの版</td></tr>
+<tr><td>48</td><td>4</td><td><code>Major/MinorSubsystemVersion</code></td><td>同じく、サブシステムの版</td></tr>
+<tr><td>56</td><td>4</td><td><code>SizeOfImage</code></td><td>メモリー上の全体の大きさ</td></tr>
+<tr><td>60</td><td>4</td><td><code>SizeOfHeaders</code></td><td>ヘッダー全体の大きさ</td></tr>
+<tr><td>68</td><td>2</td><td><code>Subsystem</code></td><td>3はコンソール、2はウィンドウ</td></tr>
+<tr><td>70</td><td>2</td><td><code>DllCharacteristics</code></td><td>ASLR、DEPなどの保護機能</td></tr>
+<tr><td>72</td><td>32</td><td>スタックとヒープの大きさ</td><td>予約する量と、最初に確保する量</td></tr>
+<tr><td>108</td><td>4</td><td><code>NumberOfRvaAndSizes</code></td><td>データディレクトリーの数。16</td></tr>
+<tr><td>112</td><td>128</td><td>データディレクトリー</td><td>RVAと大きさの組が16個</td></tr>
+</table></div>
+
+<h2>データディレクトリー</h2>
+
+<div class="table"><table>
+<tr><th>番号</th><th>内容</th><th>説明</th></tr>
+<tr><td>0</td><td>エクスポート</td><td>第32章</td></tr>
+<tr><td>1</td><td>インポート</td><td>第22章</td></tr>
+<tr><td>2</td><td>リソース</td><td>第34章</td></tr>
+<tr><td>3</td><td>例外（<code>.pdata</code>）</td><td>第29章</td></tr>
+<tr><td>4</td><td>電子署名</td><td>扱わない</td></tr>
+<tr><td>5</td><td>ベース再配置</td><td>第31章</td></tr>
+<tr><td>6</td><td>デバッグ</td><td>第41章</td></tr>
+<tr><td>9</td><td>TLS</td><td>第28章</td></tr>
+<tr><td>10</td><td>ロード構成</td><td>第25章</td></tr>
+<tr><td>12</td><td>IAT</td><td>第22章</td></tr>
+<tr><td>13</td><td>遅延インポート</td><td>扱わない</td></tr>
+<tr><td>14</td><td>.NET</td><td>扱わない</td></tr>
+</table></div>
+
+<p>7、8、11、15は、x64のプログラムでは使いません。</p>
+
+<h2>参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft Learn）</li>
+</ul>
+
+<footer><a href="appC.html">← 付録C</a> ／ <a href="index.html">目次</a> ／ <a href="appE.html">付録E →</a></footer>
+</body>
+</html>

@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第8章 最小のPEを書く - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch07.html">← 第7章</a> ／ <a href="index.html">目次</a> ／ <a href="ch09.html">第9章 →</a></nav>
+<p class="part">第3部 最初のEXE</p>
+<h1>第8章 最小のPEを書く</h1>
+
+<p>ここまでは読むだけでした。いよいよ、自分で作ったリンカーでEXEを書き出します。</p>
+
+<p>最初の目標は、終了コード42を返して終わるだけのプログラムです。小さくても、Windowsが受け入れ、実行してくれる本物のEXEです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch08/ret42.cpp</p>
+<pre data-src="samples/ch08/ret42.cpp">
+extern "C" int entry() {
+    return 42;
+}</pre>
+
+<p>コンパイルすると、機械語は2つの命令だけになります。</p>
+
+<pre data-log="ch08#disasm" data-lines="2-4">
+entry:
+  0000000000000000: B8 2A 00 00 00     mov         eax,2Ah
+  0000000000000005: C3                 ret</pre>
+
+<p>関数の戻り値は<code>eax</code>レジスターで返す決まりなので、<code>2A</code>（10進数の42）を入れて戻っています。変数も使わず、ほかの関数も呼ばないので、<b>再配置は1つもありません</b>。機械語は、もう完成しています。</p>
+
+<p>それなら、名前を<code>.exe</code>に変えるだけで動くのではないでしょうか。</p>
+
+<pre data-log="ch08#run-object">
+&gt; pwsh -NoProfile -Command "try { ./renamed.exe } catch { `$_.Exception.GetBaseException().Message }"
+An error occurred trying to start process 'build\samples\ch08\renamed.exe' with working directory 'build\samples\ch08'. The specified executable is not a valid application for this OS platform.
+[exit code: 0]</pre>
+
+<p>Windowsは実行を断りました。前章までのminilinkも、まだリンクができません。</p>
+
+<pre data-log="ch08-before#link" data-lines="2-2">
+minilink: error ML9001: linking is not implemented yet</pre>
+
+<p>足りないのは、「この機械語を、メモリーのどこに置き、どこから実行するのか」という情報です。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3><code>main</code>ではなく<code>entry</code>から始める理由</h3>
+
+<p>普段のプログラムは<code>main</code>から始まるように見えますが、実際には、その前にCRTの初期化が動きます。この章ではCRTを使わず、Windowsから直接呼ばれる関数を自分で書きます。その関数を<b>エントリーポイント（entry point）</b>と呼びます。</p>
+
+<p>コンパイルには、次のオプションを使います。</p>
+
+<div class="table"><table>
+<tr><th>オプション</th><th>役割</th></tr>
+<tr><td><code>/Zl</code></td><td>「<code>LIBCMT</code>もリンクすること」という指示を、オブジェクトに入れない</td></tr>
+<tr><td><code>/GS-</code></td><td>スタックの破壊を検出するコードを入れない。検出の処理はCRTの関数を呼ぶので、CRTなしではリンクできなくなる</td></tr>
+</table></div>
+
+<p><code>/Zl</code>を付けないと、オブジェクトには次の指示が入ります。</p>
+
+<pre data-log="ch08#directives" data-lines="2-3">
+   /DEFAULTLIB:LIBCMT
+   /DEFAULTLIB:OLDNAMES</pre>
+
+<p><code>/GS-</code>は、CRTを使わない小さな実験のための指定です。普段のプログラムでは、保護を外さないでください。CRTをリンクできるようになる第25章以降は、本書でも既定の設定に戻します。</p>
+
+<p><code>extern "C"</code>は、名前修飾を避けるためです。シンボル名がそのまま<code>entry</code>になり、オプションで指定しやすくなります。</p>
+
+<h3>EXEの構成</h3>
+
+<p>WindowsのEXEとDLLの形式を、<b>PE（Portable Executable）</b>と呼びます。先頭に何種類かのヘッダーがあり、その後にセクションの中身が続きます。</p>
+
+<figure>
+<svg viewBox="0 0 740 330" role="img" aria-label="ret42.exeの構成。0からDOSヘッダー64バイト、40からPEシグネチャー4バイト、44からCOFFファイルヘッダー20バイト、58からオプショナルヘッダー240バイト、148からセクションヘッダー40バイト、200から機械語">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="box" x="80" y="15" width="300" height="36"/><text x="230" y="38" text-anchor="middle">DOSヘッダー（64バイト）</text>
+  <rect class="box" x="80" y="51" width="300" height="36"/><text x="230" y="74" text-anchor="middle">PEシグネチャー（4バイト）</text>
+  <rect class="box" x="80" y="87" width="300" height="36"/><text x="230" y="110" text-anchor="middle">COFFファイルヘッダー（20バイト）</text>
+  <rect class="hot" x="80" y="123" width="300" height="60"/><text x="230" y="158" text-anchor="middle">オプショナルヘッダー（240バイト）</text>
+  <rect class="box" x="80" y="183" width="300" height="36"/><text x="230" y="206" text-anchor="middle">セクションヘッダー（40バイト）</text>
+  <text class="sub" x="230" y="238" text-anchor="middle">0で埋める</text>
+  <rect class="box" x="80" y="250" width="300" height="36"/><text x="230" y="273" text-anchor="middle">.text の中身（6バイト）</text>
+  <text class="sub" x="230" y="305" text-anchor="middle">0で埋める（終わりは400）</text>
+  <text class="mono" x="66" y="28" text-anchor="end">0</text><text class="mono" x="66" y="64" text-anchor="end">40</text><text class="mono" x="66" y="100" text-anchor="end">44</text><text class="mono" x="66" y="136" text-anchor="end">58</text><text class="mono" x="66" y="196" text-anchor="end">148</text><text class="mono" x="66" y="263" text-anchor="end">200</text>
+  <path class="arrow" marker-end="url(#a)" d="M380 33L420 33L420 69L384 69"/><text x="432" y="56">PEシグネチャーの位置</text>
+  <path class="arrow" marker-end="url(#a)" d="M380 201L420 201L420 268L384 268"/><text x="432" y="238">中身の位置と大きさ</text>
+  <text x="432" y="146">実行を始める位置、メモリー上の大きさ、</text><text x="432" y="166">アプリケーションの種類など</text>
+</svg>
+<figcaption>図8-1　<code>ret42.exe</code>の構成。左の数値はファイルの先頭からの位置（16進数）</figcaption>
+</figure>
+
+<p><b>DOSヘッダー</b>は、MS-DOSとの互換性のために残っています。Windowsが見るのは、先頭の<code>MZ</code>と、位置<code>3C</code>にある「PEシグネチャーの位置」だけです。普通のEXEでは、この後に、MS-DOSで実行したときにメッセージを表示する小さなプログラムが入っています。minilinkは、これを省きます。</p>
+
+<p><b>COFFファイルヘッダー</b>は、第4章で読んだオブジェクトのヘッダーと同じ形です。セクションヘッダーも同じです。PEは、COFFを拡張した形式なのです。</p>
+
+<p><b>オプショナルヘッダー（optional header）</b>は、オブジェクトにはなく、EXEとDLLでは必須です。「オプショナル」という名前は、COFFから見た呼び方です。</p>
+
+<h3>番地の表し方</h3>
+
+<p>EXEがメモリーに置かれる場所の先頭を、<b>イメージベース（image base）</b>と呼びます。64ビットのEXEでは、<code>140000000</code>が標準的な値です。</p>
+
+<p>ヘッダーの中の番地は、ほとんどが、イメージベースからの距離で書かれています。これを<b>RVA（relative virtual address、相対仮想アドレス）</b>と呼びます。<code>.text</code>をRVA<code>1000</code>に置くと、実際の番地は次のようになります。</p>
+
+<pre>140000000 + 1000 = 140001000</pre>
+
+<p>RVAが<code>1000</code>から始まるのは、先頭の<code>1000</code>バイト（4KB）の範囲に、ヘッダーが置かれるからです。Windowsはメモリーを4KBの<b>ページ</b>単位で管理し、保護の設定もページごとに行います。セクションは、ページの境目から始めなければなりません。</p>
+
+<p>一方、ファイルの中では、<code>200</code>バイト（512バイト）ごとに区切ります。<code>.text</code>の中身は6バイトしかありませんが、ファイルでは<code>200</code>バイトを使います。この2種類の間隔は、第9章で詳しく扱います。</p>
+
+<h3>この章で書くべき値</h3>
+
+<p>オプショナルヘッダーの欄は多いのですが、このEXEで大切なのは次の値です。</p>
+
+<div class="table"><table>
+<tr><th>欄</th><th>値（16進数）</th><th>決め方</th></tr>
+<tr><td>エントリーポイント</td><td>1000</td><td><code>.text</code>のRVA ＋ シンボル<code>entry</code>の値0</td></tr>
+<tr><td>イメージベース</td><td>140000000</td><td>固定</td></tr>
+<tr><td>セクションの間隔</td><td>1000</td><td>ページの大きさ</td></tr>
+<tr><td>ファイル上の間隔</td><td>200</td><td>「PE Format」の既定値</td></tr>
+<tr><td>イメージの大きさ</td><td>2000</td><td><code>.text</code>の終わり<code>1006</code>を、<code>1000</code>の倍数に切り上げる</td></tr>
+<tr><td>ヘッダーの大きさ</td><td>200</td><td><code>148 + 28 = 170</code>を、<code>200</code>の倍数に切り上げる</td></tr>
+<tr><td>サブシステム</td><td>3</td><td>コンソールアプリケーション</td></tr>
+<tr><td>DLL特性</td><td>8100</td><td>データの実行を禁止する（<code>100</code>）、ターミナルサーバーに対応（<code>8000</code>）</td></tr>
+</table></div>
+
+<p><b>サブシステム（subsystem）</b>は、コンソールを使うプログラムか、ウィンドウを使うプログラムかを表します。</p>
+
+<p>「DLL特性」は、名前に反してEXEにも使われます。Windowsには、EXEを置く番地を毎回変えて攻撃を難しくする、ASLRという仕組みがあります。それには、番地を変えたときに書き換える場所の一覧が必要で、minilinkはまだ作れません。そこで今は、番地を固定するEXEだと正直に伝えます。第31章で対応します。</p>
+
+<h2>3. 実装</h2>
+
+<h3>ファイル上の形</h3>
+
+<p class="file">src/minilink_core/pe.h</p>
+<pre data-src="src/minilink_core/pe.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+
+// PE（EXEやDLL）のファイル上の形。
+// COFFファイルヘッダーとセクションヘッダーは、coff.h の定義をそのまま使う。
+namespace minilink::pe {
+
+// MS-DOSのヘッダー。Windowsが使うのは最初と最後の欄だけ。
+struct DosHeader {
+    char magic[2];  // "MZ"
+    std::uint16_t unused[29];
+    std::uint32_t pe_offset;  // PEシグネチャーの位置
+};
+static_assert(sizeof(DosHeader) == 64);
+static_assert(offsetof(DosHeader, pe_offset) == 0x3C);
+
+struct DataDirectory {
+    std::uint32_t rva;
+    std::uint32_t size;
+};
+
+// PE32+（64ビット）のオプショナルヘッダー。
+struct OptionalHeader {
+    std::uint16_t magic;
+    std::uint8_t major_linker_version;
+    std::uint8_t minor_linker_version;
+    std::uint32_t size_of_code;
+    std::uint32_t size_of_initialized_data;
+    std::uint32_t size_of_uninitialized_data;
+    std::uint32_t address_of_entry_point;
+    std::uint32_t base_of_code;
+    std::uint64_t image_base;
+    std::uint32_t section_alignment;
+    std::uint32_t file_alignment;
+    std::uint16_t major_os_version;
+    std::uint16_t minor_os_version;
+    std::uint16_t major_image_version;
+    std::uint16_t minor_image_version;
+    std::uint16_t major_subsystem_version;
+    std::uint16_t minor_subsystem_version;
+    std::uint32_t win32_version_value;
+    std::uint32_t size_of_image;
+    std::uint32_t size_of_headers;
+    std::uint32_t checksum;
+    std::uint16_t subsystem;
+    std::uint16_t dll_characteristics;
+    std::uint64_t size_of_stack_reserve;
+    std::uint64_t size_of_stack_commit;
+    std::uint64_t size_of_heap_reserve;
+    std::uint64_t size_of_heap_commit;
+    std::uint32_t loader_flags;
+    std::uint32_t number_of_rva_and_sizes;
+    DataDirectory directories[16];
+};
+static_assert(sizeof(OptionalHeader) == 240);
+static_assert(offsetof(OptionalHeader, address_of_entry_point) == 16);
+static_assert(offsetof(OptionalHeader, image_base) == 24);
+static_assert(offsetof(OptionalHeader, size_of_image) == 56);
+static_assert(offsetof(OptionalHeader, subsystem) == 68);
+static_assert(offsetof(OptionalHeader, directories) == 112);
+
+inline constexpr std::uint16_t kMagicPe32Plus = 0x20B;
+
+// COFFファイルヘッダーの characteristics
+inline constexpr std::uint16_t kFileRelocsStripped = 0x0001;
+inline constexpr std::uint16_t kFileExecutable = 0x0002;
+inline constexpr std::uint16_t kFileLargeAddressAware = 0x0020;
+
+// オプショナルヘッダーの dll_characteristics
+inline constexpr std::uint16_t kDllNxCompatible = 0x0100;
+inline constexpr std::uint16_t kDllTerminalServerAware = 0x8000;
+
+inline constexpr std::uint16_t kSubsystemWindows = 2;
+inline constexpr std::uint16_t kSubsystemConsole = 3;
+
+}  // namespace minilink::pe</pre>
+
+<h3>書き出す内容</h3>
+
+<p>EXEの中身を表す<code>Image</code>と、それをバイト列に変える<code>write_image</code>を分けます。<code>Image</code>を作る側は、欄の位置や詰め物を気にせずに済みます。</p>
+
+<p class="file">src/minilink_core/image.h</p>
+<pre data-src="src/minilink_core/image.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/pe.h"
+
+namespace minilink {
+
+inline constexpr std::uint64_t kImageBase = 0x140000000;
+inline constexpr std::uint32_t kSectionAlignment = 0x1000;  // メモリー上の間隔
+inline constexpr std::uint32_t kFileAlignment = 0x200;      // ファイル上の間隔
+
+struct ImageSection {
+    std::string name;
+    std::uint32_t characteristics = 0;
+    std::uint32_t rva = 0;           // イメージの先頭からの距離
+    std::uint32_t virtual_size = 0;  // メモリー上の大きさ
+    std::vector&lt;std::byte&gt; data;     // virtual_size より短ければ、残りは0になる
+};
+
+// 書き出す直前の実行可能ファイル。
+struct Image {
+    std::uint16_t subsystem = pe::kSubsystemConsole;
+    std::uint32_t entry_rva = 0;
+    std::vector&lt;ImageSection&gt; sections;  // rva の小さい順
+};
+
+// ヘッダー全体の大きさ。kFileAlignment の倍数に切り上げる。
+std::uint32_t headers_size(std::size_t section_count);
+
+// 最初のセクションを置ける位置。
+std::uint32_t first_section_rva(std::size_t section_count);
+
+// PE32+のバイト列を作る。
+std::vector&lt;std::byte&gt; write_image(const Image&amp; image);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/image.cpp</p>
+<pre data-src="src/minilink_core/image.cpp">
+#include "minilink_core/image.h"
+
+#include &lt;algorithm&gt;
+#include &lt;bit&gt;
+#include &lt;cassert&gt;
+#include &lt;cstring&gt;
+#include &lt;span&gt;
+#include &lt;type_traits&gt;
+
+#include "minilink_core/align.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+constexpr char kPeSignature[4] = {'P', 'E', '\0', '\0'};
+
+std::uint32_t align32(std::uint64_t value, std::uint32_t alignment) {
+    const std::uint64_t result = align_up(value, alignment);
+    assert(result &lt;= UINT32_MAX);
+    return static_cast&lt;std::uint32_t&gt;(result);
+}
+
+// 構造体の内容を、そのまま末尾に加える。
+template &lt;typename T&gt;
+void append(std::vector&lt;std::byte&gt;&amp; out, const T&amp; value) {
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(std::has_unique_object_representations_v&lt;T&gt;);  // 詰め物がない
+    out.append_range(std::as_bytes(std::span(&amp;value, 1)));
+}
+
+coff::FileHeader make_file_header(const Image&amp; image) {
+    return {
+        .machine = coff::kMachineAmd64,
+        .number_of_sections = static_cast&lt;std::uint16_t&gt;(image.sections.size()),
+        .time_date_stamp = 0,  // 同じ入力から、いつも同じ出力を作る
+        .size_of_optional_header = sizeof(pe::OptionalHeader),
+        .characteristics =
+            pe::kFileRelocsStripped | pe::kFileExecutable | pe::kFileLargeAddressAware,
+    };
+}
+
+pe::OptionalHeader make_optional_header(const Image&amp; image) {
+    pe::OptionalHeader header{
+        .magic = pe::kMagicPe32Plus,
+        .address_of_entry_point = image.entry_rva,
+        .image_base = kImageBase,
+        .section_alignment = kSectionAlignment,
+        .file_alignment = kFileAlignment,
+        .major_os_version = 6,
+        .major_subsystem_version = 6,
+        .size_of_headers = headers_size(image.sections.size()),
+        .subsystem = image.subsystem,
+        .dll_characteristics = pe::kDllNxCompatible | pe::kDllTerminalServerAware,
+        .size_of_stack_reserve = 0x100000,
+        .size_of_stack_commit = 0x1000,
+        .size_of_heap_reserve = 0x100000,
+        .size_of_heap_commit = 0x1000,
+        .number_of_rva_and_sizes = 16,
+    };
+
+    std::uint64_t end = first_section_rva(image.sections.size());
+    for (const ImageSection&amp; section : image.sections) {
+        const std::uint32_t raw_size = align32(section.data.size(), kFileAlignment);
+        if (section.characteristics &amp; coff::kSectionCode) {
+            if (header.size_of_code == 0) header.base_of_code = section.rva;
+            header.size_of_code += raw_size;
+        } else if (section.characteristics &amp; coff::kSectionInitializedData) {
+            header.size_of_initialized_data += raw_size;
+        }
+        end = std::uint64_t{section.rva} + section.virtual_size;
+    }
+    header.size_of_image = align32(end, kSectionAlignment);
+    return header;
+}
+
+}  // namespace
+
+std::uint32_t headers_size(std::size_t section_count) {
+    return align32(sizeof(pe::DosHeader) + sizeof(kPeSignature) + sizeof(coff::FileHeader) +
+                       sizeof(pe::OptionalHeader) + section_count * sizeof(coff::SectionHeader),
+                   kFileAlignment);
+}
+
+std::uint32_t first_section_rva(std::size_t section_count) {
+    return align32(headers_size(section_count), kSectionAlignment);
+}
+
+std::vector&lt;std::byte&gt; write_image(const Image&amp; image) {
+    std::vector&lt;std::byte&gt; out;
+    append(out, pe::DosHeader{.magic = {'M', 'Z'}, .pe_offset = sizeof(pe::DosHeader)});
+    append(out, kPeSignature);
+    append(out, make_file_header(image));
+    append(out, make_optional_header(image));
+
+    std::uint32_t file_offset = headers_size(image.sections.size());
+    for (const ImageSection&amp; section : image.sections) {
+        assert(section.rva % kSectionAlignment == 0);
+        assert(section.data.size() &lt;= section.virtual_size);
+        const std::uint32_t raw_size = align32(section.data.size(), kFileAlignment);
+
+        coff::SectionHeader header{
+            .virtual_size = section.virtual_size,
+            .virtual_address = section.rva,
+            .size_of_raw_data = raw_size,
+            .pointer_to_raw_data = raw_size == 0 ? 0 : file_offset,
+            .characteristics = section.characteristics,
+        };
+        // 実行可能ファイルには文字列テーブルがないので、長い名前は8バイトで切る。
+        std::memcpy(header.name, section.name.data(),
+                    std::min(section.name.size(), sizeof(header.name)));
+        append(out, header);
+        file_offset += raw_size;
+    }
+
+    // ヘッダーと各セクションの後ろは、次の区切りまで0で埋める。
+    out.resize(headers_size(image.sections.size()));
+    for (const ImageSection&amp; section : image.sections) {
+        out.append_range(section.data);
+        out.resize(align_up(out.size(), kFileAlignment));
+    }
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<p>読むときには、構造体を使わずに1つずつ取り出しました。書くときは、値を入れた構造体を、まとめてバイト列に変えています。向きによって扱いを変える理由は、信頼できるかどうかです。書く構造体は自分で作ったもので、置き場所も正しくそろっています。<code>static_assert</code>で、欄の間に詰め物がないことだけを確かめています。詰め物があると、そこに入る値が決まらず、同じ入力から同じ出力を作れなくなるからです。</p>
+
+<p>作成時刻の欄も、同じ理由で0にしています。</p>
+
+<h3>リンク</h3>
+
+<p class="file">src/minilink_core/linker.h</p>
+<pre data-src="src/minilink_core/linker.h">
+#pragma once
+
+#include &lt;optional&gt;
+#include &lt;span&gt;
+
+#include "minilink_core/command_line.h"
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/image.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// オブジェクトをつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
+std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
+                                  Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp</p>
+<pre data-src="src/minilink_core/linker.cpp">
+#include "minilink_core/linker.h"
+
+#include &lt;format&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+const Symbol* find_definition(const ObjectFile&amp; object, const std::string&amp; name) {
+    for (const Symbol&amp; symbol : object.symbols) {
+        if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number &gt; 0 &amp;&amp;
+            symbol.name == name) {
+            return &amp;symbol;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// 簡略版：エントリーポイントのあるセクションを1つだけ出力する。
+std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
+                                  Diagnostics&amp; diagnostics) {
+    if (objects.size() != 1) {
+        diagnostics.error(DiagCode::NotImplemented,
+                          "linking more than one object file is not implemented yet");
+        return std::nullopt;
+    }
+    const ObjectFile&amp; object = objects.front();
+
+    const Symbol* entry = find_definition(object, options.entry);
+    if (!entry) {
+        diagnostics.error(DiagCode::InvalidEntryPoint,
+                          std::format("entry point '{}' is not defined", options.entry));
+        return std::nullopt;
+    }
+    const Section&amp; section = object.sections[entry-&gt;section_number - 1];
+    if (!(section.characteristics &amp; coff::kSectionExecute) || entry-&gt;value &gt;= section.data.size()) {
+        diagnostics.error(DiagCode::InvalidEntryPoint,
+                          std::format("entry point '{}' is not in executable code", options.entry));
+        return std::nullopt;
+    }
+    if (!section.relocations.empty()) {
+        diagnostics.warning(DiagCode::RelocationsNotApplied,
+                            std::format("{}: relocations are not applied yet; the program will "
+                                        "not work correctly",
+                                        object.path));
+    }
+
+    Image image;
+    image.subsystem = options.subsystem;
+    ImageSection&amp; text = image.sections.emplace_back();
+    text.name = ".text";
+    text.characteristics = coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
+    text.rva = first_section_rva(1);
+    text.virtual_size = section.size;
+    text.data.assign_range(section.data);
+    image.entry_rva = text.rva + entry-&gt;value;
+    return image;
+}
+
+}  // namespace minilink</pre>
+
+<p>これは簡略版です。省いたものと、直す章を挙げておきます。</p>
+
+<div class="table"><table>
+<tr><th>省いたもの</th><th>どうなるか</th><th>直す章</th></tr>
+<tr><td>エントリーポイント以外のセクション</td><td><b>何も言わずに捨てる</b></td><td>第9章</td></tr>
+<tr><td>再配置</td><td>警告を出し、書き換えずに出力する</td><td>第10、11章</td></tr>
+<tr><td>2つ以上のオブジェクト</td><td>エラーにする</td><td>第12章</td></tr>
+<tr><td>番地の変更（ASLR）</td><td>番地を固定する</td><td>第31章</td></tr>
+</table></div>
+
+<h3>コマンドラインとファイル</h3>
+
+<p><code>/ENTRY</code>と<code>/SUBSYSTEM</code>を加えます。<code>/ENTRY</code>を省いた場合は、<code>link.exe</code>と同じくCRTの関数名とします。<code>/SUBSYSTEM</code>を省いた場合は<code>CONSOLE</code>とします。これは本書の判断です。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include &lt;cstdint&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+@@ -7,14 +8,17 @@
+ 
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/file_system.h"
++#include "minilink_core/pe.h"
+ 
+ namespace minilink {
+ 
+ struct Options {
+     std::vector&lt;std::string&gt; inputs;  // 指定された順
+-    std::string output;               // /OUT。指定がなければ空
+-    bool show_help = false;           // /HELP または /?
+-    bool dump = false;                // /DUMP または --dump
++    std::string output;               // /OUT。指定がなければ、最初の入力の名前から決める
++    std::string entry;                // /ENTRY。指定がなければ、サブシステムから決める
++    std::uint16_t subsystem = pe::kSubsystemConsole;  // /SUBSYSTEM
++    bool show_help = false;                           // /HELP または /?
++    bool dump = false;                                // /DUMP または --dump
+ };
+ 
+ // 応答ファイルの中身を引数に分ける。空白で区切り、" で囲んだ部分の空白は残す。</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -19,6 +19,36 @@ bool is_space(char c) {
+     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+ }
+ 
++void parse_subsystem(const std::string&amp; arg, std::string_view value, Options&amp; options,
++                     Diagnostics&amp; diagnostics) {
++    if (equals_ignore_case(value, "CONSOLE")) {
++        options.subsystem = pe::kSubsystemConsole;
++    } else if (equals_ignore_case(value, "WINDOWS")) {
++        options.subsystem = pe::kSubsystemWindows;
++    } else {
++        diagnostics.error(DiagCode::InvalidOptionValue,
++                          std::format("option '{}' requires CONSOLE or WINDOWS", arg));
++    }
++}
++
++// パスから、フォルダーと拡張子を除いた名前を取り出す。
++std::string_view stem(std::string_view path) {
++    const std::size_t slash = path.find_last_of("/\\");
++    if (slash != std::string_view::npos) path.remove_prefix(slash + 1);
++    return path.substr(0, path.rfind('.'));
++}
++
++// 指定されなかった値を決める。
++void set_defaults(Options&amp; options) {
++    if (options.output.empty() &amp;&amp; !options.inputs.empty()) {
++        options.output = std::string(stem(options.inputs.front())) + ".exe";
++    }
++    if (options.entry.empty()) {
++        options.entry =
++            options.subsystem == pe::kSubsystemWindows ? "WinMainCRTStartup" : "mainCRTStartup";
++    }
++}
++
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+     const std::string_view body = std::string_view(arg).substr(arg.starts_with("--") ? 2 : 1);
+     const std::size_t colon = body.find(':');
+@@ -33,6 +63,15 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+             return;
+         }
+         options.output = value;
++    } else if (equals_ignore_case(name, "ENTRY")) {
++        if (value.empty()) {
++            diagnostics.error(DiagCode::MissingOptionValue,
++                              std::format("option '{}' requires a function name", arg));
++            return;
++        }
++        options.entry = value;
++    } else if (equals_ignore_case(name, "SUBSYSTEM")) {
++        parse_subsystem(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(body, "NOLOGO")) {
+         // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+     } else if (equals_ignore_case(body, "HELP") || body == "?") {
+@@ -130,6 +169,7 @@ Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+     if (options.inputs.empty() &amp;&amp; !options.show_help &amp;&amp; !diagnostics.has_errors()) {
+         diagnostics.error(DiagCode::NoInputFiles, "no input files");
+     }
++    set_defaults(options);
+     return options;
+ }
+ </pre>
+
+<p class="file">src/minilink_core/file_system.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.h">
+@@ -2,13 +2,14 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;expected&gt;
++#include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+ #include &lt;vector&gt;
+ 
+ namespace minilink {
+ 
+-enum class FileError { NotFound, NotAFile, InvalidPath, ReadFailed };
++enum class FileError { NotFound, NotAFile, InvalidPath, ReadFailed, WriteFailed };
+ 
+ std::string_view describe(FileError error);
+ 
+@@ -19,12 +20,18 @@ public:
+ 
+     // path はUTF-8。ファイル全体を読む。
+     virtual std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) = 0;
++
++    // ファイル全体を書く。すでにあれば置き換える。
++    virtual std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
++                                                 std::span&lt;const std::byte&gt; bytes) = 0;
+ };
+ 
+ // 実際のディスクを読む実装。
+ class DiskFileSystem : public FileSystem {
+ public:
+     std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) override;
++    std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
++                                         std::span&lt;const std::byte&gt; bytes) override;
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/file_system.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.cpp">
+@@ -16,17 +16,28 @@ std::string_view describe(FileError error) {
+             return "path is not valid UTF-8";
+         case FileError::ReadFailed:
+             return "read failed";
++        case FileError::WriteFailed:
++            return "write failed";
+     }
+     return "unknown error";
+ }
+ 
+-std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; DiskFileSystem::read(const std::string&amp; path) {
+-    std::filesystem::path native;
++namespace {
++
++std::expected&lt;std::filesystem::path, FileError&gt; to_native(const std::string&amp; path) {
+     try {
+-        native = std::u8string(path.begin(), path.end());
++        return std::filesystem::path(std::u8string(path.begin(), path.end()));
+     } catch (const std::system_error&amp;) {
+         return std::unexpected(FileError::InvalidPath);
+     }
++}
++
++}  // namespace
++
++std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; DiskFileSystem::read(const std::string&amp; path) {
++    const auto converted = to_native(path);
++    if (!converted) return std::unexpected(converted.error());
++    const std::filesystem::path&amp; native = *converted;
+ 
+     std::error_code ec;
+     const std::filesystem::file_status status = std::filesystem::status(native, ec);
+@@ -47,4 +58,17 @@ std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; DiskFileSystem::read(const std:
+     return bytes;
+ }
+ 
++std::expected&lt;void, FileError&gt; DiskFileSystem::write(const std::string&amp; path,
++                                                     std::span&lt;const std::byte&gt; bytes) {
++    const auto native = to_native(path);
++    if (!native) return std::unexpected(native.error());
++
++    std::ofstream file(*native, std::ios::binary | std::ios::trunc);
++    file.write(reinterpret_cast&lt;const char*&gt;(bytes.data()),
++               static_cast&lt;std::streamsize&gt;(bytes.size()));
++    file.close();  // 閉じるときに初めて分かる失敗もある
++    if (!file) return std::unexpected(FileError::WriteFailed);
++    return {};
++}
++
+ }  // namespace minilink</pre>
+
+<p>書き込みでは、<code>close</code>した後に状態を確かめます。バッファーに残っていた内容は、閉じるときに初めてディスクへ送られることがあるためです。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -9,7 +9,8 @@ namespace minilink {
+ 
+ enum class Severity { Warning, Error };
+ 
+-// 診断の番号。千の位が処理の段階を表す（1xxx：コマンドライン、2xxx：入力の読み込み）。
++// 診断の番号。千の位が処理の段階を表す
++// （1xxx：コマンドライン、2xxx：入力の読み込み、3xxx：リンク、4xxx：書き出し）。
+ enum class DiagCode {
+     UnknownOption = 1001,
+     MissingOptionValue = 1002,
+@@ -17,11 +18,15 @@ enum class DiagCode {
+     UnterminatedQuote = 1004,
+     NestedResponseFile = 1005,
+     UnsupportedEncoding = 1006,
++    InvalidOptionValue = 1007,
+     CannotReadFile = 2001,
+     MalformedObject = 2002,
+     UnsupportedMachine = 2003,
+     UnsupportedFileKind = 2004,
++    InvalidEntryPoint = 3001,
++    CannotWriteFile = 4001,
+     NotImplemented = 9001,
++    RelocationsNotApplied = 9002,  // 第11章でなくなる
+ };
+ 
+ struct Diagnostic {</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -2,12 +2,14 @@
+ 
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
++#include &lt;optional&gt;
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/dump.h"
++#include "minilink_core/linker.h"
+ #include "minilink_core/object_file.h"
+ 
+ namespace minilink {
+@@ -15,10 +17,12 @@ namespace {
+ 
+ constexpr const char* kHelp =
+     "usage: minilink [options] files... [@response-file]\n"
+-    "  /OUT:file   output file name\n"
+-    "  /DUMP       print the contents of object files\n"
+-    "  /NOLOGO     accepted for compatibility\n"
+-    "  /HELP, /?   show this help\n";
++    "  /OUT:file         output file name\n"
++    "  /ENTRY:function   where execution starts\n"
++    "  /SUBSYSTEM:name   CONSOLE (default) or WINDOWS\n"
++    "  /DUMP             print the contents of object files\n"
++    "  /NOLOGO           accepted for compatibility\n"
++    "  /HELP, /?         show this help\n";
+ 
+ // 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
+ std::vector&lt;ObjectFile&gt; load_objects(const Options&amp; options, FileSystem&amp; files,
+@@ -63,8 +67,14 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files) {
+         return finish(std::move(output), diagnostics);
+     }
+ 
+-    if (!diagnostics.has_errors()) {
+-        diagnostics.error(DiagCode::NotImplemented, "linking is not implemented yet");
++    if (diagnostics.has_errors()) return finish("", diagnostics);
++    const std::optional&lt;Image&gt; image = link_objects(objects, options, diagnostics);
++    if (!image) return finish("", diagnostics);
++
++    if (const auto written = files.write(options.output, write_image(*image)); !written) {
++        diagnostics.error(
++            DiagCode::CannotWriteFile,
++            std::format("cannot write '{}': {}", options.output, describe(written.error())));
+     }
+     return finish("", diagnostics);
+ }</pre>
+
+<p>エラーが1つでもあれば、ファイルは書き出しません。</p>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -33,8 +33,13 @@
+     &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;
+     &lt;ClCompile Include="file_system.cpp" /&gt;
++    &lt;ClInclude Include="image.h" /&gt;
++    &lt;ClCompile Include="image.cpp" /&gt;
++    &lt;ClInclude Include="linker.h" /&gt;
++    &lt;ClCompile Include="linker.cpp" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+     &lt;ClCompile Include="object_file.cpp" /&gt;
++    &lt;ClInclude Include="pe.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/image_test.cpp</p>
+<pre data-src="tests/image_test.cpp">
+#include "minilink_core/image.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+// 位置は手計算した値で書く。実装と同じ offsetof を使うと、同じ誤りを見逃す。
+constexpr std::size_t kOptional = 0x40 + 4 + 20;
+constexpr std::size_t kSections = kOptional + 240;
+
+Image one_section_image() {
+    Image image;
+    image.entry_rva = 0x1002;
+    image.sections.push_back({.name = ".text",
+                              .characteristics = coff::kSectionCode | coff::kSectionExecute,
+                              .rva = 0x1000,
+                              .virtual_size = 3,
+                              .data = {std::byte{1}, std::byte{2}, std::byte{3}}});
+    return image;
+}
+
+TEST(WriteImage, PlacesHeadersAndCode) {
+    const std::vector&lt;std::byte&gt; bytes = write_image(one_section_image());
+    ASSERT_EQ(bytes.size(), 0x400u);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, 0), 0x5A4D);                     // "MZ"
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, 0x3C), 0x40u);                   // PEシグネチャーの位置
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, 0x40), 0x4550u);                 // "PE\0\0"
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, 0x44), 0x8664);                  // 機種
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, 0x46), 1);                       // セクションの数
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, 0x54), 240);                     // オプショナルヘッダー
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, kOptional), 0x20B);              // PE32+
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kOptional + 16), 0x1002u);       // 入口
+    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(bytes, kOptional + 24), 0x140000000u);  // ベース
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kOptional + 56), 0x2000u);       // イメージの大きさ
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kOptional + 60), 0x200u);        // ヘッダーの大きさ
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, kOptional + 68), 3);             // コンソール
+
+    EXPECT_EQ(bytes[kSections], std::byte{'.'});
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kSections + 8), 3u);        // メモリー上の大きさ
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kSections + 12), 0x1000u);  // RVA
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kSections + 16), 0x200u);   // ファイル上の大きさ
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kSections + 20), 0x200u);   // ファイル上の位置
+    EXPECT_EQ(bytes[0x202], std::byte{3});
+    EXPECT_EQ(bytes[0x203], std::byte{0});
+}
+
+TEST(WriteImage, TruncatesLongSectionName) {
+    Image image = one_section_image();
+    image.sections[0].name = "my_long_section";
+    const std::vector&lt;std::byte&gt; bytes = write_image(image);
+    EXPECT_EQ(bytes[kSections + 7], std::byte{'_'});
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kSections + 8), 3u);  // 次の欄を壊さない
+}
+
+TEST(WriteImage, IsDeterministic) {
+    EXPECT_EQ(write_image(one_section_image()), write_image(one_section_image()));
+}
+
+TEST(HeadersSize, GrowsWithSectionCount) {
+    EXPECT_EQ(headers_size(1), 0x200u);
+    EXPECT_EQ(headers_size(4), 0x200u);  // 328 + 40 × 4 = 488
+    EXPECT_EQ(headers_size(5), 0x400u);  // 328 + 40 × 5 = 528
+    EXPECT_EQ(first_section_rva(94), 0x1000u);
+    EXPECT_EQ(first_section_rva(95), 0x2000u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>このテストでは、位置を手計算の値で書いています。<code>offsetof</code>を使うと、構造体の定義が間違っていたときに、テストも一緒に間違えてしまいます。</p>
+
+<p class="file">tests/linker_test.cpp</p>
+<pre data-src="tests/linker_test.cpp">
+#include "minilink_core/linker.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kCode = coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
+
+class LinkerTest : public testing::Test {
+protected:
+    std::optional&lt;Image&gt; link() {
+        diagnostics = {};
+        std::vector&lt;ObjectFile&gt; objects;
+        objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
+        return link_objects(objects, options, diagnostics);
+    }
+
+    ObjBuilder builder;
+    Options options{.entry = "entry"};
+    Diagnostics diagnostics;
+};
+
+TEST_F(LinkerTest, EntryPointIsRvaOfSymbol) {
+    const int text = builder.add_section(".text$mn", kCode, "\xCC\xCC\xC3");
+    builder.add_symbol("entry", 2, text, coff::kClassExternal);
+    const auto image = link();
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ(image-&gt;entry_rva, 0x1002u);
+    ASSERT_EQ(image-&gt;sections.size(), 1u);
+    EXPECT_EQ(image-&gt;sections[0].data.size(), 3u);
+    EXPECT_TRUE(diagnostics.items().empty());
+}
+
+TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+    const int text = builder.add_section(".text$mn", kCode, "\xC3");
+    const int data = builder.add_section(".data", coff::kSectionInitializedData, "\xC3");
+    builder.add_symbol("in_data", 0, data, coff::kClassExternal);
+    builder.add_symbol("past_end", 1, text, coff::kClassExternal);
+    builder.add_symbol("hidden", 0, text, coff::kClassStatic);
+    builder.add_symbol("undefined", 0, 0, coff::kClassExternal);
+    for (const char* name : {"in_data", "past_end", "hidden", "undefined", "missing"}) {
+        SCOPED_TRACE(name);
+        options.entry = name;
+        EXPECT_FALSE(link().has_value());
+        ASSERT_EQ(diagnostics.error_count(), 1u);
+        EXPECT_EQ(diagnostics.items()[0].code, DiagCode::InvalidEntryPoint);
+    }
+}
+
+TEST_F(LinkerTest, WarnsAboutRelocations) {
+    const int text = builder.add_section(".text$mn", kCode, "12345");
+    const auto entry = builder.add_symbol("entry", 0, text, coff::kClassExternal);
+    builder.add_relocation(text, 1, entry, coff::kRelRel32);
+    EXPECT_TRUE(link().has_value());
+    ASSERT_EQ(diagnostics.items().size(), 1u);
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::RelocationsNotApplied);
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/memory_file_system.h（前章からの差分）</p>
+<pre data-diff="tests/memory_file_system.h">
+@@ -28,6 +28,15 @@ public:
+         return it-&gt;second;
+     }
+ 
++    std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
++                                         std::span&lt;const std::byte&gt; bytes) override {
++        if (fail_writes) return std::unexpected(FileError::WriteFailed);
++        files_[path].assign_range(bytes);
++        return {};
++    }
++
++    bool fail_writes = false;
++
+ private:
+     std::map&lt;std::string, std::vector&lt;std::byte&gt;&gt; files_;
+ };</pre>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -24,11 +24,40 @@ TEST(Driver, ReportsEveryUnreadableInput) {
+               "minilink: error ML2001: cannot read 'y.obj': file not found\n");
+ }
+ 
+-TEST(Driver, SaysLinkingIsMissing) {
++std::vector&lt;std::byte&gt; object_with_entry() {
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    return builder.build();
++}
++
++TEST(Driver, WritesExecutable) {
++    MemoryFileSystem files;
++    files.add("folder\\a.obj", object_with_entry());
++    const RunResult result = run_with(files, {"folder\\a.obj", "/ENTRY:entry"});
++    EXPECT_EQ(result.errors, "");
++    EXPECT_EQ(result.exit_code, 0);
++    const auto image = files.read("a.exe");
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(image-&gt;size(), 0x400u);
++}
++
++TEST(Driver, WritesNothingWhenLinkFails) {
+     MemoryFileSystem files;
+-    files.add("a.obj", ObjBuilder().build());
++    files.add("a.obj", object_with_entry());
+     const RunResult result = run_with(files, {"a.obj"});
+-    EXPECT_EQ(result.errors, "minilink: error ML9001: linking is not implemented yet\n");
++    EXPECT_EQ(result.errors,
++              "minilink: error ML3001: entry point 'mainCRTStartup' is not defined\n");
++    EXPECT_EQ(result.exit_code, 1);
++    EXPECT_FALSE(files.read("a.exe").has_value());
++}
++
++TEST(Driver, ReportsWriteFailure) {
++    MemoryFileSystem files;
++    files.add("a.obj", object_with_entry());
++    files.fail_writes = true;
++    const RunResult result = run_with(files, {"a.obj", "/ENTRY:entry", "/OUT:b.exe"});
++    EXPECT_EQ(result.errors, "minilink: error ML4001: cannot write 'b.exe': write failed\n");
+     EXPECT_EQ(result.exit_code, 1);
+ }
+ </pre>
+
+<p class="file">tests/file_system_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/file_system_test.cpp">
+@@ -46,6 +46,20 @@ TEST_F(DiskFileSystemTest, ReadsEmptyFile) {
+     EXPECT_TRUE(bytes-&gt;empty());
+ }
+ 
++TEST_F(DiskFileSystemTest, WriteReplacesExistingFile) {
++    const std::string path = to_utf8(folder / u8"出力.exe");
++    const std::vector&lt;std::byte&gt; longer(10, std::byte{0x0A});
++    const std::vector&lt;std::byte&gt; shorter = {std::byte{1}};
++    ASSERT_TRUE(files.write(path, longer).has_value());
++    EXPECT_EQ(files.read(path), longer);
++    ASSERT_TRUE(files.write(path, shorter).has_value());
++    EXPECT_EQ(files.read(path), shorter);
++}
++
++TEST_F(DiskFileSystemTest, WriteFailsWhenFolderIsMissing) {
++    EXPECT_EQ(files.write(to_utf8(folder / "none" / "a.exe"), {}).error(), FileError::WriteFailed);
++}
++
+ TEST_F(DiskFileSystemTest, DistinguishesErrors) {
+     EXPECT_EQ(files.read(to_utf8(folder / "none.obj")).error(), FileError::NotFound);
+     EXPECT_EQ(files.read(to_utf8(folder)).error(), FileError::NotAFile);</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -41,6 +41,23 @@ TEST_F(CommandLineTest, OutputPathMayContainColon) {
+     EXPECT_EQ(parse({"a.obj", "/OUT:C:\\tmp\\x.exe"}).output, "C:\\tmp\\x.exe");
+ }
+ 
++TEST_F(CommandLineTest, OutputDefaultsToFirstInput) {
++    EXPECT_EQ(parse({"dir.x\\b.obj", "a.obj"}).output, "b.exe");
++    EXPECT_EQ(parse({"dir.x/b"}).output, "b.exe");
++}
++
++TEST_F(CommandLineTest, EntryDefaultsBySubsystem) {
++    EXPECT_EQ(parse({"a.obj"}).entry, "mainCRTStartup");
++    EXPECT_EQ(parse({"a.obj", "/subsystem:windows"}).entry, "WinMainCRTStartup");
++    EXPECT_EQ(parse({"a.obj", "/ENTRY:start"}).entry, "start");
++}
++
++TEST_F(CommandLineTest, RejectsBadEntryAndSubsystem) {
++    parse({"a.obj", "/ENTRY:", "/SUBSYSTEM:NATIVE", "/SUBSYSTEM"});
++    EXPECT_EQ(codes(), (std::vector{DiagCode::MissingOptionValue, DiagCode::InvalidOptionValue,
++                                    DiagCode::InvalidOptionValue}));
++}
++
+ TEST_F(CommandLineTest, LastOutputWins) {
+     EXPECT_EQ(parse({"a.obj", "/OUT:1.exe", "/OUT:2.exe"}).output, "2.exe");
+ }</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -27,6 +27,8 @@
+     &lt;ClCompile Include="file_system_test.cpp" /&gt;
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
+     &lt;ClInclude Include="obj_builder.h" /&gt;
++    &lt;ClCompile Include="image_test.cpp" /&gt;
++    &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 8</pre>
+
+<p>リンクして、実行します。</p>
+
+<pre data-log="ch08#link">
+&gt; minilink ret42.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ret42.exe
+[exit code: 0]</pre>
+
+<pre data-log="ch08#run">
+&gt; .\ret42.exe
+[exit code: 42]</pre>
+
+<p><b>終了コード42です。</b> 自分で書いたリンカーのEXEが、Windowsで動きました。第3部のマイルストーンに到達です。</p>
+
+<p>ファイルの全体を見てみましょう。0だけの行は省いてあります。</p>
+
+<pre data-log="ch08#hex" data-lines="2-16">
+00000000 4D 5A 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000030 00 00 00 00 00 00 00 00 00 00 00 00 40 00 00 00
+00000040 50 45 00 00 64 86 01 00 00 00 00 00 00 00 00 00
+00000050 00 00 00 00 F0 00 23 00 0B 02 00 00 00 02 00 00
+00000060 00 00 00 00 00 00 00 00 00 10 00 00 00 10 00 00
+00000070 00 00 00 40 01 00 00 00 00 10 00 00 00 02 00 00
+00000080 06 00 00 00 00 00 00 00 06 00 00 00 00 00 00 00
+00000090 00 20 00 00 00 02 00 00 00 00 00 00 03 00 00 81
+000000A0 00 00 10 00 00 00 00 00 00 10 00 00 00 00 00 00
+000000B0 00 00 10 00 00 00 00 00 00 10 00 00 00 00 00 00
+000000C0 00 00 00 00 10 00 00 00 00 00 00 00 00 00 00 00
+00000140 00 00 00 00 00 00 00 00 2E 74 65 78 74 00 00 00
+00000150 06 00 00 00 00 10 00 00 00 02 00 00 00 02 00 00
+00000160 00 00 00 00 00 00 00 00 00 00 00 00 20 00 00 60
+00000200 B8 2A 00 00 00 C3 00 00 00 00 00 00 00 00 00 00</pre>
+
+<p><code>3C</code>に<code>40 00 00 00</code>、<code>40</code>に<code>PE</code>（<code>50 45</code>）、<code>68</code>にエントリーポイントの<code>00 10 00 00</code>、<code>200</code>に機械語があります。図8-1と見比べてください。</p>
+
+<p><code>dumpbin</code>も、正しいEXEとして読めます。</p>
+
+<pre data-log="ch08#exe-disasm" data-lines="2-3">
+  0000000140001000: B8 2A 00 00 00     mov         eax,2Ah
+  0000000140001005: C3                 ret</pre>
+
+<p>同じ入力からは、いつも同じ内容ができます。</p>
+
+<pre data-log="ch08#again">
+&gt; minilink ret42.obj /ENTRY:entry /OUT:again.exe; (Get-FileHash ret42.exe).Hash -eq (Get-FileHash again.exe).Hash
+True
+[exit code: 0]</pre>
+
+<h3>わざと壊してみる</h3>
+
+<p>ヘッダーのどの欄を、Windowsは確かめているのでしょうか。1か所だけを書き換えて実行するスクリプトで試します。</p>
+
+<p class="file">samples/ch08/patch.ps1</p>
+<pre data-src="samples/ch08/patch.ps1">
+# ファイルの一部を書き換えた複製を作り、実行した結果を表示する。
+param([string]$Path, [string]$Label, [int]$Offset, [byte[]]$Bytes)
+
+$image = [IO.File]::ReadAllBytes("$PWD\$Path")
+[Array]::Copy($Bytes, 0, $image, $Offset, $Bytes.Length)
+[IO.File]::WriteAllBytes("$PWD\patched.exe", $image)
+try {
+    &amp; .\patched.exe
+    '{0}: exit code 0x{1:X}' -f $Label, $LASTEXITCODE
+} catch {
+    '{0}: {1}' -f $Label, $_.Exception.GetBaseException().Message
+}
+exit 0</pre>
+
+<div class="table"><table>
+<tr><th>壊した場所</th><th>結果</th></tr>
+<tr><td>シグネチャーを<code>QE</code>にする</td><td>起動できない</td></tr>
+<tr><td>機種をARM64にする</td><td>起動できない（実行したPCはx64）</td></tr>
+<tr><td>イメージの大きさを<code>1000</code>にする（<code>.text</code>がはみ出す）</td><td>起動できない</td></tr>
+<tr><td><code>.text</code>のRVAを<code>1800</code>にする（ページの境目ではない）</td><td>起動できない</td></tr>
+<tr><td><code>.text</code>から実行の許可を外す</td><td>起動するが、<code>C0000005</code>（アクセス違反）で終わる</td></tr>
+<tr><td>エントリーポイントを<code>1005</code>にする</td><td>起動し、<code>40001005</code>で終わる</td></tr>
+</table></div>
+
+<p>前半の4つでは、どれも同じメッセージが出ます。</p>
+
+<pre data-log="ch08#patch-size" data-lines="2-2">
+SizeOfImage=1000: An error occurred trying to start process 'build\samples\ch08\patched.exe' with working directory 'build\samples\ch08'. The specified executable is not a valid application for this OS platform.</pre>
+
+<p><b>Windowsは、どの欄が悪いのかを教えてくれません。</b> 後の章でこのメッセージが出たら、<code>dumpbin /headers</code>で1つずつ確かめるしかありません。だからこそ、書き出す前にリンカーの側で検査する意味があります。</p>
+
+<p>最後の例は、<code>mov</code>を飛ばして<code>ret</code>だけを実行したものです。<code>eax</code>に残っていた値が、そのまま終了コードになりました。ヘッダーに矛盾がなければ、間違った番地でも、Windowsは黙って実行します。</p>
+
+<h3>エントリーポイントがない場合</h3>
+
+<pre data-log="ch08#no-entry">
+&gt; minilink ret42.obj
+minilink: error ML3001: entry point 'mainCRTStartup' is not defined
+[exit code: 1]</pre>
+
+<p><code>link.exe</code>は、このように報告します。</p>
+
+<pre data-log="ch08#link-noentry">
+&gt; link /nologo ret42.obj /OUT:n.exe
+LINK : fatal error LNK1561: entry point must be defined
+[exit code: 1561]</pre>
+
+<p>テストは累計71件です。</p>
+
+<div class="note"><b>実行を止められたら</b>　作ったばかりの署名のないEXEは、ウイルス対策ソフトやスマートアプリコントロールに止められることがあります。本書の執筆環境では起きなかったので、そのときの表示は確かめていません。止められた場合も、保護機能を無効にはせず、自分で管理している開発用の環境で試してください。</div>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>で、同じ条件のEXEを作って比べます。</p>
+
+<pre data-log="ch08#link-exe">
+&gt; link /nologo ret42.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /FIXED /DYNAMICBASE:NO /OUT:ms.exe; (Get-Item ms.exe).Length; (dumpbin /nologo /headers ms.exe) -match " name$|coffgrp"
+1536
+   .text name
+  .rdata name
+    6B34932D coffgrp       58 00002034      434
+[exit code: 0]</pre>
+
+<p>512バイト大きく、<code>.rdata</code>セクションが加わっています。<code>dumpbin</code>の表示にある<code>coffgrp</code>は、デバッグ用の情報の一種です。実行には要らないので、minilinkのEXEになくても動きます。</p>
+
+<p><code>link.exe</code>は、作成時刻の欄に実際の時刻を入れます。そのため、2回リンクすると違うファイルになります。時刻の代わりに内容から計算した値を使う<code>/Brepro</code>というオプションがありますが、Microsoftの文書には載っていません。LLDにも同じ名前のオプションがあります。</p>
+
+<p><code>link.exe</code>と違い、minilinkは<code>/ENTRY</code>に、修飾されたシンボル名をそのまま求めます。<code>link.exe</code>は、<code>extern "C"</code>を付けない<code>int entry()</code>でも、<code>/ENTRY:entry</code>と書けば見つけてくれます。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>EXEには、機械語に加えて「どこに置き、どこから実行するか」を表すヘッダーが必要</li>
+<li>PEは、COFFにDOSヘッダーとオプショナルヘッダーを加えた形式</li>
+<li>RVAは、イメージベースからの距離。メモリー上は4KB、ファイル上は512バイトごとに区切る</li>
+<li>Windowsは、壊れたヘッダーの理由を教えてくれない。リンカーの側で確かめる</li>
+</ul>
+
+<ol>
+<li><code>entry</code>の前に<code>10</code>（16進数）バイトの別の関数があると、エントリーポイントのRVAはいくつになりますか。</li>
+<li>セクションが5個になると、最初のセクションのファイル上の位置はどこになりますか。</li>
+<li><code>return 42;</code>を<code>return 300;</code>に変えて実行してください。PowerShellの<code>$LASTEXITCODE</code>はいくつになりますか。</li>
+<li><code>ret42.exe</code>の位置<code>201</code>を<code>2A</code>から<code>2B</code>に書き換えると、どうなりますか。<code>patch.ps1</code>で確かめてください。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch08">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「MS-DOS Stub (Image Only)」「Optional Header (Image Only)」「Windows Subsystem」「DLL Characteristics」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/entry-entry-point-symbol">/ENTRY</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/subsystem-specify-subsystem">/SUBSYSTEM</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/zl-omit-default-library-name">/Zl</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/gs-buffer-security-check">/GS</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch07.html">← 第7章 見慣れないオブジェクトを見分ける</a> ／ <a href="index.html">目次</a> ／ <a href="ch09.html">第9章 セクションの配置 →</a></footer>
+</body>
+</html>

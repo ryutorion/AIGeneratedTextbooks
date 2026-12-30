@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第26章 弱い外部シンボルと静的CRT - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch25.html">← 第25章</a> ／ <a href="index.html">目次</a> ／ <a href="ch27.html">第27章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第26章 弱い外部シンボルと静的CRT</h1>
+
+<p>前章の<code>printf</code>は、CRTのDLLを使っていました。この章では<code>/MT</code>、つまりCRTをEXEの中に取り込む形でリンクします。必要なメンバーは4倍以上に増え、まだ対応していない仕組みが1つ見つかります。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>前章と同じ<code>hello.cpp</code>を、<code>/MT</code>でコンパイルします。</p>
+
+<pre data-log="ch26-before#link" data-lines="6-8">
+minilink: error ML3004: LIBCMT.lib(std_type_info_static.obj): relocation at .rdata+0x8: symbol '??_Etype_info@@UEAAPEAXI@Z' is not defined
+minilink: error ML3004: libvcruntime.lib(frame.obj): relocation at .rdata+0x8: symbol '??_Eexception@std@@UEAAPEAXI@Z' is not defined
+minilink: error ML3004: libvcruntime.lib(frame.obj): relocation at .rdata+0x8: symbol '??_Ebad_exception@std@@UEAAPEAXI@Z' is not defined</pre>
+
+<p>シンボル名の先頭の<code>??_E</code>は、クラスの「ベクター削除デストラクター」を表します。同じ種類のエラーは、アセンブリーの短いプログラムでも起こせます。</p>
+
+<p class="file">samples/ch26/weak.asm</p>
+<pre data-src="samples/ch26/weak.asm">
+; greeting の定義がなければ、代わりに default_greeting を使う（弱い外部シンボル）
+EXTERN greeting (default_greeting):PROC
+
+.code
+default_greeting PROC
+    mov eax, 42
+    ret
+default_greeting ENDP
+
+entry PROC
+    sub rsp, 28h
+    call greeting
+    add rsp, 28h
+    ret
+entry ENDP
+END</pre>
+
+<pre data-log="ch26-before#weak">
+&gt; minilink weak.obj /ENTRY:entry
+minilink: error ML3004: weak.obj: relocation at .text$mn+0xB: symbol 'greeting' is not defined
+[exit code: 1]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>弱い外部シンボル</h3>
+
+<p><code>greeting</code>のシンボルを見ます。</p>
+
+<pre data-log="ch26#symbols" data-lines="3-5">
+   8  00000000     1   20  external  default_greeting
+   9  00000000 UNDEF    0  weak      greeting
+   B  00000006     1   20  external  entry</pre>
+
+<p>種類が<code>external</code>ではなく<code>weak</code>です。これを<b>弱い外部シンボル（weak external）</b>と呼びます。意味は「<code>greeting</code>の定義があればそれを使い、なければ別のシンボルを使う」です。代わりのシンボルの番号は、補助レコードに入っています（第5章）。</p>
+
+<p>第24章の<code>/ALTERNATENAME</code>とよく似ています。違いは、指示がシンボル表に入っていることと、<b>探し方を選べる</b>ことです。</p>
+
+<div class="table"><table>
+<tr><th>値</th><th>名前</th><th>意味</th></tr>
+<tr><td>1</td><td>NOLIBRARY</td><td>オブジェクトだけを探し、ライブラリからは取り込まない</td></tr>
+<tr><td>2</td><td>LIBRARY</td><td>ライブラリも探す</td></tr>
+<tr><td>3</td><td>ALIAS</td><td>代わりのシンボルの別名</td></tr>
+</table></div>
+
+<p>CRTで未定義になった<code>??_E…</code>は、NOLIBRARYです。コンパイラーは、<code>delete[]</code>を使うコードがあるときだけ<code>??_E</code>を作ります。なければ、よく似た<code>??_G…</code>（普通の削除デストラクター）で代用します。</p>
+
+<h3>関数の差し替え</h3>
+
+<p>静的CRTには、もう1つ見慣れない名前が出てきます。<code>memcpy_$fo$</code>のように<code>_$fo$</code>で終わる名前です。CPUの種類に合わせて、<code>memcpy</code>などを速い実装に差し替える機能（function override）に使われます。</p>
+
+<p>minilinkは、この機能に対応しません。最初は特別扱いせずに作りましたが、取り込んだメンバーを<code>link.exe</code>と比べると、18個余計でした。すべて、この名前をきっかけに取り込まれた、<code>memcpy</code>などの別の実装でした。そこで、この名前ではライブラリを探さず、<code>/ALTERNATENAME</code>で指定された既定の実装を使うことにしました。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -169,6 +169,11 @@ inline constexpr std::uint8_t kClassFile = 103;
+ inline constexpr std::uint8_t kClassSection = 104;
+ inline constexpr std::uint8_t kClassWeakExternal = 105;
+ 
++// 弱い外部シンボルの検索方法
++inline constexpr std::uint32_t kWeakSearchNoLibrary = 1;  // ライブラリを探さない
++inline constexpr std::uint32_t kWeakSearchLibrary = 2;
++inline constexpr std::uint32_t kWeakSearchAlias = 3;
++
+ // COMDATの選択方法
+ inline constexpr std::uint8_t kSelectNoDuplicates = 1;
+ inline constexpr std::uint8_t kSelectAny = 2;</pre>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -56,6 +56,9 @@ struct Symbol {
+     std::uint8_t storage_class = 0;
+     std::variant&lt;std::monostate, SectionDefinition, WeakExternal, SourceFile&gt; aux;
+ 
++    // ほかのオブジェクトの定義を参照することがあるか。
++    bool is_global() const;
++
+     // C言語の仮定義など、大きさだけが決まっている外部シンボルか。大きさは value に入る。
+     bool is_common() const;
+ };</pre>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -412,6 +412,10 @@ std::uint32_t Section::alignment() const {
+     return n == 0 || n == 15 ? 0 : 1u &lt;&lt; (n - 1);
+ }
+ 
++bool Symbol::is_global() const {
++    return storage_class == coff::kClassExternal || storage_class == coff::kClassWeakExternal;
++}
++
+ bool Symbol::is_common() const {
+     return storage_class == coff::kClassExternal &amp;&amp; section_number == coff::kSymbolUndefined &amp;&amp;
+            value != 0;</pre>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -30,6 +30,10 @@ public:
+     // name の定義がないときは、target の定義を使う。どちらの文字列も、表より長く残しておく。
+     void add_alias(std::string_view name, std::string_view target);
+ 
++    // 別名や弱い外部シンボルではない、本来の定義があるか。
++    bool is_defined(std::string_view name) const { return definitions_.contains(name); }
++
++    // 本来の定義がなければ、別名、弱い外部シンボルの順に代わりを探す。
+     // 見つからなければ nullptr。
+     const Definition* find(std::string_view name) const;
+ 
+@@ -40,6 +44,7 @@ private:
+     ComdatSelector comdats_;
+     std::map&lt;std::string_view, Definition&gt; definitions_;
+     std::map&lt;std::string_view, std::string_view&gt; aliases_;
++    std::map&lt;std::string_view, Definition&gt; weak_;  // 名前から、代わりに使うシンボルへ
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;format&gt;
+ #include &lt;optional&gt;
++#include &lt;variant&gt;
+ 
+ #include "minilink_core/coff.h"
+ #include "minilink_core/synthetic.h"
+@@ -43,6 +44,11 @@ void SymbolTable::add_object(std::size_t object_index, ObjectFile&amp; object,
+                              Diagnostics&amp; diagnostics) {
+     comdats_.add_object(object, diagnostics);
+     for (const Symbol&amp; symbol : object.symbols) {
++        if (const auto* weak = std::get_if&lt;WeakExternal&gt;(&amp;symbol.aux)) {
++            weak_.try_emplace(symbol.name, object_index, &amp;object,
++                              object.find_symbol(weak-&gt;target_index));
++            continue;
++        }
+         if (symbol.storage_class != coff::kClassExternal) continue;
+         if (symbol.section_number &lt;= 0 &amp;&amp; !is_defined_without_section(symbol)) continue;
+         const Definition definition{object_index, &amp;object, &amp;symbol};
+@@ -75,11 +81,17 @@ void SymbolTable::add_alias(std::string_view name, std::string_view target) {
+ 
+ const Definition* SymbolTable::find(std::string_view name) const {
+     // 別名が輪になっていても止まるように、たどる回数を限る。
+-    for (std::size_t step = 0; step &lt;= aliases_.size(); ++step) {
++    for (std::size_t step = 0; step &lt;= aliases_.size() + weak_.size(); ++step) {
+         if (const auto it = definitions_.find(name); it != definitions_.end()) return &amp;it-&gt;second;
+-        const auto alias = aliases_.find(name);
+-        if (alias == aliases_.end()) return nullptr;
+-        name = alias-&gt;second;
++        if (const auto alias = aliases_.find(name); alias != aliases_.end()) {
++            name = alias-&gt;second;
++            continue;
++        }
++        const auto weak = weak_.find(name);
++        if (weak == weak_.end()) return nullptr;
++        const Symbol&amp; target = *weak-&gt;second.symbol;
++        if (target.storage_class == coff::kClassStatic) return &amp;weak-&gt;second;
++        name = target.name;
+     }
+     return nullptr;
+ }</pre>
+
+<p><code>find</code>は、本来の定義、別名、弱い外部シンボルの順に探します。代わりのシンボルは静的シンボルのこともあり、名前では探せないので、場所を直接覚えておきます。</p>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -43,10 +43,10 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+ 
+     symbols_.add_object(objects_.size(), *object, diagnostics_);
+     for (const Symbol&amp; symbol : object-&gt;symbols) {
+-        if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number == 0 &amp;&amp;
+-            symbol.value == 0) {
+-            pending_.push_back({symbol.name, object-&gt;path, first_library});
+-        }
++        if (!symbol.is_global() || symbol.section_number != 0 || symbol.value != 0) continue;
++        const auto* weak = std::get_if&lt;WeakExternal&gt;(&amp;symbol.aux);
++        if (weak &amp;&amp; weak-&gt;search == coff::kWeakSearchNoLibrary) continue;
++        pending_.push_back({symbol.name, object-&gt;path, first_library});
+     }
+     objects_.push_back(std::move(object));
+     apply_directives(embedded.directives, objects_.back()-&gt;path);
+@@ -131,7 +131,8 @@ void Resolver::load_pending() {
+     while (!pending_.empty()) {
+         const Reference reference = pending_.front();
+         pending_.pop_front();
+-        if (!symbols_.find(reference.name) &amp;&amp; !load(reference)) {
++        if (symbols_.is_defined(reference.name)) continue;
++        if (is_function_override(reference.name) || !load(reference)) {
+             unresolved_.push_back(reference);
+         }
+         // 取り込んだメンバーが、新しい既定のライブラリを指定していることがある。</pre>
+
+<p><code>find</code>は代わりの定義があると「見つかった」と答えます。それでは本物を探さなくなるので、取り込みの判定には<code>is_defined</code>を使います。</p>
+
+<p class="file">src/minilink_core/linker_symbols.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker_symbols.h">
+@@ -14,6 +14,12 @@ namespace minilink {
+ // リンカーが定義することになっている名前か。
+ bool is_linker_symbol(std::string_view name);
+ 
++// "memcpy_$fo$" のような、関数を差し替える機能（function override）のための名前か。
++// この機能には対応しないので、ライブラリを探さず、定義がなくてもエラーにしない。
++inline bool is_function_override(std::string_view name) {
++    return name.ends_with("_$fo$");
++}
++
+ // names を定義するオブジェクトを作る。どれも is_linker_symbol が true のもの。
+ std::unique_ptr&lt;ObjectFile&gt; define_linker_symbols(std::span&lt;const std::string_view&gt; names);
+ </pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -22,7 +22,7 @@ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Sym
+                    const SymbolTable&amp; symbols) {
+     // 外部シンボルは、自分の中に定義があっても表で探す。
+     // COMDATでは、別のオブジェクトの定義が選ばれていることがある。
+-    if (symbol.storage_class == coff::kClassExternal) {
++    if (symbol.is_global()) {
+         const Definition* definition = symbols.find(symbol.name);
+         return definition ? *definition : Definition{};
+     }</pre>
+
+<p class="file">src/minilink_core/undefined.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/undefined.cpp">
+@@ -9,6 +9,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/linker_symbols.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -54,8 +55,7 @@ void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+         const ObjectFile&amp; object = *pointer;
+         std::map&lt;std::uint32_t, std::size_t&gt; undefined;  // シンボルの番号から、list の添字へ
+         for (const Symbol&amp; symbol : object.symbols) {
+-            if (symbol.storage_class != coff::kClassExternal || symbol.section_number != 0 ||
+-                symbols.find(symbol.name)) {
++            if (!symbol.is_global() || symbol.section_number != 0 || symbols.find(symbol.name)) {
+                 continue;
+             }
+             const auto [it, added] = index_of.try_emplace(symbol.name, list.size());
+@@ -82,6 +82,7 @@ void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+     }
+ 
+     for (const Undefined&amp; undefined : list) {
++        if (undefined.references.empty() &amp;&amp; is_function_override(undefined.name)) continue;
+         std::string message =
+             std::format("undefined symbol {}", diagnostics.display_name(undefined.name));
+         const std::size_t count = undefined.references.size();</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/symbol_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/symbol_table_test.cpp">
+@@ -101,6 +101,35 @@ TEST(SymbolTable, LargestComdatReplacesDefinition) {
+     EXPECT_EQ(table.find("table")-&gt;object_index, 1u);
+ }
+ 
++TEST(SymbolTable, WeakExternalFallsBackToTarget) {
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    const auto hidden = builder.add_symbol("hidden", 0, text, coff::kClassStatic);
++    const auto other = builder.add_symbol("other", 0, 0, coff::kClassExternal);
++    const auto aux = [](std::uint32_t target) {
++        return ObjBuilder::le(target) + ObjBuilder::le(coff::kWeakSearchAlias);
++    };
++    builder.add_symbol("a", 0, 0, coff::kClassWeakExternal, aux(hidden));
++    builder.add_symbol("b", 0, 0, coff::kClassWeakExternal, aux(other));
++    ObjBuilder strong;
++    const int code = strong.add_section(".text$mn", 0x60500020, "\xC3");
++    strong.add_symbol("a", 0, code, coff::kClassExternal);
++    strong.add_symbol("other", 0, code, coff::kClassExternal);
++    Diagnostics diagnostics;
++    ObjectFile weak_object = parse_object("w.obj", builder.build(), diagnostics).value();
++    ObjectFile strong_object = parse_object("s.obj", strong.build(), diagnostics).value();
++
++    SymbolTable table;
++    table.add_object(0, weak_object, diagnostics);
++    EXPECT_FALSE(table.is_defined("a"));
++    EXPECT_EQ(table.find("a")-&gt;symbol-&gt;name, "hidden");
++    EXPECT_EQ(table.find("b"), nullptr);
++    table.add_object(1, strong_object, diagnostics);
++    EXPECT_EQ(table.find("a")-&gt;object_index, 1u);
++    EXPECT_EQ(table.find("b")-&gt;symbol-&gt;name, "other");
++    EXPECT_FALSE(diagnostics.has_errors());
++}
++
+ TEST(SymbolTable, AliasIsUsedOnlyWithoutDefinition) {
+     auto make_object = [](const char* name) {
+         ObjBuilder builder;</pre>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -102,6 +102,27 @@ TEST_F(ResolverTest, SubstituteIsLoadedOnlyIfNameIsMissing) {
+     EXPECT_EQ(resolver.symbols().find("c")-&gt;symbol-&gt;name, "c");
+ }
+ 
++TEST_F(ResolverTest, WeakExternalMayForbidLibrarySearch) {
++    add_library("L.lib", {{"a", {"a"}, {}}, {"b", {"b"}, {}}});
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    const auto target = builder.add_symbol("t", 0, text, coff::kClassExternal);
++    builder.add_symbol("a", 0, 0, coff::kClassWeakExternal,
++                       ObjBuilder::le(target) + ObjBuilder::le(coff::kWeakSearchLibrary));
++    builder.add_symbol("b", 0, 0, coff::kClassWeakExternal,
++                       ObjBuilder::le(target) + ObjBuilder::le(coff::kWeakSearchNoLibrary));
++    resolver.add_object(std::make_unique&lt;ObjectFile&gt;(
++        parse_object("main.obj", builder.build(), diagnostics).value()));
++    EXPECT_EQ(loaded(), Names{"L.lib(a)"});
++}
++
++TEST_F(ResolverTest, DoesNotLoadFunctionOverride) {
++    add_library("L.lib", {{"o", {"f_$fo$"}, {}}, {"d", {"f_$fo_default$"}, {}}});
++    options.directives.alternate_names = {{"f_$fo$", "f_$fo_default$"}};
++    add_object({"f_$fo$"});
++    EXPECT_EQ(loaded(), Names{"L.lib(d)"});
++}
++
+ TEST_F(ResolverTest, IncludeLoadsMember) {
+     add_library("L.lib", {{"a", {"a"}, {}}, {"b", {"b"}, {}}});
+     options.directives.includes = {"b"};</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 26</pre>
+
+<p><code>greeting</code>がなければ42、あれば7になります。</p>
+
+<pre data-log="ch26#weak">
+&gt; minilink weak.obj /ENTRY:entry; .\weak.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch26#strong">
+&gt; minilink weak.obj greeting.obj /ENTRY:entry /OUT:strong.exe; .\strong.exe
+[exit code: 7]</pre>
+
+<pre data-log="ch26#library">
+&gt; minilink weak.obj greeting.lib /ENTRY:entry /OUT:library.exe; .\library.exe
+[exit code: 7]</pre>
+
+<p>静的CRTの<code>printf</code>です。</p>
+
+<pre data-log="ch26#static">
+&gt; minilink mt.obj 2&gt;$null; .\mt.exe
+Hello from printf: 42
+[exit code: 0]</pre>
+
+<pre data-log="ch26#compare">
+&gt; Show-Summary md; Show-Summary mt
+md: 72 members, 14336 bytes
+    api-ms-win-crt-runtime-l1-1-0.dll
+    VCRUNTIME140.dll
+    KERNEL32.dll
+    api-ms-win-crt-stdio-l1-1-0.dll
+    api-ms-win-crt-math-l1-1-0.dll
+    api-ms-win-crt-locale-l1-1-0.dll
+    api-ms-win-crt-heap-l1-1-0.dll
+mt: 311 members, 547840 bytes
+    KERNEL32.dll
+[exit code: 0]</pre>
+
+<p><code>/MT</code>のEXEが使うDLLは、<code>KERNEL32.dll</code>だけです。CRTのDLLがないPCでも動きます。その代わり、大きさは約38倍になりました。</p>
+
+<p>取り込んだメンバーを、<code>link.exe</code>と名前で比べます。DLLのインポートは除いています。</p>
+
+<pre data-log="ch26#members">
+&gt; Compare-Members mt.obj; Compare-Members md.obj
+mt.obj: minilink 224, link 224, same: True
+md.obj: minilink 30, link 30, same: True
+[exit code: 0]</pre>
+
+<p><code>/MT</code>の224個も、<code>/MD</code>の30個も、完全に一致しました。シンボル解決の順番や別名の扱いが、<code>link.exe</code>と同じ結果を出しているということです。</p>
+
+<p>テストは累計129件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch26#link-exe">
+&gt; link /nologo weak.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms1.exe; .\ms1.exe; "weak only: $LASTEXITCODE"; link /nologo weak.obj greeting.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms2.exe; .\ms2.exe; "with library: $LASTEXITCODE"; $global:LASTEXITCODE = 0
+weak only: 42
+with library: 7
+[exit code: 0]</pre>
+
+<p>ALIASの探し方は、名前のとおりなら単なる別名です。しかし、minilinkではLIBRARYと同じように扱っています。CRTの中のALIASは、古い関数名（<code>_fstat</code>など）を新しい名前につなぐために使われていて、どちらの扱いでも結果は変わりませんでした。仕様の説明は短く、細かい動作は決められていません。</p>
+
+<p>ELFの弱いシンボルは、「弱い定義」と「弱い参照」に分かれています。COFFの弱い外部シンボルには、必ず代わりが必要です。そのため、GCCの<code>__attribute__((weak))</code>をWindowsで使うと、動作に違いが出ることがあります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>弱い外部シンボルは、代わりのシンボルを持つ参照</li>
+<li>探し方は3種類。NOLIBRARYでは、ライブラリから取り込まない</li>
+<li>静的CRTをリンクすると、EXEは大きくなるが、CRTのDLLは要らない</li>
+</ul>
+
+<ol>
+<li><code>greeting.lib</code>を渡したとき、<code>weak.asm</code>の探し方がNOLIBRARYだったら、終了コードはいくつになりますか。</li>
+<li><code>/MT</code>のEXEと、<code>/MT</code>のDLLを組み合わせると、<code>malloc</code>したメモリーを相手側で<code>free</code>できますか。</li>
+<li><code>new T[10]</code>と<code>delete[]</code>を使うプログラムでは、<code>??_E</code>はどうなりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch26">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Auxiliary Format 3: Weak Externals」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library">/MD, /MT, /LD</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/assembler/masm/extern-masm">EXTERN (MASM)</a>（Microsoft）：代わりのシンボルを指定する書き方</li>
+</ul>
+
+<footer><a href="ch25.html">← 第25章 リンカーが定義するシンボル</a> ／ <a href="index.html">目次</a> ／ <a href="ch27.html">第27章 <code>main</code> の前と後 →</a></footer>
+</body>
+</html>

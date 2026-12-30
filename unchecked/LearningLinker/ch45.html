@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第45章 セルフホスト - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch44.html">← 第44章</a> ／ <a href="index.html">目次</a> ／ <a href="ch46.html">第46章 →</a></nav>
+<p class="part">第10部 総仕上げ</p>
+<h1>第45章 セルフホスト</h1>
+
+<p>最初の章で「minilinkでminilinkをリンクできるようにする」ことを目標にしました。この章で、それを達成します。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>minilinkのビルドには、MSBuildを使っています。その中の<code>link.exe</code>を、minilinkに差し替えます。MSBuildには、リンカーの場所を変えるための設定があります。</p>
+
+<pre data-log="ch45-before#msbuild">
+&gt; &amp; { msbuild "$root\LearningLinker.slnx" -nologo -v:minimal "-p:Configuration=Release;Platform=x64;LinkToolPath=$w\bin;LinkToolExe=minilink.exe;GenerateManifest=false" "-p:OutDir=$w\out\" | Select-String "error" }
+minilink : error ML1001: unknown option '/ERRORREPORT:QUEUE' [benchmarks\minilink_benchmarks.vcxproj]
+minilink : error ML1006: response file '%TEMP%\MSBuildTempa57dcc6373b143838c9f07b97ee07199\tmpf91be2c27b854d8897b05a8c84447999.rsp' is UTF-16; save it as UTF-8 [benchmarks\minilink_benchmarks.vcxproj]
+minilink : error ML1001: unknown option '/ERRORREPORT:QUEUE' [src\minilink\minilink.vcxproj]
+minilink : error ML1006: response file '%TEMP%\MSBuildTempa57dcc6373b143838c9f07b97ee07199\tmpb875100b2be547f1a91557f128029665.rsp' is UTF-16; save it as UTF-8 [src\minilink\minilink.vcxproj]
+minilink : error ML1001: unknown option '/ERRORREPORT:QUEUE' [tests\minilink_tests.vcxproj]
+minilink : error ML1006: response file '%TEMP%\MSBuildTempa57dcc6373b143838c9f07b97ee07199\tmp457d237ab7434b81bbbb2034570f98fd.rsp' is UTF-16; save it as UTF-8 [tests\minilink_tests.vcxproj]
+[exit code: 1]</pre>
+
+<p>（一時フォルダーの場所は、<code>%TEMP%</code>に書き換えました。）</p>
+
+<p>オブジェクトを読む前に、コマンドラインの解釈で止まりました。MSBuildは、引数を応答ファイルに書いて渡します。そのファイルがUTF-16です。第3章では「UTF-16はエラーにする」と決めて、先送りしていました。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>何をもって「動く」とするか</h3>
+
+<p>自分自身をリンクできても、できたものが正しいとは限りません。3段階で確かめます。</p>
+
+<ol>
+<li>minilinkでリンクした<b>テストの実行ファイル</b>が、すべてのテストに通る</li>
+<li>minilinkでリンクしたminilinkが、<b>また</b>minilinkをリンクできる</li>
+<li>世代を重ねても、<b>同じファイル</b>ができる</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="3つの世代">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="76" y="31" text-anchor="end">リンカー</text>
+  <rect class="box" x="86" y="8" width="135" height="36"/><text x="154" y="31" text-anchor="middle">link.exe製</text>
+  <rect class="box" x="221" y="8" width="96" height="36"/><text x="269" y="31" text-anchor="middle">第1世代</text>
+  <rect class="box" x="318" y="8" width="96" height="36"/><text x="366" y="31" text-anchor="middle">第2世代</text>
+  <text x="76" y="115" text-anchor="end">できるもの</text>
+  <rect class="box" x="86" y="92" width="96" height="36"/><text x="134" y="115" text-anchor="middle">第1世代</text>
+  <rect class="hot" x="182" y="92" width="119" height="36"/><text x="242" y="115" text-anchor="middle">第2世代</text>
+  <rect class="hot" x="302" y="92" width="119" height="36"/><text x="361" y="115" text-anchor="middle">第3世代</text>
+  <path class="arrow" marker-end="url(#a1)" d="M154 44L134 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M269 44L242 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M366 44L361 89"/>
+</svg>
+<figcaption>図45-1　3つの世代</figcaption>
+</figure>
+
+<p>3番目が大切です。第1世代を作ったリンカーは、<code>link.exe</code>がリンクしたものです。第2世代を作ったリンカーは、minilinkがリンクしたものです。両者の出力が違えば、「minilinkがリンクすると、プログラムの動作が変わる」ことになります。どこかの再配置を間違えている証拠です。</p>
+
+<p>第40章で出力を再現できるようにしたので、この比較ができます。</p>
+
+<h3>サロゲート</h3>
+
+<p>UTF-16は、ほとんどの文字を2バイトで表します。入りきらない文字は、<b>サロゲート</b>と呼ぶ2つの値の組で表します。U+1F600を変換してみます。</p>
+
+<ol>
+<li>UTF-16では<code>D83D DE00</code></li>
+<li><code>10000 + (D83D - D800) × 400 + (DE00 - DC00)</code> = <code>10000 + F400 + 200</code> = <code>1F600</code></li>
+<li>UTF-8では、6ビットずつに分けて<code>F0 9F 98 80</code></li>
+</ol>
+
+<p>組にならないサロゲートは、正しい文字ではありません。エラーにします。</p>
+
+<h2>3. 実装</h2>
+
+<h3>UTF-16とワイルドカード</h3>
+
+<p>MSBuildの応答ファイルには、<code>...\lib\*.lib</code>という指定もありました。vcpkgが、入れたライブラリをすべて渡すために加えています。どちらも<code>text</code>に関数を加えます。</p>
+
+<p class="file">src/minilink_core/text.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/text.h">
+@@ -1,7 +1,9 @@
+ #pragma once
+ 
+ #include &lt;algorithm&gt;
++#include &lt;cstddef&gt;
+ #include &lt;optional&gt;
++#include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+ #include &lt;vector&gt;
+@@ -22,6 +24,13 @@ inline std::string_view file_name(std::string_view path) {
+     return path.substr(path.find_last_of("/\\") + 1);
+ }
+ 
++// UTF-16のバイト列を、UTF-8にする。先頭にある印（BOM）で、バイトの順を見分ける。
++// 印がないか、途中で切れているか、組にならないサロゲートがあれば、値を返さない。
++std::optional&lt;std::string&gt; utf16_to_utf8(std::span&lt;const std::byte&gt; bytes);
++
++// * を含むパターンに、名前が一致するか。英字の大文字と小文字は区別しない。
++bool matches_wildcard(std::string_view name, std::string_view pattern);
++
+ // 空白で区切って引数に分ける。" で囲んだ部分の空白は残す。" が閉じていなければ値を返さない。
+ std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text);
+ </pre>
+
+<p class="file">src/minilink_core/text.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/text.cpp">
+@@ -1,7 +1,11 @@
+ #include "minilink_core/text.h"
+ 
++#include &lt;bit&gt;
++#include &lt;cstdint&gt;
+ #include &lt;utility&gt;
+ 
++#include "minilink_core/byte_reader.h"
++
+ namespace minilink {
+ namespace {
+ 
+@@ -10,8 +14,60 @@ bool is_space(char c) {
+     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0';
+ }
+ 
++void append_utf8(std::string&amp; out, std::uint32_t code) {
++    if (code &lt; 0x80) {
++        out += static_cast&lt;char&gt;(code);
++        return;
++    }
++    // 先頭のバイトは長さを表し、続くバイトは6ビットずつ持つ。
++    const int rest = code &lt; 0x800 ? 1 : code &lt; 0x10000 ? 2 : 3;
++    constexpr std::uint32_t kLead[] = {0, 0xC0, 0xE0, 0xF0};
++    out += static_cast&lt;char&gt;(kLead[rest] | (code &gt;&gt; (6 * rest)));
++    for (int i = rest - 1; i &gt;= 0; --i) {
++        out += static_cast&lt;char&gt;(0x80 | ((code &gt;&gt; (6 * i)) &amp; 0x3F));
++    }
++}
++
+ }  // namespace
+ 
++std::optional&lt;std::string&gt; utf16_to_utf8(std::span&lt;const std::byte&gt; bytes) {
++    if (bytes.size() &lt; 2 || bytes.size() % 2 != 0) return std::nullopt;
++    const bool big_endian = bytes[0] == std::byte{0xFE};
++    auto unit = [&amp;](std::size_t i) -&gt; std::uint32_t {
++        const auto value = load_le&lt;std::uint16_t&gt;(bytes, i * 2);
++        return big_endian ? std::byteswap(value) : value;
++    };
++    if (unit(0) != 0xFEFF) return std::nullopt;
++
++    std::string out;
++    const std::size_t count = bytes.size() / 2;
++    for (std::size_t i = 1; i &lt; count; ++i) {
++        std::uint32_t code = unit(i);
++        if (code &gt;= 0xD800 &amp;&amp; code &lt; 0xE000) {  // サロゲート。2つで1文字を表す
++            if (code &gt;= 0xDC00 || i + 1 == count) return std::nullopt;
++            const std::uint32_t low = unit(++i);
++            if (low &lt; 0xDC00 || low &gt;= 0xE000) return std::nullopt;
++            code = 0x10000 + ((code - 0xD800) &lt;&lt; 10) + (low - 0xDC00);
++        }
++        append_utf8(out, code);
++    }
++    return out;
++}
++
++bool matches_wildcard(std::string_view name, std::string_view pattern) {
++    const std::size_t star = pattern.find('*');
++    if (star == std::string_view::npos) return equals_ignore_case(name, pattern);
++    const std::string_view head = pattern.substr(0, star);
++    if (name.size() &lt; head.size() || !equals_ignore_case(name.substr(0, head.size()), head)) {
++        return false;
++    }
++    // * が何文字に当たるかを、短いほうから試す。
++    for (std::size_t i = head.size(); i &lt;= name.size(); ++i) {
++        if (matches_wildcard(name.substr(i), pattern.substr(star + 1))) return true;
++    }
++    return false;
++}
++
+ std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text) {
+     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);  // UTF-8の印
+     std::vector&lt;std::string&gt; args;</pre>
+
+<p>ファイルの一覧は、<code>FileSystem</code>に加えます。</p>
+
+<p class="file">src/minilink_core/file_system.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.h">
+@@ -5,6 +5,7 @@
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
++#include &lt;vector&gt;
+ 
+ #include "minilink_core/file_data.h"
+ 
+@@ -22,6 +23,9 @@ public:
+     // path はUTF-8。ファイル全体を読む。複数のスレッドから同時に呼んでもよい。
+     virtual std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) = 0;
+ 
++    // * を含むパスに一致するファイルを、名前の順に返す。* はファイル名の部分だけに書ける。
++    virtual std::vector&lt;std::string&gt; list(const std::string&amp; pattern) = 0;
++
+     // ファイル全体を書く。すでにあれば置き換える。
+     virtual std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
+                                                  std::span&lt;const std::byte&gt; bytes) = 0;
+@@ -31,6 +35,7 @@ public:
+ class DiskFileSystem : public FileSystem {
+ public:
+     std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) override;
++    std::vector&lt;std::string&gt; list(const std::string&amp; pattern) override;
+     std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
+                                          std::span&lt;const std::byte&gt; bytes) override;
+ };</pre>
+
+<p class="file">src/minilink_core/file_system.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.cpp">
+@@ -1,9 +1,12 @@
+ #include "minilink_core/file_system.h"
+ 
++#include &lt;algorithm&gt;
+ #include &lt;filesystem&gt;
+ #include &lt;fstream&gt;
+ #include &lt;system_error&gt;
+ 
++#include "minilink_core/text.h"
++
+ namespace minilink {
+ 
+ std::string_view describe(FileError error) {
+@@ -58,6 +61,24 @@ std::expected&lt;FileData, FileError&gt; DiskFileSystem::read(const std::string&amp; path)
+     return bytes;
+ }
+ 
++std::vector&lt;std::string&gt; DiskFileSystem::list(const std::string&amp; pattern) {
++    const std::string_view name = file_name(pattern);
++    const std::string folder = pattern.substr(0, pattern.size() - name.size());
++    const auto native = to_native(folder.empty() ? "." : folder);
++    std::vector&lt;std::string&gt; result;
++    if (!native) return result;
++    std::error_code ec;
++    for (std::filesystem::directory_iterator it(*native, ec), end; !ec &amp;&amp; it != end;
++         it.increment(ec)) {
++        const std::u8string text = it-&gt;path().filename().u8string();
++        const std::string found(text.begin(), text.end());
++        if (matches_wildcard(found, name)) result.push_back(folder + found);
++    }
++    // OSが返す順は決まっていない。並べ替えて、いつも同じ結果にする。
++    std::ranges::sort(result);
++    return result;
++}
++
+ std::expected&lt;void, FileError&gt; DiskFileSystem::write(const std::string&amp; path,
+                                                      std::span&lt;const std::byte&gt; bytes) {
+     const auto native = to_native(path);</pre>
+
+<p>OSが返すファイルの順は、決まっていません。ライブラリの順は、シンボル解決の結果に影響します（第20章）。並べ替えて、いつも同じ順にします。</p>
+
+<h3>オプション</h3>
+
+<p><code>/ERRORREPORT</code>など、知らないオプションがいくつも渡されます。すべて無視すると、<code>/NXCOMPAT:NO</code>のような「結果が変わるはずの指定」まで、黙って無視することになります。<b>無視しても結果が正しいもの</b>だけを、1つずつ確かめて受け付けます。</p>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -23,7 +23,6 @@ void parse_subsystem(const std::string&amp; arg, std::string_view value, Options&amp; op
+     }
+ }
+ 
+-// "/BASE:0x180000000" の値を読む。0x がなければ10進数とみなす。
+ void parse_threads(const std::string&amp; arg, std::string_view value, Options&amp; options,
+                    Diagnostics&amp; diagnostics) {
+     constexpr unsigned kMaxThreads = 256;
+@@ -36,6 +35,7 @@ void parse_threads(const std::string&amp; arg, std::string_view value, Options&amp; opti
+     }
+ }
+ 
++// "/BASE:0x180000000" の値を読む。0x がなければ10進数とみなす。
+ void parse_base(const std::string&amp; arg, std::string_view value, Options&amp; options,
+                 Diagnostics&amp; diagnostics) {
+     const bool hex = value.starts_with("0x") || value.starts_with("0X");
+@@ -108,6 +108,18 @@ void set_defaults(Options&amp; options) {
+     if (options.debug &amp;&amp; !options.icf_specified) options.fold_identical = false;
+ }
+ 
++// 何もしなくても結果が正しい、link.exe のオプション。Visual Studioからのビルドで渡される。
++bool is_accepted_and_ignored(std::string_view name, std::string_view value) {
++    if (equals_ignore_case(name, "NOLOGO")) return true;  // 著作権表示は、もともと出さない
++    if (equals_ignore_case(name, "NXCOMPAT")) return value.empty();  // いつも有効
++    if (equals_ignore_case(name, "MACHINE")) return equals_ignore_case(value, "X64");
++    if (equals_ignore_case(name, "MANIFEST")) return equals_ignore_case(value, "NO");
++    if (equals_ignore_case(name, "INCREMENTAL")) return true;  // いつも全体をリンクする
++    if (equals_ignore_case(name, "ILK")) return true;          // インクリメンタルリンクの記録
++    if (equals_ignore_case(name, "ERRORREPORT")) return true;  // 異常終了の報告方法
++    return equals_ignore_case(name, "TLBID");                  // COMの型ライブラリの番号
++}
++
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+     if (parse_directive(arg, options.directives, diagnostics)) return;
+     const auto [name, value] = split_option(arg);
+@@ -175,8 +187,6 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         bool fixed = false;
+         parse_switch(arg, value, fixed, diagnostics);
+         options.dynamic_base = !fixed;
+-    } else if (equals_ignore_case(body, "NOLOGO")) {
+-        // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+     } else if (equals_ignore_case(body, "VERBOSE")) {
+         options.verbose = true;
+     } else if (equals_ignore_case(body, "TIME")) {
+@@ -185,7 +195,7 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         options.show_help = true;
+     } else if (equals_ignore_case(body, "DUMP")) {
+         options.dump = true;
+-    } else {
++    } else if (!is_accepted_and_ignored(name, value)) {
+         diagnostics.error(DiagCode::UnknownOption, std::format("unknown option '{}'", arg));
+     }
+ }
+@@ -200,11 +210,17 @@ std::vector&lt;std::string&gt; read_response_file(const std::string&amp; path, FileSystem&amp;
+         return {};
+     }
+ 
+-    const std::string_view text = as_text(*file);
++    std::string_view text = as_text(*file);
++    std::string converted;
+     if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) {
+-        diagnostics.error(DiagCode::UnsupportedEncoding,
+-                          std::format("response file '{}' is UTF-16; save it as UTF-8", path));
+-        return {};
++        auto utf8 = utf16_to_utf8(*file);
++        if (!utf8) {
++            diagnostics.error(DiagCode::UnsupportedEncoding,
++                              std::format("response file '{}' is not valid UTF-16", path));
++            return {};
++        }
++        converted = std::move(*utf8);
++        text = converted;
+     }
+     auto args = split_arguments(text);
+     if (!args) {
+@@ -224,6 +240,13 @@ Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+     auto parse_argument = [&amp;](const std::string&amp; arg) {
+         if (arg.starts_with('/') || arg.starts_with('-')) {
+             parse_option(arg, options, diagnostics);
++        } else if (arg.contains('*')) {
++            const std::vector&lt;std::string&gt; found = files.list(arg);
++            if (found.empty()) {
++                diagnostics.error(DiagCode::CannotReadFile,
++                                  std::format("no files match '{}'", arg));
++            }
++            options.inputs.append_range(found);
+         } else {
+             options.inputs.push_back(arg);
+         }</pre>
+
+<p><code>/INCREMENTAL</code>を受け付けてよいのは、いつも全体をリンクし直すからです。遅くなることはあっても、結果は正しくなります。</p>
+
+<p><code>parse_base</code>の説明のコメントが、別の関数の上に付いていたので、ついでに直しました。</p>
+
+<h3>ビルドの設定</h3>
+
+<p>リンカーを差し替えるための設定を加えます。<code>BuildRoot</code>は、出力先を分けるためのものです。</p>
+
+<p class="file">Directory.Build.props（前章からの差分）</p>
+<pre data-diff="Directory.Build.props">
+@@ -11,8 +11,16 @@
+     &lt;UseDebugLibraries&gt;false&lt;/UseDebugLibraries&gt;
+     &lt;UseDebugLibraries Condition="'$(Configuration)' == 'Debug'"&gt;true&lt;/UseDebugLibraries&gt;
+     &lt;WholeProgramOptimization&gt;false&lt;/WholeProgramOptimization&gt;
+-    &lt;OutDir&gt;$(MSBuildThisFileDirectory)build\$(Configuration)\&lt;/OutDir&gt;
+-    &lt;IntDir&gt;$(MSBuildThisFileDirectory)build\obj\$(MSBuildProjectName)\$(Configuration)\&lt;/IntDir&gt;
++    &lt;BuildRoot Condition="'$(BuildRoot)' == ''"&gt;$(MSBuildThisFileDirectory)build\&lt;/BuildRoot&gt;
++    &lt;OutDir&gt;$(BuildRoot)$(Configuration)\&lt;/OutDir&gt;
++    &lt;IntDir&gt;$(BuildRoot)obj\$(MSBuildProjectName)\$(Configuration)\&lt;/IntDir&gt;
++  &lt;/PropertyGroup&gt;
++
++  &lt;!-- MinilinkFolder を指定すると、link.exe の代わりに、そこにある minilink.exe でリンクする --&gt;
++  &lt;PropertyGroup Condition="'$(MinilinkFolder)' != ''"&gt;
++    &lt;LinkToolPath&gt;$(MinilinkFolder)&lt;/LinkToolPath&gt;
++    &lt;LinkToolExe&gt;minilink.exe&lt;/LinkToolExe&gt;
++    &lt;GenerateManifest&gt;false&lt;/GenerateManifest&gt;
+   &lt;/PropertyGroup&gt;
+ 
+   &lt;!-- vcpkg。使うプロジェクトだけが VcpkgEnabled を true にする --&gt;</pre>
+
+<p><code>GenerateManifest</code>は、マニフェストを作るかどうかです。minilinkは<code>/MANIFEST</code>に対応していません。第34章の方法で、リソースとして加えられます。このプログラムには必要ないので、作らない設定にします。</p>
+
+<h3>世代を比べるスクリプト</h3>
+
+<p class="file">tools/selfhost.ps1</p>
+<pre data-src="tools/selfhost.ps1">
+#requires -Version 7
+# minilinkでminilinkをリンクすることを3回繰り返し、同じものができるかを調べる。
+param([string[]]$Options = @('/DEBUG', '/MAP'))
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\DevEnv.ps1"
+
+# 入力は、どの世代でも同じオブジェクトを使う。コンパイルし直すと、オブジェクトが変わるため。
+$inputs = @((Get-ChildItem "$root\build\obj\minilink\Release\*.obj").FullName) +
+    "$root\build\Release\minilink_core.lib"
+$linker = "$root\build\Release\minilink.exe"  # 最初だけは、link.exe が作ったもの
+$previous = $null
+foreach ($generation in 1..3) {
+    $folder = "$root\build\selfhost\gen$generation"
+    if (Test-Path $folder) { Remove-Item $folder -Recurse }
+    New-Item -ItemType Directory $folder | Out-Null
+    Push-Location $folder  # 出力の名前をそろえる。PDBの名前はEXEに入る
+    try { &amp; $linker $inputs $Options /OUT:minilink.exe }
+    finally { Pop-Location }
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    $hashes = Get-ChildItem $folder -File | Sort-Object Name | ForEach-Object {
+        '{0,-13}{1,9} bytes  {2}' -f $_.Name, $_.Length, (Get-FileHash $_).Hash.Substring(0, 16)
+    }
+    "generation $generation"
+    $hashes
+    if ($previous -and ($hashes -join "`n") -ne $previous) { 'different from the previous generation'; exit 1 }
+    $previous = $hashes -join "`n"
+    $linker = "$folder\minilink.exe"
+}</pre>
+
+<p>「入力は、どの世代でも同じオブジェクト」という点に注意してください。最初は、世代ごとにソースコードからビルドし直していました。すると、3世代とも違うファイルになりました。コンパイラーが、オブジェクトに出力先のフォルダー名などを書き込むからです。リンカーの再現性を調べるなら、入力をそろえなければなりません。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;gtest/gtest.h&gt;
+ 
++#include &lt;bit&gt;
+ #include &lt;initializer_list&gt;
+ 
+ #include "memory_file_system.h"
+@@ -204,14 +205,71 @@ TEST_F(CommandLineTest, RejectsNestedResponseFile) {
+     EXPECT_EQ(codes(), std::vector{DiagCode::NestedResponseFile});
+ }
+ 
+-TEST_F(CommandLineTest, RejectsUtf16ResponseFile) {
++// UTF-16のバイト列を作る。
++std::vector&lt;std::byte&gt; utf16(std::u16string_view text, std::endian order) {
++    std::vector&lt;std::byte&gt; bytes;
++    for (const char16_t c : text) {
++        const auto low = static_cast&lt;std::byte&gt;(c &amp; 0xFF);
++        const auto high = static_cast&lt;std::byte&gt;(c &gt;&gt; 8);
++        bytes.push_back(order == std::endian::little ? low : high);
++        bytes.push_back(order == std::endian::little ? high : low);
++    }
++    return bytes;
++}
++
++TEST_F(CommandLineTest, ReadsUtf16ResponseFile) {
++    for (const std::endian order : {std::endian::little, std::endian::big}) {
++        files.add("wide.rsp", utf16(u"\uFEFF/OUT:é.exe\r\n\"私の 😀.obj\"", order));
++        const Options options = parse({"@wide.rsp"});
++        EXPECT_TRUE(codes().empty());
++        EXPECT_EQ(options.output, "\xC3\xA9.exe");
++        EXPECT_EQ(options.inputs, Strings{"\xE7\xA7\x81\xE3\x81\xAE \xF0\x9F\x98\x80.obj"});
++    }
++}
++
++TEST_F(CommandLineTest, RejectsBrokenUtf16) {
++    const std::u16string bad[] = {
++        {0xFEFF, 0xD83D}, {0xFEFF, 0xDE00, 0xD83D}, {0xFEFF, 0xD83D, 'a'}};
++    for (const std::u16string&amp; text : bad) {
++        diagnostics = {};
++        files.add("wide.rsp", utf16(text, std::endian::little));
++        parse({"@wide.rsp"});
++        EXPECT_EQ(codes(), std::vector{DiagCode::UnsupportedEncoding});
++    }
++    diagnostics = {};
+     files.add("wide.rsp", std::string_view("\xFF\xFE"
+-                                           "a\0",
+-                                           4));
++                                           "a",
++                                           3));
+     parse({"@wide.rsp"});
+     EXPECT_EQ(codes(), std::vector{DiagCode::UnsupportedEncoding});
+ }
+ 
++TEST_F(CommandLineTest, ExpandsWildcard) {
++    files.add("lib\\b.lib", "");
++    files.add("lib\\A.LIB", "");
++    files.add("lib\\c.obj", "");
++    EXPECT_EQ(parse({"x.obj", "lib\\*.lib"}).inputs,
++              (Strings{"x.obj", "lib\\A.LIB", "lib\\b.lib"}));
++    parse({"lib\\*.dll"});
++    EXPECT_EQ(codes(), std::vector{DiagCode::CannotReadFile});
++    EXPECT_TRUE(matches_wildcard("abcbd", "a*b*d"));
++    EXPECT_FALSE(matches_wildcard("abc", "a*b"));
++    EXPECT_TRUE(matches_wildcard("abc", "*"));
++}
++
++// Visual Studioのプロジェクトからビルドすると渡される。
++TEST_F(CommandLineTest, AcceptsOptionsFromMsbuild) {
++    parse({"a.obj", "/ERRORREPORT:QUEUE", "/INCREMENTAL:NO", "/ILK:a.ilk", "/NXCOMPAT",
++           "/MACHINE:X64", "/TLBID:1", "/MANIFEST:NO", "/nologo"});
++    EXPECT_TRUE(codes().empty());
++    // 結果が変わるものは、黙って受け付けない。
++    for (const char* arg : {"/NXCOMPAT:NO", "/MACHINE:ARM64", "/MANIFEST:EMBED"}) {
++        diagnostics = {};
++        parse({"a.obj", arg});
++        EXPECT_EQ(codes(), std::vector{DiagCode::UnknownOption}) &lt;&lt; arg;
++    }
++}
++
+ TEST_F(CommandLineTest, QuotesMayAppearInsideArgument) {
+     EXPECT_EQ(split_arguments("/OUT:\"my app.exe\" \"\""), (Strings{"/OUT:my app.exe", ""}));
+ }</pre>
+
+<p class="file">tests/file_system_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/file_system_test.cpp">
+@@ -52,6 +52,17 @@ TYPED_TEST(FileSystemTest, ReadsEmptyFile) {
+     EXPECT_EQ(bytes-&gt;size(), 0u);
+ }
+ 
++TYPED_TEST(FileSystemTest, ListsFilesInOrder) {
++    for (const char8_t* name : {u8"c.lib", u8"a.lib", u8"ライブラリ.LIB", u8"b.obj"}) {
++        std::ofstream(this-&gt;folder / name).close();
++    }
++    const std::string prefix = to_utf8(this-&gt;folder / "");
++    EXPECT_EQ(this-&gt;files.list(prefix + "*.lib"),
++              (std::vector&lt;std::string&gt;{prefix + "a.lib", prefix + "c.lib",
++                                        prefix + to_utf8(u8"ライブラリ.LIB")}));
++    EXPECT_TRUE(this-&gt;files.list(prefix + "missing\\*.lib").empty());
++}
++
+ TYPED_TEST(FileSystemTest, WriteReplacesExistingFile) {
+     const std::string path = to_utf8(this-&gt;folder / u8"出力.exe");
+     const std::vector&lt;std::byte&gt; longer(10, std::byte{0x0A});</pre>
+
+<p class="file">tests/memory_file_system.h（前章からの差分）</p>
+<pre data-diff="tests/memory_file_system.h">
+@@ -6,6 +6,7 @@
+ #include &lt;string_view&gt;
+ 
+ #include "minilink_core/file_system.h"
++#include "minilink_core/text.h"
+ 
+ namespace minilink {
+ 
+@@ -28,6 +29,14 @@ public:
+         return it-&gt;second;
+     }
+ 
++    std::vector&lt;std::string&gt; list(const std::string&amp; pattern) override {
++        std::vector&lt;std::string&gt; result;
++        for (const auto&amp; [name, bytes] : files_) {
++            if (matches_wildcard(name, pattern)) result.push_back(name);
++        }
++        return result;
++    }
++
+     std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
+                                          std::span&lt;const std::byte&gt; bytes) override {
+         if (fail_writes) return std::unexpected(FileError::WriteFailed);</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 45</pre>
+
+<h3>ソリューション全体をminilinkでリンクする</h3>
+
+<pre data-log="ch45#release">
+&gt; &amp; { Build-WithMinilink Release }
+  minilink_benchmarks.vcxproj -&gt; build\with-minilink\Release\minilink_benchmarks.exe
+  minilink.vcxproj -&gt; build\with-minilink\Release\minilink.exe
+  minilink_tests.vcxproj -&gt; build\with-minilink\Release\minilink_tests.exe
+[exit code: 0]</pre>
+
+<pre data-log="ch45#release-tests">
+&gt; &amp; "$root\build\with-minilink\Release\minilink_tests.exe" --gtest_brief=1
+[==========] 190 tests from 43 test suites ran. (141 ms total)
+[  PASSED  ] 190 tests.
+[exit code: 0]</pre>
+
+<p>3つのプログラムがすべてリンクでき、190件のテストが全部通りました。minilinkのテストの中には、ファイルの読み書き、例外、スレッド、C++の標準ライブラリを使う処理が、ひととおり入っています。</p>
+
+<p>Debug構成でも試します。</p>
+
+<pre data-log="ch45#debug">
+&gt; &amp; { Build-WithMinilink Debug }
+minilink : warning ML2007: build\with-minilink\obj\minilink\Debug\main.obj: ignored unsupported directive '/EDITANDCONTINUE' [src\minilink\minilink.vcxproj]
+  minilink.vcxproj -&gt; build\with-minilink\Debug\minilink.exe
+minilink : warning ML2007: build\with-minilink\obj\minilink_benchmarks\Debug\input_generator.obj: ignored unsupported directive '/EDITANDCONTINUE' [benchmarks\minilink_benchmarks.vcxproj]
+  minilink_benchmarks.vcxproj -&gt; build\with-minilink\Debug\minilink_benchmarks.exe
+minilink : warning ML2007: build\with-minilink\obj\minilink_tests\Debug\mapped_file_system.obj: ignored unsupported directive '/EDITANDCONTINUE' [tests\minilink_tests.vcxproj]
+  minilink_tests.vcxproj -&gt; build\with-minilink\Debug\minilink_tests.exe
+[exit code: 0]</pre>
+
+<pre data-log="ch45#debug-tests">
+&gt; &amp; "$root\build\with-minilink\Debug\minilink_tests.exe" --gtest_brief=1
+[==========] 190 tests from 43 test suites ran. (2943 ms total)
+[  PASSED  ] 190 tests.
+[exit code: 0]</pre>
+
+<p><code>/EDITANDCONTINUE</code>は、実行中にコードを書き換えるVisual Studioの機能のための指令です。minilinkは対応していないので、警告が出ます。プログラムは正しく動きます。</p>
+
+<h3>mainがライブラリにあるとき</h3>
+
+<p>GoogleTestには、<code>main</code>を用意してくれる<code>gtest_main.lib</code>があります。</p>
+
+<p class="file">samples/ch45/one_test.cpp</p>
+<pre data-src="samples/ch45/one_test.cpp">
+#include &lt;gtest/gtest.h&gt;
+
+// main は、gtest_main.lib にある。
+TEST(Sum, OnePlusTwo) {
+    EXPECT_EQ(1 + 2, 3);
+}</pre>
+
+<pre data-log="ch45#gtest-main">
+&gt; &amp; { cl /nologo /c /MT /EHsc /std:c++latest "/I$vcpkg\include" one_test.cpp; minilink one_test.obj $gtest }
+one_test.cpp
+minilink: error ML3001: cannot choose an entry point; define main or WinMain, or specify /ENTRY or /SUBSYSTEM
+[exit code: 1]</pre>
+
+<p>エントリーポイントを決めるには、<code>main</code>と<code>WinMain</code>のどちらがあるかを知る必要があります。しかし、ライブラリの<code>main</code>は、誰かが参照するまで取り込まれません。<code>link.exe</code>も、この入力はLNK1561のエラーにします。サブシステムを指定すれば、必要なエントリーポイントが決まり、そこから<code>main</code>がたどれます。</p>
+
+<pre data-log="ch45#gtest-main-console">
+&gt; &amp; { minilink one_test.obj $gtest /SUBSYSTEM:CONSOLE; .\one_test.exe }
+Running main() from G:\src\Microsoft\vcpkg\buildtrees\gtest\src\v1.18.0-e6987f02b9.clean\googletest\src\gtest_main.cc
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Sum
+[ RUN      ] Sum.OnePlusTwo
+[       OK ] Sum.OnePlusTwo (0 ms)
+[----------] 1 test from Sum (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+[exit code: 0]</pre>
+
+<h3>オプションの組み合わせ</h3>
+
+<p>第8部と第9部の機能は、どれも任意です。有効にしても無効にしても、同じように動くはずです。</p>
+
+<pre data-log="ch45#options">
+&gt; &amp; { Test-Options; Test-Options /OPT:NOREF; Test-Options /OPT:NOICF; Test-Options "/OPT:NOREF,NOICF"; Test-Options /DEBUG; Test-Options /DEBUG, "/OPT:REF,ICF"; Test-Options /THREADS:1; Test-Options /DYNAMICBASE:NO; Test-Options /MAP }
+                                    2607104 bytes [  PASSED  ] 190 tests.
+/OPT:NOREF                          3324928 bytes [  PASSED  ] 190 tests.
+/OPT:NOICF                          2787840 bytes [  PASSED  ] 190 tests.
+/OPT:NOREF,NOICF                    3784704 bytes [  PASSED  ] 190 tests.
+/DEBUG                              3785216 bytes [  PASSED  ] 190 tests.
+/DEBUG /OPT:REF,ICF                 2607104 bytes [  PASSED  ] 190 tests.
+/THREADS:1                          2607104 bytes [  PASSED  ] 190 tests.
+/DYNAMICBASE:NO                     2596864 bytes [  PASSED  ] 190 tests.
+/MAP                                2607104 bytes [  PASSED  ] 190 tests.
+[exit code: 0]</pre>
+
+<p>どの組み合わせでも、テストはすべて通りました。</p>
+
+<h3>セルフホスト</h3>
+
+<pre data-log="ch45#selfhost">
+&gt; &amp; "$root\tools\selfhost.ps1"
+generation 1
+minilink.exe   2053632 bytes  A5405350064DA289
+minilink.map   2523860 bytes  F8A926BE9A528162
+minilink.pdb   9621504 bytes  46E2F74194BCD2CB
+generation 2
+minilink.exe   2053632 bytes  A5405350064DA289
+minilink.map   2523860 bytes  F8A926BE9A528162
+minilink.pdb   9621504 bytes  46E2F74194BCD2CB
+generation 3
+minilink.exe   2053632 bytes  A5405350064DA289
+minilink.map   2523860 bytes  F8A926BE9A528162
+minilink.pdb   9621504 bytes  46E2F74194BCD2CB
+[exit code: 0]</pre>
+
+<p>3つの世代で、EXE、PDB、マップファイルのすべてが一致しました。<b>minilinkは、自分自身をリンクできます。</b></p>
+
+<p>別のオプションでも確かめます。</p>
+
+<pre data-log="ch45#selfhost-plain">
+&gt; &amp; "$root\tools\selfhost.ps1" -Options "/OPT:NOREF,NOICF", /DYNAMICBASE:NO, /THREADS:1
+generation 1
+minilink.exe   2049024 bytes  DAF6385DE3BE84B8
+generation 2
+minilink.exe   2049024 bytes  DAF6385DE3BE84B8
+generation 3
+minilink.exe   2049024 bytes  DAF6385DE3BE84B8
+[exit code: 0]</pre>
+
+<p>第3世代は、minilinkがリンクしたminilinkがリンクした、minilinkです。</p>
+
+<pre data-log="ch45#chain">
+&gt; &amp; "$root\build\selfhost\gen3\minilink.exe" /HELP | Select-Object -First 3
+usage: minilink [options] files... [@response-file]
+  /OUT:file         output file name
+  /ENTRY:function   where execution starts
+[exit code: 0]</pre>
+
+<p>ここまでの作業中に1回だけ、<code>minilink.exe</code>への書き込みが失敗しました。同じ操作を6回繰り返しても、再現しませんでした。直前まで実行していたファイルを、ほかのプログラムが一時的に開いていた可能性がありますが、原因は分かっていません。</p>
+
+<p>テストは累計190件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>自分自身を作って確かめる方法は、コンパイラーでは昔から使われています。GCCは、ビルドの途中で自分自身を3回コンパイルし、2回目と3回目の結果を比べます。</p>
+
+<p>ただし、この方法にも限界があります。3世代が同じでも、<b>いつも同じように間違えている</b>可能性は残ります。テストが通ることと合わせて、初めて意味があります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>MSBuildに組み込み、実際のプロジェクトを、Release構成とDebug構成の両方でリンクできた</li>
+<li>知らないオプションは、結果に影響しないと確かめたものだけを受け付ける</li>
+<li>世代ごとの出力を比べるときは、入力をそろえる</li>
+</ul>
+
+<ol>
+<li>第1世代と第2世代は一致しているのに、第1世代と<code>link.exe</code>製のminilinkが一致しないのは、なぜですか。</li>
+<li>ワイルドカードで見つけたライブラリを並べ替えないと、どのような問題が起こり得ますか。</li>
+<li>UTF-8の応答ファイルとUTF-16の応答ファイルは、どうやって見分けていますか。印のないUTF-16のファイルを渡すと、どうなりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch45">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/at-specify-a-linker-response-file">@ (Specify a Linker Response File)</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/visualstudio/msbuild/link-task">Link task</a>（Microsoft Learn）</li>
+<li><a href="https://gcc.gnu.org/install/build.html">Installing GCC: Building</a>（GCC）：3回のビルドと比較</li>
+</ul>
+
+<footer><a href="ch44.html">← 第44章 壊れた入力に耐える</a> ／ <a href="index.html">目次</a> ／ <a href="ch46.html">第46章 ほかのリンカーと、その先 →</a></footer>
+</body>
+</html>

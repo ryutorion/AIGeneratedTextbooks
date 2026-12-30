@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第16章 道連れになるセクション - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch15.html">← 第15章</a> ／ <a href="index.html">目次</a> ／ <a href="ch17.html">第17章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第16章 道連れになるセクション</h1>
+
+<p>前章では、重複した関数の片方を捨てました。しかし関数には、付属品が付いていることがあります。本体だけを捨てると、付属品が行き先を失います。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>前章との違いは、inline関数がローカル配列を使うことだけです。</p>
+
+<p class="file">samples/ch16/buffer.h</p>
+<pre data-src="samples/ch16/buffer.h">
+#pragma once
+
+void fill(char* buffer, int size, char value);
+
+// スタックを使う関数には、.pdata と .xdata が付く。
+inline int count(char value) {
+    char buffer[21];
+    fill(buffer, sizeof(buffer), value);
+    int total = 0;
+    for (char c : buffer) total += c;
+    return total;
+}</pre>
+
+<p class="file">samples/ch16/a.cpp</p>
+<pre data-src="samples/ch16/a.cpp">
+#include "buffer.h"
+
+int count_two();
+
+extern "C" int entry() {
+    return count(1) + count_two() / 2;
+}</pre>
+
+<p class="file">samples/ch16/b.cpp</p>
+<pre data-src="samples/ch16/b.cpp">
+#include "buffer.h"
+
+void fill(char* buffer, int size, char value) {
+    // volatile は、このループを memset の呼び出しに変えさせないため（第14章）。
+    for (int i = 0; i &lt; size; ++i) static_cast&lt;volatile char*&gt;(buffer)[i] = value;
+}
+
+int count_two() {
+    return count(2);
+}</pre>
+
+<pre data-log="ch16-before#link">
+&gt; minilink a.obj b.obj /ENTRY:entry
+minilink: error ML3005: b.obj: relocation at .pdata+0x0: symbol '$LN15' is in a discarded section
+minilink: error ML3005: b.obj: relocation at .pdata+0x4: symbol '$LN15' is in a discarded section
+[exit code: 1]</pre>
+
+<p><code>b.obj</code>の<code>count</code>は、前章の仕組みで捨てられました。ところが、<code>.pdata</code>というセクションが、捨てた関数の中を指しています。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>.pdataと.xdata</h3>
+
+<p>例外が起きたとき、Windowsは呼び出し元を順番にさかのぼります。それには、「この関数はスタックを何バイト使っているか」「どのレジスターを保存したか」を知らなければなりません。その情報が、機械語とは別のセクションに入っています。</p>
+
+<ul>
+<li><code>.pdata</code>：関数の始まり、終わり、<code>.xdata</code>の位置を並べた表。1件は12バイト</li>
+<li><code>.xdata</code>：スタックの使い方の詳細（アンワインド情報）</li>
+</ul>
+
+<p>スタックも、保存が必要なレジスターも使わず、ほかの関数も呼ばない関数には付きません。前章の<code>area</code>などに付いていなかったのは、そのためです。中身の使い方は、第29章で扱います。ここで大切なのは、<b>関数ごとに付属していて、関数と運命を共にすべきもの</b>だということです。</p>
+
+<h3>ASSOCIATIVE</h3>
+
+<pre data-log="ch16#dump" data-lines="12-16">
+      + length 7, relocations 1, checksum EE0E40B1, selection 1, associated 0
+      + length 12, relocations 0, checksum 57944249, selection 1, associated 0
+      + length 8, relocations 0, checksum 9E6AAF91, selection 5, associated 3
+      + length C, relocations 3, checksum 01875D87, selection 5, associated 3
+[exit code: 0]</pre>
+
+<p>最後の2行、<code>.xdata</code>と<code>.pdata</code>の<code>selection</code>は5、つまり<code>ASSOCIATIVE</code>です。<code>associated 3</code>は「3番のセクションに従う」という意味です。3番は<code>count</code>の本体なので、本体を捨てたら、この2つも捨てます。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="本体を捨てると、従う2つも捨てる">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="120" y="31" text-anchor="end">.pdata（7番）</text>
+  <rect class="hot" x="130" y="8" width="173" height="36"/><text x="216" y="31" text-anchor="middle">5：3番に従う</text>
+  <text x="120" y="115" text-anchor="end">.text$mn（3番）</text>
+  <rect class="hot" x="130" y="92" width="238" height="36"/><text x="249" y="115" text-anchor="middle">2：ANY。捨てられた</text>
+  <text x="120" y="199" text-anchor="end">.xdata（6番）</text>
+  <rect class="hot" x="130" y="176" width="173" height="36"/><text x="216" y="199" text-anchor="middle">5：3番に従う</text>
+  <path class="arrow" marker-end="url(#a1)" d="M216 44L249 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M216 176L249 131"/>
+</svg>
+<figcaption>図16-1　本体を捨てると、従う2つも捨てる</figcaption>
+</figure>
+
+<h3>連鎖と循環</h3>
+
+<p>従う相手が、さらに別のセクションに従っていることもあり得ます。そこで、相手の相手をたどり、従う先のないセクションに行き着いたら、その運命に合わせます。</p>
+
+<p>ファイルが壊れていたり、悪意を持って作られていたりすると、1番が2番に、2番が1番に従っているかもしれません。素直にたどると、止まらなくなります。セクションの数より多く進んだら、必ずどこかを2回通っているので、そこで打ち切ってエラーにします。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/comdat.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/comdat.h">
+@@ -13,8 +13,9 @@ namespace minilink {
+ // 1つのCOMDATセクション。
+ struct Comdat {
+     std::size_t section_index = 0;
+-    std::uint8_t selection = 0;      // coff::kSelect... の値
+-    const Symbol* leader = nullptr;  // 同じものかどうかを決めるシンボル
++    std::uint8_t selection = 0;            // coff::kSelect... の値
++    const Symbol* leader = nullptr;        // 同じものかどうかを決めるシンボル
++    std::uint32_t associated_section = 0;  // ASSOCIATIVE で従う相手の番号
+ };
+ 
+ // オブジェクトの中のCOMDATセクションを、シンボル表での順に集める。
+@@ -40,4 +41,8 @@ private:
+     std::map&lt;std::string_view, Chosen&gt; chosen_;
+ };
+ 
++// 従う相手が捨てられた ASSOCIATIVE のセクションの live を false にする。
++// すべてのオブジェクトの選択が終わってから呼ぶ。
++void drop_associated_sections(ObjectFile&amp; object, Diagnostics&amp; diagnostics);
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/comdat.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/comdat.cpp">
+@@ -27,7 +27,9 @@ std::vector&lt;Comdat&gt; find_comdats(const ObjectFile&amp; object) {
+         const auto* definition = std::get_if&lt;SectionDefinition&gt;(&amp;symbol.aux);
+         if (definition &amp;&amp; definition-&gt;selection != 0 &amp;&amp;
+             (object.sections[index].characteristics &amp; coff::kSectionComdat)) {
+-            comdats.push_back({.section_index = index, .selection = definition-&gt;selection});
++            comdats.push_back({.section_index = index,
++                               .selection = definition-&gt;selection,
++                               .associated_section = definition-&gt;associated_section});
+             waiting[index] = comdats.size();
+         } else if (waiting[index] != 0) {
+             // セクションを表すシンボルの、次に現れるシンボルが代表になる。
+@@ -40,7 +42,7 @@ std::vector&lt;Comdat&gt; find_comdats(const ObjectFile&amp; object) {
+ 
+ void ComdatSelector::add_object(ObjectFile&amp; object, Diagnostics&amp; diagnostics) {
+     for (const Comdat&amp; comdat : find_comdats(object)) {
+-        if (comdat.selection == coff::kSelectAssociative) continue;  // 第16章で扱う
++        if (comdat.selection == coff::kSelectAssociative) continue;  // 相手が決まってから決める
+         if (!comdat.leader || comdat.leader-&gt;storage_class != coff::kClassExternal) continue;
+ 
+         const Chosen next{&amp;object, comdat.section_index, comdat.selection};
+@@ -93,4 +95,37 @@ void ComdatSelector::select(Chosen&amp; current, const Chosen&amp; next, std::string_vie
+     next.section().live = false;
+ }
+ 
++void drop_associated_sections(ObjectFile&amp; object, Diagnostics&amp; diagnostics) {
++    // 添字はセクション番号。値は従う相手の番号で、0なら独立している。
++    std::vector&lt;std::uint32_t&gt; parent(object.sections.size() + 1);
++    for (const Comdat&amp; comdat : find_comdats(object)) {
++        if (comdat.selection != coff::kSelectAssociative) continue;
++        const std::uint32_t target = comdat.associated_section;
++        if (target == 0 || target &gt; object.sections.size()) {
++            diagnostics.error(DiagCode::MalformedObject,
++                              std::format("{}: section #{} is associated with section {}",
++                                          object.path, comdat.section_index + 1, target));
++            continue;
++        }
++        parent[comdat.section_index + 1] = target;
++    }
++
++    for (std::size_t number = 1; number &lt; parent.size(); ++number) {
++        // 相手の相手…とたどる。セクションの数より多く進んだら、輪になっている。
++        std::size_t root = number;
++        std::size_t steps = 0;
++        while (parent[root] != 0 &amp;&amp; steps &lt;= parent.size()) {
++            root = parent[root];
++            ++steps;
++        }
++        if (parent[root] != 0) {
++            diagnostics.error(
++                DiagCode::MalformedObject,
++                std::format("{}: section #{} has a circular association", object.path, number));
++        } else if (!object.sections[root - 1].live) {
++            object.sections[number - 1].live = false;
++        }
++    }
++}
++
+ }  // namespace minilink</pre>
+
+<p>呼び出す時期が重要です。<code>LARGEST</code>では、後から読んだオブジェクトによって、前のオブジェクトのセクションが捨てられることがあります。そのため、<b>すべての選択が終わってから</b>、オブジェクトごとに処理します。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;string&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/comdat.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/undefined.h"
+@@ -126,6 +127,7 @@ std::optional&lt;Image&gt; link_objects(std::span&lt;ObjectFile&gt; objects, const Options&amp;
+     for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+         symbols.add_object(i, objects[i], diagnostics);
+     }
++    for (ObjectFile&amp; object : objects) drop_associated_sections(object, diagnostics);
+     report_undefined(objects, symbols, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+ </pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/comdat_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/comdat_test.cpp">
+@@ -64,6 +64,39 @@ TEST(ComdatSelector, FollowsSelection) {
+     }
+ }
+ 
++// 番号 associated[i] に従う i+1 番のセクションを作る。0なら独立。
++ObjectFile associated_object(const std::vector&lt;int&gt;&amp; associated, Diagnostics&amp; diagnostics) {
++    ObjBuilder builder;
++    for (const int target : associated) {
++        const int section = builder.add_section(".text$mn", kComdat, "a");
++        builder.add_comdat_symbol(section, target ? coff::kSelectAssociative : coff::kSelectAny,
++                                  target);
++    }
++    return parse_object("a.obj", builder.build(), diagnostics).value();
++}
++
++TEST(DropAssociatedSections, FollowsChain) {
++    Diagnostics diagnostics;
++    // 1番には3番が、3番には2番が従う。4番は独立し、5番は4番に従う。
++    ObjectFile object = associated_object({0, 3, 1, 0, 4}, diagnostics);
++    object.sections[0].live = false;
++    drop_associated_sections(object, diagnostics);
++    std::vector&lt;bool&gt; live;
++    for (const Section&amp; section : object.sections) live.push_back(section.live);
++    EXPECT_EQ(live, (std::vector{false, false, false, true, true}));
++    EXPECT_FALSE(diagnostics.has_errors());
++}
++
++TEST(DropAssociatedSections, RejectsCyclesAndBadNumbers) {
++    for (const std::vector&lt;int&gt;&amp; associated : {std::vector{1}, std::vector{2, 1}, std::vector{9}}) {
++        Diagnostics diagnostics;
++        ObjectFile object = associated_object(associated, diagnostics);
++        drop_associated_sections(object, diagnostics);
++        EXPECT_EQ(diagnostics.error_count(), associated.size());
++        EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MalformedObject);
++    }
++}
++
+ TEST(FindComdats, LeaderIsNextSymbolOfSameSection) {
+     ObjBuilder builder;
+     const int text = builder.add_section(".text$mn", kComdat, "a");</pre>
+
+<p><code>FollowsChain</code>では、2番が3番に、3番が1番に従います。番号の大きいほうへも小さいほうへもたどることになり、「番号順に1回見るだけ」の実装では失敗します。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 16</pre>
+
+<pre data-log="ch16#run">
+&gt; .\a.exe
+[exit code: 42]</pre>
+
+<p>21 + 42 ÷ 2 = 42です。<code>.pdata</code>の中身を確かめます。</p>
+
+<pre data-log="ch16#pdata" data-lines="2-3">
+  0000000140003000: 00001000 00001034 00002000 00001034  ....4.... ..4...
+  0000000140003010: 00001055 00002008                    U.... ..</pre>
+
+<p>4バイトずつ、始まり、終わり、<code>.xdata</code>の位置と並んでいます。</p>
+
+<div class="table"><table>
+<tr><th>始まり</th><th>終わり</th><th>アンワインド情報</th><th>関数</th></tr>
+<tr><td>1000</td><td>1034</td><td>2000</td><td><code>count</code></td></tr>
+<tr><td>1034</td><td>1055</td><td>2008</td><td><code>entry</code></td></tr>
+</table></div>
+
+<p>2件だけです。<code>b.obj</code>の<code>count</code>の分は、ありません。<code>fill</code>と<code>count_two</code>はスタックを使わないので、最初から付いていません。</p>
+
+<p>テストは累計97件です。</p>
+
+<p><b>まだ足りないもの</b>：表はできましたが、「表がここにある」とWindowsに教える欄（例外ディレクトリー）を埋めていません。そのため、例外を投げるプログラムは動きません。第29章で実装します。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch16#link-exe" data-lines="2-3">
+  00003000 00001000 00001034 000020AC
+  0000300C 00001034 00001055 000020B4</pre>
+
+<p><code>link.exe</code>のEXEにも、同じ2件があります。関数の番地は偶然minilinkと同じになり、<code>.xdata</code>の位置が違います。<code>link.exe</code>は<code>.xdata</code>を<code>.rdata</code>にまとめるからです。</p>
+
+<p>捨てた関数の<code>.pdata</code>が残ると、どうなるでしょうか。minilinkのようにエラーにせず、行き先を0などで埋めたとすると、0番地から始まる偽の関数が表に入ります。普段は動き、例外が起きたときだけおかしくなる、見つけにくい不具合になります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>関数には<code>.pdata</code>と<code>.xdata</code>が付属することがある</li>
+<li><code>ASSOCIATIVE</code>は、別のセクションと運命を共にするという印</li>
+<li>連鎖をたどるときは、循環に備えて打ち切る条件を付ける</li>
+<li>すべてのCOMDATの選択が終わってから処理する</li>
+</ul>
+
+<ol>
+<li>5番が4番に、4番が3番に、3番が（普通の）2番に従っています。2番が残るとき、出力されるセクションはどれですか。</li>
+<li><code>count</code>からローカル配列をなくすと、<code>.pdata</code>は何件になりますか。</li>
+<li>打ち切りの条件を付けずに、循環した入力を渡すと何が起きますか。それが自動ビルドの環境で起きると、クラッシュより困るのはなぜですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch16">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COMDAT Sections (Object Only)」「The .pdata Section」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64">x64 exception handling</a>（Microsoft）：「struct RUNTIME_FUNCTION」</li>
+</ul>
+
+<footer><a href="ch15.html">← 第15章 COMDAT：同じ関数がいくつもある</a> ／ <a href="index.html">目次</a> ／ <a href="ch17.html">第17章 <code>$</code> とセクションの整列 →</a></footer>
+</body>
+</html>

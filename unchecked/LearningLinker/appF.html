@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録F 用語集 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="appE.html">← 付録E</a> ／ <a href="index.html">目次</a> ／ <a href="appG.html">付録G →</a></nav>
+<p class="part">付録</p>
+<h1>付録F 用語集</h1>
+
+<p>本文に出てくる用語の一覧です。「初出」は、説明した章です。</p>
+
+<div class="table"><table>
+<tr><th>用語</th><th>英語</th><th>意味</th><th>初出</th></tr>
+<tr><td>コンパイラー</td><td>compiler</td><td>ソースファイルを1つずつ機械語に変換する</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>リンカー</td><td>linker</td><td>オブジェクトとライブラリをつなぎ、実行可能ファイルを作る</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>ローダー</td><td>loader</td><td>実行可能ファイルをメモリーに配置し、DLLを読み込んで実行を始めるWindowsの機能</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>CRT</td><td>C runtime library</td><td><code>main</code> の前後の処理と標準関数を提供するコード</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>オブジェクトファイル</td><td>object file</td><td>コンパイラーの出力。「オブジェクト」と略す</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>セクション</td><td>section</td><td>性質の同じデータをまとめる単位</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>シンボル</td><td>symbol</td><td>関数や変数を表す名前と、その位置</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>名前修飾</td><td>name mangling</td><td>型などの情報を含めて名前を符号化すること</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>再配置</td><td>relocation</td><td>番地が決まった後に書き換える位置と方法の記録</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>シンボル解決</td><td>symbol resolution</td><td>未定義のシンボルと定義を結び付けること</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>配置</td><td>layout</td><td>セクションを並べ、番地を決めること</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>エントリーポイント</td><td>entry point</td><td>実行が始まる場所</td><td><a href="ch01.html">1章</a></td></tr>
+<tr><td>アラインメント</td><td>alignment</td><td>配置をそろえる間隔</td><td><a href="ch02.html">2章</a></td></tr>
+<tr><td>トリプレット</td><td>triplet</td><td>vcpkgがライブラリをビルドする設定の名前</td><td><a href="ch02.html">2章</a></td></tr>
+<tr><td>マニフェスト</td><td>manifest</td><td>2章ではvcpkgの依存関係を書いた <code>vcpkg.json</code>。34章のアプリケーションマニフェストとは別のもの</td><td><a href="ch02.html">2章</a></td></tr>
+<tr><td>診断</td><td>diagnostic</td><td>エラーと警告の総称</td><td><a href="ch03.html">3章</a></td></tr>
+<tr><td>応答ファイル</td><td>response file</td><td>コマンドラインの引数を書いたファイル。<code>@</code> を付けて指定する</td><td><a href="ch03.html">3章</a></td></tr>
+<tr><td>COFF</td><td>Common Object File Format</td><td>オブジェクトファイルの形式</td><td><a href="ch04.html">4章</a></td></tr>
+<tr><td>機種番号</td><td>machine type</td><td>対象のCPUを表す番号。x64は <code>8664</code></td><td><a href="ch04.html">4章</a></td></tr>
+<tr><td>文字列テーブル</td><td>string table</td><td>8バイトに入らない名前を並べた領域</td><td><a href="ch05.html">5章</a></td></tr>
+<tr><td>ストレージクラス</td><td>storage class</td><td>シンボルの種類と、見える範囲</td><td><a href="ch05.html">5章</a></td></tr>
+<tr><td>補助レコード</td><td>auxiliary record</td><td>シンボルの直後に続く追加情報。シンボルの番号に数える</td><td><a href="ch05.html">5章</a></td></tr>
+<tr><td>弱い外部シンボル</td><td>weak external</td><td>見つからないときに代わりのシンボルを使う未定義シンボル</td><td><a href="ch05.html">5章</a></td></tr>
+<tr><td>加数</td><td>addend</td><td>行き先に足す値。COFFでは書き換える場所に入っている</td><td><a href="ch06.html">6章</a></td></tr>
+<tr><td>匿名ヘッダー</td><td>anonymous header</td><td>機種0とセクション数0xFFFFで始まり、クラスIDで形式を表すヘッダー</td><td><a href="ch07.html">7章</a></td></tr>
+<tr><td>リンク時コード生成</td><td>link-time code generation、LTCG</td><td>機械語の生成をリンクまで先送りする最適化</td><td><a href="ch07.html">7章</a></td></tr>
+<tr><td>PE</td><td>Portable Executable</td><td>WindowsのEXEとDLLの形式</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>オプショナルヘッダー</td><td>optional header</td><td>EXEとDLLに必須の、実行に関する情報</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>イメージベース</td><td>image base</td><td>EXEをメモリーに置く先頭の番地</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>RVA</td><td>relative virtual address</td><td>イメージベースからの距離</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>ページ</td><td>page</td><td>メモリー管理の単位。x64のWindowsでは4KB</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>サブシステム</td><td>subsystem</td><td>コンソールかウィンドウかなど、実行環境の種類</td><td><a href="ch08.html">8章</a></td></tr>
+<tr><td>入力セクション、出力セクション</td><td>input section、output section</td><td>オブジェクトのセクションと、EXEのセクション</td><td><a href="ch09.html">9章</a></td></tr>
+<tr><td>RIP相対アドレス</td><td>RIP-relative addressing</td><td>次の命令の番地からの距離で場所を表す方法</td><td><a href="ch10.html">10章</a></td></tr>
+<tr><td>絶対アドレス</td><td>absolute address</td><td>イメージベースを含む番地そのもの</td><td><a href="ch11.html">11章</a></td></tr>
+<tr><td>名前の復元</td><td>undecorate、demangle</td><td>修飾された名前を読める形に戻すこと</td><td><a href="ch13.html">13章</a></td></tr>
+<tr><td>ガードページ</td><td>guard page</td><td>触れたことをOSが知るためのページ。スタックを伸ばすのに使う</td><td><a href="ch14.html">14章</a></td></tr>
+<tr><td>COMDAT</td><td>COMDAT</td><td>同じ定義が複数あってよいセクション。1つだけを残す</td><td><a href="ch15.html">15章</a></td></tr>
+<tr><td>代表シンボル</td><td>leader symbol</td><td>COMDATのセクションを見分けるシンボル</td><td><a href="ch15.html">15章</a></td></tr>
+<tr><td>ODR</td><td>One Definition Rule</td><td>定義は1つだけ、というC++の規則</td><td><a href="ch15.html">15章</a></td></tr>
+<tr><td>アンワインド情報</td><td>unwind information</td><td>スタックを呼び出す前の状態に戻すための表</td><td><a href="ch16.html">16章</a></td></tr>
+<tr><td>番兵</td><td>sentinel</td><td>並びの始まりや終わりを示す目印</td><td><a href="ch17.html">17章</a></td></tr>
+<tr><td>COMMON</td><td>COMMON symbol</td><td>大きさだけが決まっている外部シンボル。C言語の仮定義から作られる</td><td><a href="ch18.html">18章</a></td></tr>
+<tr><td>絶対シンボル</td><td>absolute symbol</td><td>番地ではなく、動かない値を表すシンボル</td><td><a href="ch18.html">18章</a></td></tr>
+<tr><td>合成オブジェクト</td><td>synthetic object</td><td>本書の用語。リンカーが自分で作るオブジェクト</td><td><a href="ch18.html">18章</a></td></tr>
+<tr><td>静的ライブラリ</td><td>static library</td><td>オブジェクトをまとめたファイル。形式はアーカイブ</td><td><a href="ch19.html">19章</a></td></tr>
+<tr><td>メンバー</td><td>member</td><td>アーカイブに入っている1つのファイル</td><td><a href="ch19.html">19章</a></td></tr>
+<tr><td>リンカーメンバー</td><td>linker member</td><td>アーカイブの先頭にある、シンボルの索引</td><td><a href="ch19.html">19章</a></td></tr>
+<tr><td>インポートライブラリ</td><td>import library</td><td>DLLの関数の名前と場所を書いたライブラリ</td><td><a href="ch21.html">21章</a></td></tr>
+<tr><td>短縮インポート</td><td>short import</td><td>1つの関数を20バイトのヘッダーと名前で表す形式</td><td><a href="ch21.html">21章</a></td></tr>
+<tr><td>序数、ヒント</td><td>ordinal、hint</td><td>DLLの関数の番号と、名前の表を探す手掛かり</td><td><a href="ch21.html">21章</a></td></tr>
+<tr><td>ILT、IAT</td><td>import lookup table、import address table</td><td>必要な関数の一覧と、ローダーが番地を書き込む表</td><td><a href="ch22.html">22章</a></td></tr>
+<tr><td>サンク</td><td>thunk</td><td>IATを経由して本物へ飛ぶだけの短い命令</td><td><a href="ch22.html">22章</a></td></tr>
+<tr><td>データディレクトリー</td><td>data directory</td><td>ローダーが使う表の場所を並べた、ヘッダーの16個の欄</td><td><a href="ch22.html">22章</a></td></tr>
+<tr><td>既定のライブラリ</td><td>default library</td><td>オブジェクトが <code>.drectve</code> で指定するライブラリ</td><td><a href="ch23.html">23章</a></td></tr>
+<tr><td>ロード構成</td><td>load configuration</td><td>ローダーに渡す、安全のための設定</td><td><a href="ch25.html">25章</a></td></tr>
+<tr><td>CFG</td><td>Control Flow Guard</td><td>間接呼び出しの行き先を検査する保護機能。minilinkは対応しない</td><td><a href="ch25.html">25章</a></td></tr>
+<tr><td>TLS</td><td>thread-local storage</td><td>スレッドごとに別の変数を持つ仕組み</td><td><a href="ch28.html">28章</a></td></tr>
+<tr><td>テンプレート（TLS）</td><td>TLS template</td><td>スレッドごとに複製する初期値のひな形</td><td><a href="ch28.html">28章</a></td></tr>
+<tr><td>アンワインド</td><td>unwind</td><td>呼び出し元の状態まで、スタックを戻すこと</td><td><a href="ch29.html">29章</a></td></tr>
+<tr><td>ASLR</td><td>address space layout randomization</td><td>起動するたびに、イメージを置く番地を変える保護機能</td><td><a href="ch31.html">31章</a></td></tr>
+<tr><td>ベース再配置</td><td>base relocation</td><td>置く番地が変わったときに、ローダーが直す場所の一覧</td><td><a href="ch31.html">31章</a></td></tr>
+<tr><td>エクスポート表</td><td>export directory</td><td>DLLが公開する関数の名前と番地の表</td><td><a href="ch32.html">32章</a></td></tr>
+<tr><td>転送</td><td>forwarder</td><td>エクスポートした名前を、別のDLLの関数に任せること</td><td><a href="ch32.html">32章</a></td></tr>
+<tr><td>リソース</td><td>resource</td><td>種類、番号、言語で探せる、EXEに入れたデータ</td><td><a href="ch34.html">34章</a></td></tr>
+<tr><td>根</td><td>root</td><td>使われていると最初から分かっているセクション。ここからたどれないものを捨てる</td><td><a href="ch35.html">35章</a></td></tr>
+<tr><td>ICF</td><td>identical COMDAT folding</td><td>中身が同じ関数を1つにまとめること</td><td><a href="ch36.html">36章</a></td></tr>
+<tr><td>マップファイル</td><td>map file</td><td>どの関数がどこに置かれたかを書いたテキスト</td><td><a href="ch37.html">37章</a></td></tr>
+<tr><td>メモリーマップトファイル</td><td>memory-mapped file</td><td>ファイルを、メモリーの一部のように読む仕組み</td><td><a href="ch39.html">39章</a></td></tr>
+<tr><td>再現性</td><td>reproducibility</td><td>同じ入力から、いつも同じファイルができること</td><td><a href="ch40.html">40章</a></td></tr>
+<tr><td>アムダールの法則</td><td>Amdahl's law</td><td>並列にできない部分が、速さの上限を決めるという関係</td><td><a href="ch40.html">40章</a></td></tr>
+<tr><td>PDB</td><td>Program Database</td><td>デバッグ情報を入れるファイル</td><td><a href="ch41.html">41章</a></td></tr>
+<tr><td>デバッグディレクトリー</td><td>debug directory</td><td>デバッグ情報の種類と場所を書いた表</td><td><a href="ch41.html">41章</a></td></tr>
+<tr><td>RSDSレコード</td><td>RSDS record</td><td>EXEに書く、PDBのGUIDと名前</td><td><a href="ch41.html">41章</a></td></tr>
+<tr><td>MSF</td><td>Multi-Stream Format</td><td>複数のストリームを1つのファイルに入れる形式。PDBの入れ物</td><td><a href="ch42.html">42章</a></td></tr>
+<tr><td>ストリーム</td><td>stream</td><td>MSFの中の、番号の付いたひとまとまりのデータ</td><td><a href="ch42.html">42章</a></td></tr>
+<tr><td>公開シンボル</td><td>public symbol</td><td>PDBに入れる、外部シンボルの名前と番地</td><td><a href="ch42.html">42章</a></td></tr>
+<tr><td>CodeView</td><td>CodeView</td><td><code>.debug$S</code> などで使う、デバッグ情報の形式</td><td><a href="ch43.html">43章</a></td></tr>
+<tr><td>モジュールストリーム</td><td>module stream</td><td>オブジェクト1つ分の、関数と行番号を入れたストリーム</td><td><a href="ch43.html">43章</a></td></tr>
+<tr><td>ファジング</td><td>fuzzing</td><td>入力を少しずつ変えながら、異常が起きないかを試し続けること</td><td><a href="ch44.html">44章</a></td></tr>
+<tr><td>AddressSanitizer</td><td>AddressSanitizer、ASan</td><td>メモリーの範囲外への読み書きを、起きた瞬間に見つける仕組み</td><td><a href="ch44.html">44章</a></td></tr>
+<tr><td>セルフホスト</td><td>self-hosting</td><td>自分自身を、自分で作れること</td><td><a href="ch45.html">45章</a></td></tr>
+<tr><td>サロゲート</td><td>surrogate</td><td>UTF-16の、2つの値の組で1文字を表す仕組み</td><td><a href="ch45.html">45章</a></td></tr>
+<tr><td>インクリメンタルリンク</td><td>incremental linking</td><td>前回の出力のうち、変わった部分だけを書き直すこと</td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>LTO</td><td>link-time optimization</td><td>リンクするときに、全体を見て最適化すること</td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>中間表現</td><td>intermediate representation</td><td>機械語になる前の、コンパイラー内部の形のプログラム</td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>ThinLTO</td><td>ThinLTO</td><td>短い要約だけを集めて全体を調べる、ClangのLTO</td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>ジャンプサンク</td><td>jump thunk</td><td>関数を動かしても呼び出し側を直さずに済むように挟む <code>jmp</code></td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>セグメント</td><td>segment</td><td>ELFで、セクションをまとめてメモリーに置く単位</td><td><a href="ch46.html">46章</a></td></tr>
+<tr><td>ロードコマンド</td><td>load command</td><td>Mach-Oで、OSに読み込み方を伝える指示</td><td><a href="ch46.html">46章</a></td></tr>
+</table></div>
+
+<footer><a href="appE.html">← 付録E</a> ／ <a href="index.html">目次</a> ／ <a href="appG.html">付録G →</a></footer>
+</body>
+</html>

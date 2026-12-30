@@ -1,0 +1,1132 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第7章 見慣れないオブジェクトを見分ける - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch06.html">← 第6章</a> ／ <a href="index.html">目次</a> ／ <a href="ch08.html">第8章 →</a></nav>
+<p class="part">第2部 オブジェクトを読む</p>
+<h1>第7章 見慣れないオブジェクトを見分ける</h1>
+
+<p>ここまでに書いた<code>--dump</code>は、これまでに試したオブジェクトなら、どれも正しく読めました。では、コンパイラーのオプションを変えたらどうなるでしょうか。</p>
+
+<p><code>.obj</code>という拡張子は、中身の形式を保証しません。この章では、ファイルの種類を中身から見分け、読めるものは読み、読めないものには<b>理由と対処</b>を伝えられるようにします。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch07/numbers.cpp</p>
+<pre data-src="samples/ch07/numbers.cpp">
+extern int shared;
+int numbers[2] = {40, 2};
+
+int sum() {
+    return numbers[0] + numbers[1] + shared;
+}</pre>
+
+<p>同じソースを、<code>/bigobj</code>と<code>/GL</code>を付けて、2通りにコンパイルします。どちらも、Visual Studioのプロジェクト設定で普通に使われるオプションです。前章のminilinkに渡すと、次のようになりました。</p>
+
+<pre data-log="ch07-before#dump" data-lines="2-3">
+minilink: error ML2003: big.obj: machine type 0x0000 is not supported (expected x64, 0x8664)
+minilink: error ML2003: gl.obj: machine type 0x0000 is not supported (expected x64, 0x8664)</pre>
+
+<p>機種番号が<code>0</code>だと言っています。しかし、どちらもx64用にコンパイルしたものです。このメッセージを見た人は、設定のどこを直せばよいのか分かりません。</p>
+
+<p>もう1つ、見つけにくい問題があります。4万個の関数を、それぞれ別のセクションに入れたオブジェクトです。</p>
+
+<p class="file">samples/ch07/many_functions.cpp</p>
+<pre data-src="samples/ch07/many_functions.cpp">
+// 1つずつ別のセクションに入る関数を、7万個（FORTY を定義すれば4万個）作る。
+// clang-format off
+#define F(n) int f##n() { return 0x##n; }
+#define D1(n) F(n##0) F(n##1) F(n##2) F(n##3) F(n##4) F(n##5) F(n##6) F(n##7) F(n##8) F(n##9)
+#define D2(n) \
+    D1(n##0) D1(n##1) D1(n##2) D1(n##3) D1(n##4) D1(n##5) D1(n##6) D1(n##7) D1(n##8) D1(n##9)
+#define D3(n) \
+    D2(n##0) D2(n##1) D2(n##2) D2(n##3) D2(n##4) D2(n##5) D2(n##6) D2(n##7) D2(n##8) D2(n##9)
+#define D4(n) \
+    D3(n##0) D3(n##1) D3(n##2) D3(n##3) D3(n##4) D3(n##5) D3(n##6) D3(n##7) D3(n##8) D3(n##9)
+
+D4(1) D4(2) D4(3) D4(4)
+#ifndef FORTY
+D4(5) D4(6) D4(7)
+#endif</pre>
+
+<p><code>/DFORTY</code>を付けて4万個にし、<code>/bigobj</code>は付けずにコンパイルします。特別な形式ではないのに、前章のminilinkは拒否しました。</p>
+
+<pre data-log="ch07-before#forty" data-lines="2-2">
+minilink: error ML2002: forty.obj: symbol #0x10000 (.text$mn) refers to section -32768</pre>
+
+<p>「−32768番のセクション」とは何でしょうか。これは<b>第5章で書いたコードの誤り</b>です。この章で直します。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>匿名ヘッダー</h3>
+
+<p>まず、普通のオブジェクトの先頭を見ます。</p>
+
+<pre data-log="ch07#hex-normal" data-lines="2-3">
+0000000000000000 64 86 05 00 0A 92 34 6B 04 02 00 00 0F 00 00 00
+0000000000000010 00 00 00 00 2E 64 72 65 63 74 76 65 00 00 00 00</pre>
+
+<p>第4章で見たとおり、<code>64 86</code>（機種）、<code>05 00</code>（セクションの数）と続きます。次に、<code>/bigobj</code>を付けたものです。</p>
+
+<pre data-log="ch07#hex-big" data-lines="2-5">
+0000000000000000 00 00 FF FF 02 00 64 86 0A 92 34 6B C7 A1 BA D1
+0000000000000010 EE BA A9 4B AF 20 FA F6 6A A4 DC B8 00 00 00 00
+0000000000000020 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 00
+0000000000000030 24 02 00 00 0F 00 00 00 2E 64 72 65 63 74 76 65</pre>
+
+<p>先頭が<code>00 00 FF FF</code>です。普通のヘッダーとして読むと、「機種は0、セクションは65,535個」になります。セクションの数の上限は65,279個なので、これは<b>普通のオブジェクトではありえない値</b>です。この組み合わせを目印にして、別のヘッダーが続くことを示しています。本書では<b>匿名ヘッダー（anonymous header）</b>と呼びます。Windows SDKの<code>winnt.h</code>では、<code>ANON_OBJECT_HEADER</code>という名前で定義されています。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>意味</th><th><code>/bigobj</code>の値</th></tr>
+<tr><td>0</td><td>2</td><td>目印1</td><td>0</td></tr>
+<tr><td>2</td><td>2</td><td>目印2</td><td><code>FFFF</code></td></tr>
+<tr><td>4</td><td>2</td><td>版</td><td>2</td></tr>
+<tr><td>6</td><td>2</td><td>機種</td><td><code>8664</code></td></tr>
+<tr><td>8</td><td>4</td><td>作成時刻</td><td></td></tr>
+<tr><td>C</td><td>16</td><td>続きの形式を表す番号（クラスID）</td><td><code>{D1BAA1C7-BAEE-4BA9-AF20-FAF66AA4DCB8}</code></td></tr>
+<tr><td>1C</td><td>4</td><td>続くデータの大きさ</td><td>0</td></tr>
+</table></div>
+
+<p>本当の機種は、位置6にありました。その後の16バイトのクラスIDで、中身の形式が決まります。バイト列の<code>C7 A1 BA D1</code>が<code>D1BAA1C7</code>になるのは、最初の3つの部分がリトルエンディアンの整数だからです。</p>
+
+<h3><code>/bigobj</code>は何が違うのか</h3>
+
+<p>クラスIDの後に、本当のセクションの数やシンボル表の位置が続き、ヘッダー全体は56バイト（16進数で<code>38</code>）になります。上のバイト列でも、位置<code>2C</code>に<code>05 00 00 00</code>（セクション5個）、<code>38</code>から最初のセクションの名前<code>.drectve</code>が見えます。</p>
+
+<p>残りの違いは、セクション番号を入れる欄の幅だけです。</p>
+
+<div class="table"><table>
+<tr><th></th><th>通常</th><th><code>/bigobj</code></th></tr>
+<tr><td>ファイルヘッダー</td><td>20バイト</td><td>56バイト</td></tr>
+<tr><td>セクションの数</td><td>16ビット</td><td>32ビット</td></tr>
+<tr><td>シンボルレコード</td><td>18バイト（番号は16ビット）</td><td>20バイト（番号は32ビット）</td></tr>
+<tr><td>補助レコード</td><td>18バイト</td><td>20バイト。関連セクションの番号に、上位16ビットの欄が加わる</td></tr>
+<tr><td>セクションヘッダー、再配置レコード</td><td colspan="2">同じ</td></tr>
+</table></div>
+
+<p><code>/bigobj</code>が必要になるのは、セクションが増えすぎたときです。<code>/Gy</code>は関数を1つずつ別のセクションに入れるので、テンプレートを多用した大きなソースファイルでは、数万個になることもあります。7万個の関数で試すと、コンパイラーが教えてくれます。</p>
+
+<pre data-log="ch07#many-fails" data-lines="3-3">
+build\samples\ch07\many_functions.cpp(14) : fatal error C1128: number of sections exceeded object file format limit: compile with /bigobj</pre>
+
+<h3><code>/GL</code>には機械語がない</h3>
+
+<p><code>/GL</code>は、プログラム全体の最適化のためのオプションです。最適化と機械語の生成を、すべてのソースがそろうリンクのときまで先送りします。</p>
+
+<pre data-log="ch07#hex-gl" data-lines="2-3">
+0000000000000000 00 00 FF FF 01 00 64 86 0A 92 34 6B 38 FE B3 0C
+0000000000000010 A5 D9 AB 4D AC 9B D6 B6 22 26 53 C2 27 22 00 00</pre>
+
+<p>クラスIDが違います。中に入っているのは、コンパイラーの中間表現です。<code>link.exe</code>は、これを見つけるとコンパイラーの後半部分を呼び出し、機械語を作らせます。この処理を、<b>リンク時コード生成（link-time code generation、LTCG）</b>と呼びます。</p>
+
+<p>中間表現の形式は公開されていないので、minilinkでは扱いません。できるのは、「<code>/GL</code>を外してコンパイルし直してください」と明確に伝えることです。</p>
+
+<h3>機種番号が本当に0のもの</h3>
+
+<p>静的CRTの<code>libcmt.lib</code>から1つ取り出してみると、目印のない、機種0のオブジェクトもありました。</p>
+
+<p>「PE Format」によれば、機種0は「どの機種にも使える」という意味です。この章の準備で調べたところ、<code>libcmt.lib</code>に130個、<code>msvcrt.lib</code>に274個あり、どれもセクションは<code>.debug$S</code>だけで、再配置は1件もありませんでした。機械語がないので、機種を問わないわけです。</p>
+
+<p>再配置のタイプの番号は、機種ごとに意味が違います。そこで、機種0は受け入れ、<b>再配置があればエラー</b>とします。これは本書の判断です。</p>
+
+<h3>−32768番のセクション</h3>
+
+<p>4万個の問題に戻ります。シンボルのセクション番号は16ビットで、未定義は0、絶対値は−1、デバッグ用は−2です。第5章では、この−1や−2を読むために、欄全体を符号付きの整数として読みました。</p>
+
+<div class="table"><table>
+<tr><th>16ビットの値</th><th>符号付きで読むと</th><th>正しい意味</th></tr>
+<tr><td><code>0001</code>〜<code>7FFF</code></td><td>1〜32767</td><td>そのままの番号</td></tr>
+<tr><td><code>8000</code>〜<code>FEFF</code></td><td><b>−32768〜−257</b></td><td>32768〜65279番</td></tr>
+<tr><td><code>FFFE</code>、<code>FFFF</code></td><td>−2、−1</td><td>デバッグ用、絶対値</td></tr>
+</table></div>
+
+<p>「PE Format」は、この欄を符号付き整数と説明しています。一方、<code>/bigobj</code>の説明には、通常の形式で65,279個（<code>FEFF</code>）まで使えるとあります。両方が成り立つのは、<code>FF00</code>以上だけを負とみなす場合です。4万個のオブジェクトを<code>dumpbin</code>と比べて、この解釈を確かめます。</p>
+
+<p>第5章では、数千個のシンボルが<code>dumpbin</code>と一致したので安心していました。しかし、その中にセクションが32,768個以上のものはありませんでした。<b>一致した件数より、境目を試したかどうか</b>が大切です。</p>
+
+<h2>3. 実装</h2>
+
+<h3>種類を見分ける</h3>
+
+<p>解析を始める前に、種類だけを判定します。</p>
+
+<p class="file">src/minilink_core/file_kind.h</p>
+<pre data-src="src/minilink_core/file_kind.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;span&gt;
+
+namespace minilink {
+
+// 入力ファイルの種類。中身の先頭だけで見分け、拡張子は使わない。
+enum class FileKind {
+    Object,            // 通常のCOFFオブジェクト。ほかのどれでもない場合もこれとする
+    BigObject,         // /bigobj で作られたオブジェクト
+    LtcgObject,        // /GL で作られたオブジェクト。中身は機械語ではない
+    ShortImport,       // インポートライブラリの中の、短いインポート情報
+    UnknownAnonymous,  // 匿名ヘッダーを持つが、上のどれでもない
+    Archive,           // ライブラリ（.lib）
+    Image,             // EXEかDLL
+    Resource,          // リソース（.res）
+};
+
+FileKind identify_file(std::span&lt;const std::byte&gt; bytes);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/file_kind.cpp</p>
+<pre data-src="src/minilink_core/file_kind.cpp">
+#include "minilink_core/file_kind.h"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cstdint&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+bool starts_with(std::span&lt;const std::byte&gt; bytes, std::string_view prefix) {
+    return bytes.size() &gt;= prefix.size() &amp;&amp;
+           std::ranges::equal(bytes.first(prefix.size()), prefix, {}, {},
+                              [](char c) { return static_cast&lt;std::byte&gt;(c); });
+}
+
+// machine が0、number_of_sections が0xFFFFに見える、匿名ヘッダーを持つファイル。
+FileKind identify_anonymous(std::span&lt;const std::byte&gt; bytes) {
+    using Header = coff::AnonymousHeader;
+    if (bytes.size() &lt; offsetof(Header, version) + sizeof(Header::version)) {
+        return FileKind::UnknownAnonymous;
+    }
+    const auto version = load_le&lt;std::uint16_t&gt;(bytes, offsetof(Header, version));
+    if (version == 0) return FileKind::ShortImport;
+    if (bytes.size() &lt; sizeof(Header)) return FileKind::UnknownAnonymous;
+
+    const auto class_id = bytes.subspan(offsetof(Header, class_id), sizeof(Header::class_id));
+    if (version &gt;= 2 &amp;&amp; std::ranges::equal(class_id, coff::kBigObjectClassId)) {
+        return FileKind::BigObject;
+    }
+    if (std::ranges::equal(class_id, coff::kLtcgClassId)) return FileKind::LtcgObject;
+    return FileKind::UnknownAnonymous;
+}
+
+}  // namespace
+
+FileKind identify_file(std::span&lt;const std::byte&gt; bytes) {
+    using namespace std::string_view_literals;
+    if (starts_with(bytes, "!&lt;arch&gt;\n")) return FileKind::Archive;
+    if (starts_with(bytes, "MZ")) return FileKind::Image;
+    if (starts_with(bytes, "\0\0\0\0\x20\0\0\0\xFF\xFF\0\0\xFF\xFF\0\0"sv)) {
+        return FileKind::Resource;
+    }
+    if (starts_with(bytes, "\0\0\xFF\xFF"sv)) return identify_anonymous(bytes);
+    return FileKind::Object;
+}
+
+}  // namespace minilink</pre>
+
+<p>拡張子は見ません。<code>.lib</code>を渡し間違えることも、<code>.obj</code>という名前の別の形式もあるからです。どれにも当てはまらないものは、通常のオブジェクトとみなします。COFFには決まった目印がないので、機種番号の検査で弾きます。</p>
+
+<p>クラスIDが未知の場合は、<code>/bigobj</code>だろうと推測して読んだりはしません。</p>
+
+<p>短いインポート情報（<code>ShortImport</code>）は、DLLのインポートライブラリの中にある形式です。第21章で読みます。</p>
+
+<h3>ファイル上の形</h3>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include &lt;array&gt;
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
+ 
+@@ -20,6 +21,45 @@ static_assert(sizeof(FileHeader) == 20);
+ static_assert(offsetof(FileHeader, pointer_to_symbol_table) == 8);
+ static_assert(offsetof(FileHeader, size_of_optional_header) == 16);
+ 
++// 匿名ヘッダー。先頭の2つの欄で、FileHeader と区別する。
++struct AnonymousHeader {
++    std::uint16_t sig1;  // 0
++    std::uint16_t sig2;  // 0xFFFF
++    std::uint16_t version;
++    std::uint16_t machine;
++    std::uint32_t time_date_stamp;
++    std::byte class_id[16];  // 続きの形式を表す番号
++    std::uint32_t size_of_data;
++};
++static_assert(sizeof(AnonymousHeader) == 32);
++static_assert(offsetof(AnonymousHeader, class_id) == 12);
++
++// /bigobj のファイルヘッダー。
++struct BigFileHeader {
++    AnonymousHeader anonymous;
++    std::uint32_t flags;
++    std::uint32_t metadata_size;
++    std::uint32_t metadata_offset;
++    std::uint32_t number_of_sections;
++    std::uint32_t pointer_to_symbol_table;
++    std::uint32_t number_of_symbols;
++};
++static_assert(sizeof(BigFileHeader) == 56);
++static_assert(offsetof(BigFileHeader, number_of_sections) == 44);
++
++// {D1BAA1C7-BAEE-4BA9-AF20-FAF66AA4DCB8}
++inline constexpr std::array kBigObjectClassId = {
++    std::byte{0xC7}, std::byte{0xA1}, std::byte{0xBA}, std::byte{0xD1},
++    std::byte{0xEE}, std::byte{0xBA}, std::byte{0xA9}, std::byte{0x4B},
++    std::byte{0xAF}, std::byte{0x20}, std::byte{0xFA}, std::byte{0xF6},
++    std::byte{0x6A}, std::byte{0xA4}, std::byte{0xDC}, std::byte{0xB8}};
++// {0CB3FE38-D9A5-4DAB-AC9B-D6B6222653C2}
++inline constexpr std::array kLtcgClassId = {
++    std::byte{0x38}, std::byte{0xFE}, std::byte{0xB3}, std::byte{0x0C},
++    std::byte{0xA5}, std::byte{0xD9}, std::byte{0xAB}, std::byte{0x4D},
++    std::byte{0xAC}, std::byte{0x9B}, std::byte{0xD6}, std::byte{0xB6},
++    std::byte{0x22}, std::byte{0x26}, std::byte{0x53}, std::byte{0xC2}};
++
+ struct SectionHeader {
+     char name[8];
+     std::uint32_t virtual_size;
+@@ -49,6 +89,17 @@ struct SymbolRecord {
+ };
+ static_assert(sizeof(SymbolRecord) == 18);
+ 
++// /bigobj のシンボルレコード。セクション番号が32ビットになる。
++struct BigSymbolRecord {
++    char name[8];
++    std::uint32_t value;
++    std::int32_t section_number;
++    std::uint16_t type;
++    std::uint8_t storage_class;
++    std::uint8_t number_of_aux_symbols;
++};
++static_assert(sizeof(BigSymbolRecord) == 20);
++
+ struct AuxSectionDefinition {
+     std::uint32_t length;
+     std::uint16_t number_of_relocations;
+@@ -56,7 +107,8 @@ struct AuxSectionDefinition {
+     std::uint32_t checksum;
+     std::uint16_t number;
+     std::uint8_t selection;
+-    std::uint8_t unused[3];
++    std::uint8_t reserved;
++    std::uint16_t number_high;  // /bigobj だけで使う、number の上位16ビット
+ };
+ static_assert(sizeof(AuxSectionDefinition) == sizeof(SymbolRecord));
+ 
+@@ -75,6 +127,9 @@ struct RelocationRecord {
+ static_assert(sizeof(RelocationRecord) == 10);
+ #pragma pack(pop)
+ 
++// 通常の形式で使えるセクション番号の最大値。これより大きい16ビットの値は、負の数とみなす。
++inline constexpr std::uint16_t kMaxSectionNumber16 = 0xFEFF;
++
+ // シンボルの section_number の特別な値
+ inline constexpr std::int32_t kSymbolUndefined = 0;
+ inline constexpr std::int32_t kSymbolAbsolute = -1;
+@@ -88,6 +143,7 @@ inline constexpr std::uint8_t kClassFile = 103;
+ inline constexpr std::uint8_t kClassSection = 104;
+ inline constexpr std::uint8_t kClassWeakExternal = 105;
+ 
++inline constexpr std::uint16_t kMachineUnknown = 0;  // どの機種にも使える
+ inline constexpr std::uint16_t kMachineAmd64 = 0x8664;
+ 
+ // セクションの属性（characteristics）</pre>
+
+<h3>解析</h3>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -58,6 +58,8 @@ struct Symbol {
+ // 解析済みのオブジェクトファイル。
+ struct ObjectFile {
+     std::string path;
++    std::uint16_t machine = 0;  // x64か、機種を問わない（0）
++    bool big = false;           // /bigobj の形式だったか
+     std::vector&lt;std::byte&gt; bytes;
+     std::vector&lt;Section&gt; sections;
+     std::vector&lt;Symbol&gt; symbols;  // index の小さい順</pre>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -4,10 +4,12 @@
+ #include &lt;charconv&gt;
+ #include &lt;format&gt;
+ #include &lt;string_view&gt;
++#include &lt;type_traits&gt;
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/byte_reader.h"
+ #include "minilink_core/coff.h"
++#include "minilink_core/file_kind.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -22,6 +24,23 @@ std::string read_fixed_string(std::span&lt;const std::byte&gt; field) {
+     return name;
+ }
+ 
++// 通常の形式と /bigobj では、欄の幅と位置だけが違う。Record にその形を指定する。
++template &lt;typename Record&gt;
++Symbol read_symbol_fields(std::span&lt;const std::byte&gt; record) {
++    using Number = decltype(Record::section_number);
++    Symbol symbol;
++    symbol.value = load_le&lt;std::uint32_t&gt;(record, offsetof(Record, value));
++    const auto number =
++        load_le&lt;std::make_unsigned_t&lt;Number&gt;&gt;(record, offsetof(Record, section_number));
++    symbol.section_number = static_cast&lt;Number&gt;(number);
++    if constexpr (sizeof(Number) == 2) {
++        if (number &lt;= coff::kMaxSectionNumber16) symbol.section_number = number;
++    }
++    symbol.type = load_le&lt;std::uint16_t&gt;(record, offsetof(Record, type));
++    symbol.storage_class = load_le&lt;std::uint8_t&gt;(record, offsetof(Record, storage_class));
++    return symbol;
++}
++
+ // セクションヘッダーに書かれた、再配置の場所。
+ struct RelocationTable {
+     std::uint32_t offset;
+@@ -35,39 +54,86 @@ public:
+         : object_(object), reader_(object.bytes), diagnostics_(diagnostics) {}
+ 
+     bool parse() {
+-        return parse_file_header() &amp;&amp; parse_string_table() &amp;&amp; parse_sections() &amp;&amp; parse_symbols() &amp;&amp;
+-               parse_relocations();
++        return check_kind() &amp;&amp; parse_header() &amp;&amp; parse_string_table() &amp;&amp; parse_sections() &amp;&amp;
++               parse_symbols() &amp;&amp; parse_relocations();
+     }
+ 
+ private:
++    // 扱えない種類なら、理由と対処を報告する。
++    bool check_kind() {
++        switch (identify_file(object_.bytes)) {
++            case FileKind::Object:
++                return true;
++            case FileKind::BigObject:
++                object_.big = true;
++                return true;
++            case FileKind::LtcgObject:
++                return unsupported(
++                    "compiled with /GL and contains no machine code; recompile without /GL");
++            case FileKind::ShortImport:
++                return unsupported("a short import object; pass the import library instead");
++            case FileKind::UnknownAnonymous:
++                return unsupported("an anonymous object of an unknown kind");
++            case FileKind::Archive:
++                return unsupported("a library; libraries are not supported yet");
++            case FileKind::Image:
++                return unsupported("an executable image, not an object file");
++            case FileKind::Resource:
++                return unsupported("a compiled resource; convert it with cvtres first");
++        }
++        return false;
++    }
++
++    bool parse_header() { return object_.big ? parse_big_file_header() : parse_file_header(); }
++
++    bool parse_big_file_header() {
++        using Header = coff::BigFileHeader;
++        const auto header = read(0, sizeof(Header), "file header");
++        if (!header) return false;
++
++        object_.machine = load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::AnonymousHeader, machine));
++        section_table_offset_ = sizeof(Header);
++        section_count_ = load_le&lt;std::uint32_t&gt;(*header, offsetof(Header, number_of_sections));
++        symbol_table_offset_ =
++            load_le&lt;std::uint32_t&gt;(*header, offsetof(Header, pointer_to_symbol_table));
++        symbol_count_ = load_le&lt;std::uint32_t&gt;(*header, offsetof(Header, number_of_symbols));
++        symbol_size_ = sizeof(coff::BigSymbolRecord);
++        return check_machine();
++    }
++
++    bool check_machine() {
++        if (object_.machine == coff::kMachineAmd64 || object_.machine == coff::kMachineUnknown) {
++            return true;
++        }
++        diagnostics_.error(
++            DiagCode::UnsupportedMachine,
++            std::format("{}: machine type 0x{:04X} is not supported (expected x64, 0x8664)",
++                        object_.path, object_.machine));
++        return false;
++    }
++
+     bool parse_file_header() {
+         const auto header = read(0, sizeof(coff::FileHeader), "file header");
+         if (!header) return false;
+ 
+-        const auto machine = load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, machine));
+-        if (machine != coff::kMachineAmd64) {
+-            diagnostics_.error(DiagCode::UnsupportedMachine,
+-                               std::format("{}: machine type 0x{:04X} is not supported (expected "
+-                                           "x64, 0x8664)",
+-                                           object_.path, machine));
+-            return false;
+-        }
++        object_.machine = load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, machine));
+         section_count_ =
+             load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, number_of_sections));
+-        optional_header_size_ =
++        section_table_offset_ =
++            sizeof(coff::FileHeader) +
+             load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, size_of_optional_header));
+         symbol_table_offset_ =
+             load_le&lt;std::uint32_t&gt;(*header, offsetof(coff::FileHeader, pointer_to_symbol_table));
+         symbol_count_ =
+             load_le&lt;std::uint32_t&gt;(*header, offsetof(coff::FileHeader, number_of_symbols));
+-        return true;
++        return check_machine();
+     }
+ 
+     // シンボル表の範囲を確かめ、その直後にある文字列テーブルを取り出す。
+     bool parse_string_table() {
+         if (symbol_table_offset_ == 0) return true;  // シンボルも長い名前もない
+ 
+-        const std::uint64_t table_size = std::uint64_t{symbol_count_} * sizeof(coff::SymbolRecord);
++        const std::uint64_t table_size = std::uint64_t{symbol_count_} * symbol_size_;
+         const auto symbols = read(symbol_table_offset_, table_size, "symbol table");
+         if (!symbols) return false;
+         symbol_table_ = *symbols;
+@@ -92,9 +158,9 @@ private:
+     }
+ 
+     bool parse_sections() {
+-        const std::uint64_t table_offset = sizeof(coff::FileHeader) + optional_header_size_;
+         const auto table =
+-            read(table_offset, section_count_ * sizeof(coff::SectionHeader), "section table");
++            read(section_table_offset_, std::uint64_t{section_count_} * sizeof(coff::SectionHeader),
++                 "section table");
+         if (!table) return false;
+ 
+         bool ok = true;
+@@ -150,18 +216,17 @@ private:
+     }
+ 
+     bool parse_symbols() {
+-        constexpr std::size_t kRecordSize = sizeof(coff::SymbolRecord);
+         std::uint32_t index = 0;
+         while (index &lt; symbol_count_) {
+-            const auto record = symbol_table_.subspan(index * kRecordSize, kRecordSize);
+-            const auto aux_count =
+-                load_le&lt;std::uint8_t&gt;(record, offsetof(coff::SymbolRecord, number_of_aux_symbols));
++            const auto record = symbol_table_.subspan(index * symbol_size_, symbol_size_);
++            // 補助レコードの数は、どちらの形式でもレコードの最後の1バイトにある。
++            const auto aux_count = std::to_integer&lt;std::uint8_t&gt;(record.back());
+             if (aux_count &gt; symbol_count_ - index - 1) {
+                 return malformed(
+                     std::format("symbol #0x{:X} has too many auxiliary records", index));
+             }
+             const auto aux =
+-                symbol_table_.subspan((index + 1) * kRecordSize, aux_count * kRecordSize);
++                symbol_table_.subspan((index + 1) * symbol_size_, aux_count * symbol_size_);
+             if (!parse_symbol(record, aux, index)) return false;
+             index += 1 + aux_count;
+         }
+@@ -170,14 +235,9 @@ private:
+ 
+     bool parse_symbol(std::span&lt;const std::byte&gt; record, std::span&lt;const std::byte&gt; aux,
+                       std::uint32_t index) {
+-        Symbol symbol;
++        Symbol symbol = object_.big ? read_symbol_fields&lt;coff::BigSymbolRecord&gt;(record)
++                                    : read_symbol_fields&lt;coff::SymbolRecord&gt;(record);
+         symbol.index = index;
+-        symbol.value = load_le&lt;std::uint32_t&gt;(record, offsetof(coff::SymbolRecord, value));
+-        symbol.section_number = static_cast&lt;std::int16_t&gt;(
+-            load_le&lt;std::uint16_t&gt;(record, offsetof(coff::SymbolRecord, section_number)));
+-        symbol.type = load_le&lt;std::uint16_t&gt;(record, offsetof(coff::SymbolRecord, type));
+-        symbol.storage_class =
+-            load_le&lt;std::uint8_t&gt;(record, offsetof(coff::SymbolRecord, storage_class));
+ 
+         // 先頭4バイトが0なら、続く4バイトが文字列テーブルでの位置を表す。
+         if (load_le&lt;std::uint32_t&gt;(record, 0) == 0) {
+@@ -189,7 +249,8 @@ private:
+             symbol.name = read_fixed_string(record.first(sizeof(coff::SymbolRecord::name)));
+         }
+ 
+-        if (symbol.section_number &lt; coff::kSymbolDebug || symbol.section_number &gt; section_count_) {
++        if (symbol.section_number &lt; coff::kSymbolDebug ||
++            std::int64_t{symbol.section_number} &gt; section_count_) {
+             return malformed(std::format("symbol #0x{:X} ({}) refers to section {}", index,
+                                          symbol.name, symbol.section_number));
+         }
+@@ -199,7 +260,7 @@ private:
+     }
+ 
+     // 補助レコードの形は、直前のシンボルの種類で決まる。使わない種類は読み飛ばす。
+-    static void parse_aux(Symbol&amp; symbol, std::span&lt;const std::byte&gt; aux) {
++    void parse_aux(Symbol&amp; symbol, std::span&lt;const std::byte&gt; aux) const {
+         if (symbol.storage_class == coff::kClassFile) {
+             symbol.aux = SourceFile{read_fixed_string(aux)};
+         } else if (symbol.storage_class == coff::kClassWeakExternal) {
+@@ -209,12 +270,16 @@ private:
+         } else if (symbol.storage_class == coff::kClassStatic &amp;&amp; symbol.value == 0 &amp;&amp;
+                    symbol.section_number &gt; 0) {
+             using Aux = coff::AuxSectionDefinition;
++            std::uint32_t associated = load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number));
++            if (object_.big) {
++                associated |= load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number_high)) &lt;&lt; 16;
++            }
+             symbol.aux = SectionDefinition{
+                 .length = load_le&lt;std::uint32_t&gt;(aux, offsetof(Aux, length)),
+                 .relocation_count =
+                     load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number_of_relocations)),
+                 .checksum = load_le&lt;std::uint32_t&gt;(aux, offsetof(Aux, checksum)),
+-                .associated_section = load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number)),
++                .associated_section = associated,
+                 .selection = load_le&lt;std::uint8_t&gt;(aux, offsetof(Aux, selection))};
+         }
+     }
+@@ -258,6 +323,10 @@ private:
+             first = 1;
+         }
+         if (count == 0) return true;
++        if (object_.machine == coff::kMachineUnknown) {
++            // タイプの番号の意味は、機種によって違う。
++            return malformed(std::format("{} need a machine type", what));
++        }
+ 
+         const auto records = read(table.offset, count * kRecordSize, what);
+         if (!records) return false;
+@@ -297,6 +366,12 @@ private:
+         return true;
+     }
+ 
++    bool unsupported(std::string_view reason) {
++        diagnostics_.error(DiagCode::UnsupportedFileKind,
++                           std::format("{}: this file is {}", object_.path, reason));
++        return false;
++    }
++
+     // 形式の誤りを報告する。return文に書けるよう、常にfalseを返す。
+     bool malformed(std::string_view message) {
+         diagnostics_.error(DiagCode::MalformedObject, std::format("{}: {}", object_.path, message));
+@@ -319,10 +394,11 @@ private:
+     ObjectFile&amp; object_;
+     ByteReader reader_;
+     Diagnostics&amp; diagnostics_;
+-    std::uint16_t section_count_ = 0;
+-    std::uint16_t optional_header_size_ = 0;
++    std::uint64_t section_table_offset_ = 0;
++    std::uint32_t section_count_ = 0;
+     std::uint32_t symbol_table_offset_ = 0;
+     std::uint32_t symbol_count_ = 0;
++    std::size_t symbol_size_ = sizeof(coff::SymbolRecord);
+     std::span&lt;const std::byte&gt; symbol_table_;
+     std::span&lt;const std::byte&gt; string_table_;
+     std::vector&lt;RelocationTable&gt; relocation_tables_;  // object_.sections と同じ順</pre>
+
+<p>2つの形式の違いを、次の3か所に閉じ込めました。</p>
+
+<ul>
+<li>ヘッダーの読み方：<code>parse_file_header</code>と<code>parse_big_file_header</code></li>
+<li>シンボルレコードの大きさ：<code>symbol_size_</code></li>
+<li>欄の位置と幅：<code>read_symbol_fields</code>のテンプレート引数</li>
+</ul>
+
+<p>検査を含む残りの処理は共通です。<code>/bigobj</code>専用の解析を別に書くと、検査を片方にだけ加え忘れる危険があります。</p>
+
+<p>セクションの数が32ビットになったので、<code>section_count_ * 40</code>の計算を64ビットで行うように変えました。32ビットのままなら、あふれて小さな値になり、範囲の検査を通り抜けるおそれがあります。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -20,6 +20,7 @@ enum class DiagCode {
+     CannotReadFile = 2001,
+     MalformedObject = 2002,
+     UnsupportedMachine = 2003,
++    UnsupportedFileKind = 2004,
+     NotImplemented = 9001,
+ };
+ </pre>
+
+<p class="file">src/minilink_core/dump.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.cpp">
+@@ -127,7 +127,9 @@ void dump_relocations(const ObjectFile&amp; object, std::string&amp; out) {
+ 
+ std::string dump_object(const ObjectFile&amp; object) {
+     std::string out =
+-        std::format("{}: x64 COFF object, {} bytes\n", object.path, object.bytes.size());
++        std::format("{}: {} COFF object{}, {} bytes\n", object.path,
++                    object.machine == coff::kMachineAmd64 ? "x64" : "machine-independent",
++                    object.big ? " (/bigobj)" : "", object.bytes.size());
+     dump_sections(object, out);
+     dump_symbols(object, out);
+     dump_relocations(object, out);</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -29,6 +29,8 @@
+     &lt;ClInclude Include="dump.h" /&gt;
+     &lt;ClCompile Include="dump.cpp" /&gt;
+     &lt;ClCompile Include="driver.cpp" /&gt;
++    &lt;ClInclude Include="file_kind.h" /&gt;
++    &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;
+     &lt;ClCompile Include="file_system.cpp" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/file_kind_test.cpp</p>
+<pre data-src="tests/file_kind_test.cpp">
+#include "minilink_core/file_kind.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;array&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/coff.h"
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+using namespace std::string_view_literals;
+
+FileKind identify(std::string_view text) {
+    return identify_file(std::as_bytes(std::span(text)));
+}
+
+std::string anonymous(std::uint16_t version, std::span&lt;const std::byte&gt; class_id) {
+    std::string text =
+        std::string("\0\0\xFF\xFF", 4) + ObjBuilder::le(version) + "\x64\x86" + "TIME";
+    for (const std::byte b : class_id) text.push_back(std::to_integer&lt;char&gt;(b));
+    return text + "SIZE";
+}
+
+TEST(IdentifyFile, RecognizesEachKind) {
+    EXPECT_EQ(identify(anonymous(2, coff::kBigObjectClassId)), FileKind::BigObject);
+    EXPECT_EQ(identify(anonymous(1, coff::kLtcgClassId)), FileKind::LtcgObject);
+    EXPECT_EQ(identify("\0\0\xFF\xFF\0\0\x64\x86"sv), FileKind::ShortImport);
+    EXPECT_EQ(identify("!&lt;arch&gt;\n/"), FileKind::Archive);
+    EXPECT_EQ(identify("MZ\x90"), FileKind::Image);
+    EXPECT_EQ(identify("\0\0\0\0\x20\0\0\0\xFF\xFF\0\0\xFF\xFF\0\0"sv), FileKind::Resource);
+    EXPECT_EQ(identify("\x64\x86\x01\0"sv), FileKind::Object);
+}
+
+TEST(IdentifyFile, UnknownClassIdIsNotGuessed) {
+    constexpr std::array&lt;std::byte, 16&gt; kOther = {};
+    EXPECT_EQ(identify(anonymous(2, kOther)), FileKind::UnknownAnonymous);
+}
+
+TEST(IdentifyFile, ShortFilesDoNotReadOutside) {
+    const std::string whole = anonymous(2, coff::kBigObjectClassId);
+    EXPECT_EQ(identify(""), FileKind::Object);
+    for (std::size_t size = 4; size &lt; whole.size(); ++size) {
+        EXPECT_EQ(identify(std::string_view(whole).substr(0, size)), FileKind::UnknownAnonymous);
+    }
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>ObjBuilder</code>に、<code>/bigobj</code>の形式で書き出す機能を加えます。</p>
+
+<p class="file">tests/obj_builder.h（前章からの差分）</p>
+<pre data-diff="tests/obj_builder.h">
+@@ -16,6 +16,7 @@ namespace minilink {
+ class ObjBuilder {
+ public:
+     std::uint16_t machine = coff::kMachineAmd64;
++    bool big = false;  // /bigobj の形式にする。シンボルを加える前に決める
+ 
+     // セクションを加え、1から始まる番号を返す。
+     int add_section(std::string name, std::uint32_t characteristics, std::string_view data) {
+@@ -32,13 +33,13 @@ public:
+         return static_cast&lt;int&gt;(sections_.size());
+     }
+ 
+-    // シンボルを加え、シンボル表での番号を返す。aux は18バイト単位の補助レコード。
++    // シンボルを加え、シンボル表での番号を返す。aux は補助レコードで、足りない分は0で埋める。
+     std::uint32_t add_symbol(std::string name, std::uint32_t value, int section,
+                              std::uint8_t storage_class, std::string aux = "",
+                              std::uint16_t type = 0) {
+         const std::uint32_t index = symbol_count_;
+-        aux.resize((aux.size() + 17) / 18 * 18, '\0');
+-        symbol_count_ += 1 + static_cast&lt;std::uint32_t&gt;(aux.size() / 18);
++        aux.resize((aux.size() + symbol_size() - 1) / symbol_size() * symbol_size(), '\0');
++        symbol_count_ += 1 + static_cast&lt;std::uint32_t&gt;(aux.size() / symbol_size());
+         symbols_.push_back({std::move(name), value, section, storage_class, std::move(aux), type});
+         return index;
+     }
+@@ -68,22 +69,37 @@ public:
+                 s.name.size() &lt;= 8 ? s.name : "/" + std::to_string(intern(strings, s.name)));
+         }
+ 
+-        std::size_t data_end =
+-            sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
++        const std::size_t headers_size =
++            (big ? sizeof(coff::BigFileHeader) : sizeof(coff::FileHeader)) +
++            sections_.size() * sizeof(coff::SectionHeader);
++        std::size_t data_end = headers_size;
+         for (const Entry&amp; s : sections_) data_end += s.data.size() + relocation_bytes(s).size();
+         const bool has_symbol_table = !symbols_.empty() || !strings.empty();
+ 
+         std::vector&lt;std::byte&gt; out;
+-        put(out, machine);
+-        put(out, static_cast&lt;std::uint16_t&gt;(sections_.size()));
+-        put(out, std::uint32_t{0});  // time_date_stamp
+-        put(out, static_cast&lt;std::uint32_t&gt;(has_symbol_table ? data_end : 0));
+-        put(out, symbol_count_);
+-        put(out, std::uint16_t{0});  // size_of_optional_header
+-        put(out, std::uint16_t{0});  // characteristics
+-
+-        std::size_t data_offset =
+-            sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
++        const auto symbol_table = static_cast&lt;std::uint32_t&gt;(has_symbol_table ? data_end : 0);
++        if (big) {
++            put(out, std::uint16_t{0});       // sig1
++            put(out, std::uint16_t{0xFFFF});  // sig2
++            put(out, std::uint16_t{2});       // version
++            put(out, machine);
++            put(out, std::uint32_t{0});  // time_date_stamp
++            out.append_range(coff::kBigObjectClassId);
++            for (int i = 0; i &lt; 4; ++i) put(out, std::uint32_t{0});  // size_of_data など
++            put(out, static_cast&lt;std::uint32_t&gt;(sections_.size()));
++            put(out, symbol_table);
++            put(out, symbol_count_);
++        } else {
++            put(out, machine);
++            put(out, static_cast&lt;std::uint16_t&gt;(sections_.size()));
++            put(out, std::uint32_t{0});  // time_date_stamp
++            put(out, symbol_table);
++            put(out, symbol_count_);
++            put(out, std::uint16_t{0});  // size_of_optional_header
++            put(out, std::uint16_t{0});  // characteristics
++        }
++
++        std::size_t data_offset = headers_size;
+         for (std::size_t i = 0; i &lt; sections_.size(); ++i) {
+             const Entry&amp; s = sections_[i];
+             put_name(out, section_names[i]);
+@@ -115,10 +131,14 @@ public:
+                 put(out, intern(strings, s.name));
+             }
+             put(out, s.value);
+-            put(out, static_cast&lt;std::uint16_t&gt;(s.section));
++            if (big) {
++                put(out, static_cast&lt;std::uint32_t&gt;(s.section));
++            } else {
++                put(out, static_cast&lt;std::uint16_t&gt;(s.section));
++            }
+             put(out, s.type);
+             put(out, s.storage_class);
+-            put(out, static_cast&lt;std::uint8_t&gt;(s.aux.size() / 18));
++            put(out, static_cast&lt;std::uint8_t&gt;(s.aux.size() / symbol_size()));
+             put_bytes(out, s.aux);
+         }
+         put(out, static_cast&lt;std::uint32_t&gt;(4 + strings.size()));
+@@ -127,6 +147,10 @@ public:
+     }
+ 
+ private:
++    std::size_t symbol_size() const {
++        return big ? sizeof(coff::BigSymbolRecord) : sizeof(coff::SymbolRecord);
++    }
++
+     struct Entry {
+         std::string name;
+         std::uint32_t characteristics;</pre>
+
+<p class="file">tests/object_file_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/object_file_test.cpp">
+@@ -206,6 +206,87 @@ TEST_F(ObjectFileTest, RejectsRelocationInBss) {
+     EXPECT_FALSE(parse(builder.build()).has_value());
+ }
+ 
++TEST_F(ObjectFileTest, ReadsBigObject) {
++    builder.big = true;
++    const int text = builder.add_section(".text", kCode, std::string_view("\xE8\0\0\0\0", 5));
++    builder.add_symbol(".text", 0, text, coff::kClassStatic,
++                       ObjBuilder::le(5u) + ObjBuilder::le(0u) + ObjBuilder::le(0u) +
++                           ObjBuilder::le(std::uint16_t{0x2345}) + "\x05" + std::string(1, '\0') +
++                           ObjBuilder::le(std::uint16_t{1}));
++    const auto callee = builder.add_symbol("a_long_function_name", 0, 0, coff::kClassExternal);
++    builder.add_symbol("absolute", 7, coff::kSymbolAbsolute, coff::kClassExternal);
++    builder.add_relocation(text, 1, callee, coff::kRelRel32);
++    const auto object = parse(builder.build());
++
++    ASSERT_TRUE(object.has_value());
++    EXPECT_TRUE(object-&gt;big);
++    EXPECT_EQ(std::get&lt;SectionDefinition&gt;(object-&gt;symbols[0].aux).associated_section, 0x12345u);
++    EXPECT_EQ(object-&gt;find_symbol(callee)-&gt;name, "a_long_function_name");
++    EXPECT_EQ(object-&gt;symbols[2].section_number, coff::kSymbolAbsolute);
++    EXPECT_EQ(object-&gt;sections[0].relocations[0].symbol_index, callee);
++}
++
++TEST_F(ObjectFileTest, BigObjectMayHaveManySections) {
++    builder.big = true;
++    for (int i = 0; i &lt; 70000; ++i) builder.add_section("s", 0, "");
++    builder.add_symbol("last", 0, 70000, coff::kClassExternal);
++    const auto object = parse(builder.build());
++    ASSERT_TRUE(object.has_value());
++    EXPECT_EQ(object-&gt;sections.size(), 70000u);
++    EXPECT_EQ(object-&gt;symbols[0].section_number, 70000);
++}
++
++TEST_F(ObjectFileTest, NormalObjectUsesSectionNumbersAbove32767) {
++    for (int i = 0; i &lt; coff::kMaxSectionNumber16; ++i) builder.add_section("s", 0, "");
++    builder.add_symbol("last", 0, coff::kMaxSectionNumber16, coff::kClassExternal);
++    builder.add_symbol("absolute", 0, coff::kSymbolAbsolute, coff::kClassExternal);
++    const auto object = parse(builder.build());
++    ASSERT_TRUE(object.has_value());
++    EXPECT_EQ(object-&gt;symbols[0].section_number, 65279);
++    EXPECT_EQ(object-&gt;symbols[1].section_number, coff::kSymbolAbsolute);
++}
++
++TEST_F(ObjectFileTest, HighHalfOfAssociatedSectionIsUsedOnlyInBigObject) {
++    builder.add_section(".text", kCode, "\xC3");
++    builder.add_symbol(
++        ".text", 0, 1, coff::kClassStatic,
++        std::string(12, '\0') + ObjBuilder::le(std::uint16_t{1}) + "\x05" + "?" + "??");
++    const auto object = parse(builder.build());
++    ASSERT_TRUE(object.has_value());
++    EXPECT_EQ(std::get&lt;SectionDefinition&gt;(object-&gt;symbols[0].aux).associated_section, 1u);
++}
++
++TEST_F(ObjectFileTest, AcceptsMachineIndependentObjectWithoutRelocations) {
++    builder.machine = coff::kMachineUnknown;
++    const int data = builder.add_section(".data", 0, "12345678");
++    const auto symbol = builder.add_symbol("x", 0, data, coff::kClassExternal);
++    EXPECT_TRUE(parse(builder.build()).has_value());
++
++    builder.add_relocation(data, 0, symbol, coff::kRelAddr64);
++    EXPECT_FALSE(parse(builder.build()).has_value());
++}
++
++TEST_F(ObjectFileTest, RejectsOtherKindsOfFiles) {
++    const std::string text = "!&lt;arch&gt;\n";
++    std::vector&lt;std::byte&gt; bytes;
++    for (const char c : text) bytes.push_back(static_cast&lt;std::byte&gt;(c));
++    EXPECT_FALSE(parse(bytes).has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UnsupportedFileKind);
++}
++
++TEST_F(ObjectFileTest, RejectsEveryTruncatedBigObject) {
++    builder.big = true;
++    const int data = builder.add_section("a_long_section_name", 0, "12345678");
++    const auto symbol = builder.add_symbol("a_long_symbol_name", 0, data, coff::kClassExternal);
++    builder.add_relocation(data, 0, symbol, coff::kRelAddr64);
++    const std::vector&lt;std::byte&gt; whole = builder.build();
++    ASSERT_TRUE(parse(whole).has_value());
++    for (std::size_t size = 0; size &lt; whole.size(); ++size) {
++        SCOPED_TRACE(size);
++        EXPECT_FALSE(parse({whole.begin(), whole.begin() + size}).has_value());
++    }
++}
++
+ TEST_F(ObjectFileTest, RejectsEveryTruncatedFile) {
+     builder.add_section("a_long_section_name", kCode, "\xC3");
+     builder.add_symbol("a_long_symbol_name", 0, 1, coff::kClassExternal);</pre>
+
+<p><code>NormalObjectUsesSectionNumbersAbove32767</code>が、第5章の誤りに対する回帰テストです。上限の65,279番と、絶対値の−1を、同じファイルの中で確かめます。</p>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -23,6 +23,7 @@
+     &lt;ClCompile Include="byte_reader_test.cpp" /&gt;
+     &lt;ClCompile Include="command_line_test.cpp" /&gt;
+     &lt;ClCompile Include="driver_test.cpp" /&gt;
++    &lt;ClCompile Include="file_kind_test.cpp" /&gt;
+     &lt;ClCompile Include="file_system_test.cpp" /&gt;
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
+     &lt;ClInclude Include="obj_builder.h" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 7</pre>
+
+<p><code>/bigobj</code>のオブジェクトが読めるようになりました。</p>
+
+<pre data-log="ch07#dump-big">
+&gt; minilink --dump big.obj
+big.obj: x64 COFF object (/bigobj), 893 bytes
+
+sections: 5
+   #  name                 size   offset align  flags
+   1  .drectve               2F      100     1  info remove
+   2  .debug$S               94      12F     1  data discard read
+   3  .data                   8      1C3     8  data read write
+   4  .text$mn               13      1CB     4  code comdat execute read
+   5  .chks64                28      1FC     0  info remove
+
+symbols: 10
+   #  value     sect type  class     name
+   0  010590A8   ABS    0  static    @comp.id
+   1  80010190   ABS    0  static    @feat.00
+   2  00000000     1    0  static    .drectve
+      + length 2F, relocations 0, checksum 00000000
+   4  00000000     2    0  static    .debug$S
+      + length 94, relocations 0, checksum 00000000
+   6  00000000     3    0  static    .data
+      + length 8, relocations 0, checksum 809AB168
+   8  00000000     3    0  external  ?numbers@@3PAHA
+   9  00000000     4    0  static    .text$mn
+      + length 13, relocations 3, checksum E13506AE, selection 1, associated 0
+   B  00000000     4   20  external  ?sum@@YAHXZ
+   C  00000000 UNDEF    0  external  ?shared@@3HA
+   D  00000000     5    0  static    .chks64
+      + length 28, relocations 0, checksum 00000000
+
+relocations of #4 .text$mn: 3
+  offset    type       addend  symbol
+  00000002  REL32           4  #8 ?numbers@@3PAHA
+  00000008  REL32           0  #8 ?numbers@@3PAHA
+  0000000E  REL32           0  #C ?shared@@3HA
+[exit code: 0]</pre>
+
+<p><code>/GL</code>のオブジェクトには、理由と対処を伝えます。</p>
+
+<pre data-log="ch07#dump-gl">
+&gt; minilink --dump gl.obj
+minilink: error ML2004: gl.obj: this file is compiled with /GL and contains no machine code; recompile without /GL
+[exit code: 1]</pre>
+
+<p>4万個と7万個のオブジェクトも読めます。</p>
+
+<pre data-log="ch07#forty-dump" data-lines="2-4">
+forty.obj: x64 COFF object, 4920507 bytes
+sections: 40003
+1D4C5  00000000  9C42   20  external  ?f49999@@YAHXZ</pre>
+
+<pre data-log="ch07#many-dump" data-lines="2-4">
+many_functions.obj: x64 COFF object (/bigobj), 9030571 bytes
+sections: 70003
+33455  00000000 11172   20  external  ?f79999@@YAHXZ</pre>
+
+<p><code>f49999</code>のセクション番号<code>9C42</code>は、10進数で40,002です。<code>dumpbin</code>とも比べます。</p>
+
+<pre data-log="ch07#compare-forty" data-lines="2-2">
+forty.obj: dumpbin 80005 symbols, minilink 80005 symbols, 0 differences</pre>
+
+<pre data-log="ch07#compare-many" data-lines="2-2">
+many_functions.obj: dumpbin 140005 symbols, minilink 140005 symbols, 0 differences</pre>
+
+<p>機種0のオブジェクトです。</p>
+
+<pre data-log="ch07#dump-zero">
+&gt; (minilink --dump mbcat.obj) -match "."
+mbcat.obj: machine-independent COFF object, 422 bytes
+sections: 1
+   #  name                 size   offset align  flags
+   1  .debug$S              10C       3C     1  data discard read
+symbols: 4
+   #  value     sect type  class     name
+   0  00FD8FCF   ABS    0  static    @comp.id
+   1  00000011   ABS    0  static    @feat.00
+   2  00000000 UNDEF    0  external  strcat
+   3  00000000 UNDEF    0  weak      _mbscat
+      + default #2, search 3
+[exit code: 0]</pre>
+
+<p>中身は、「<code>_mbscat</code>が見つからなければ、代わりに<code>strcat</code>を使う」という弱い外部シンボルでした。コードを1バイトも持たず、別名だけを伝えるオブジェクトもあるのです。</p>
+
+<p>オブジェクト以外のファイルを渡した場合です。</p>
+
+<pre data-log="ch07#dump-other" data-lines="2-3">
+minilink: error ML2004: C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\lib\x64\libcmt.lib: this file is a library; libraries are not supported yet
+minilink: error ML2004: build\Release\minilink.exe: this file is an executable image, not an object file</pre>
+
+<p>テストは累計57件です。これで第2部は終わりです。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>は、<code>/GL</code>のオブジェクトを見つけると、自動的にリンク時コード生成を始めます。<code>/LTCG</code>を指定しておくと、最初からその前提で動きます。</p>
+
+<p>LLDも、MSVCの<code>/GL</code>のオブジェクトは扱えません。中間表現が公開されていない点は同じだからです。代わりに、LLVMの中間表現（<code>clang-cl</code>の<code>/clang:-flto</code>などで作られるもの）を入力として受け取り、LLVMの機能を使って機械語を生成します。</p>
+
+<p>配布するライブラリを<code>/GL</code>で作ると、利用者は同じ版のコンパイラーを使うことになります。静的ライブラリを配るときは、避けたほうが無難です。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ファイルの種類は、拡張子ではなく中身の先頭で見分ける</li>
+<li>先頭が<code>00 00 FF FF</code>なら匿名ヘッダーで、クラスIDが続きの形式を表す</li>
+<li><code>/bigobj</code>は、セクション番号の欄を32ビットに広げた形式。<code>/GL</code>には機械語がない</li>
+<li>扱えない入力には、理由と対処を伝える</li>
+<li>大量のデータと一致しても、境目を試していなければ誤りは残る</li>
+</ul>
+
+<ol>
+<li><code>/bigobj</code>のオブジェクトで、シンボル表が位置<code>224</code>にあり、レコードの数が<code>F</code>（いずれも16進数）です。文字列テーブルの位置を求めてください。</li>
+<li>通常の形式で、セクション番号の欄が<code>40 9C</code>というバイト列でした。何番のセクションですか。符号付き16ビットとして読むと、いくつになりますか。</li>
+<li>先頭が<code>00 00 FF FF 00 00 64 86</code>のファイルは、どの種類と判定されますか。</li>
+<li>機種0のオブジェクトに再配置があっても受け入れる設計にすると、どんな問題が起こり得ますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch07">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/bigobj-increase-number-of-sections-in-dot-obj-file">/bigobj</a>（Microsoft）：セクション数の上限</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/compiler-errors-1/fatal-error-c1128">Fatal Error C1128</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/gl-whole-program-optimization">/GL</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/ltcg-link-time-code-generation">/LTCG</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Machine Types」「Import Header」</li>
+<li>Windows SDKの<code>winnt.h</code>：<code>ANON_OBJECT_HEADER</code>、<code>ANON_OBJECT_HEADER_BIGOBJ</code>、<code>IMAGE_SYMBOL_EX</code></li>
+</ul>
+
+<footer><a href="ch06.html">← 第6章 再配置レコード</a> ／ <a href="index.html">目次</a> ／ <a href="ch08.html">第8章 最小のPEを書く →</a></footer>
+</body>
+</html>

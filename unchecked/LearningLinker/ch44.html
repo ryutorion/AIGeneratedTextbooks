@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第44章 壊れた入力に耐える - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch43.html">← 第43章</a> ／ <a href="index.html">目次</a> ／ <a href="ch45.html">第45章 →</a></nav>
+<p class="part">第10部 総仕上げ</p>
+<h1>第44章 壊れた入力に耐える</h1>
+
+<p>これまで、壊れた入力は自分で考えて試してきました。この章では、壊れた入力をプログラムに作らせます。考えつかなかった不具合が、3つ見つかりました。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>正しいオブジェクトの、たった4バイトを0にします。</p>
+
+<p class="file">samples/ch44/make_broken.ps1</p>
+<pre data-src="samples/ch44/make_broken.ps1">
+# ファジングで見つかった壊れ方を、正しいオブジェクトから作り直す。
+param([string]$InputFile, [string]$OutputFile)
+$bytes = [IO.File]::ReadAllBytes((Resolve-Path $InputFile))
+[Array]::Clear($bytes, 8, 4)  # PointerToSymbolTable を0にする。個数は残す
+[IO.File]::WriteAllBytes((Join-Path $PWD $OutputFile), $bytes)</pre>
+
+<pre data-log="ch44-before#broken">
+&gt; &amp; { .\make_broken.ps1 seed_lib.obj broken.obj; minilink broken.obj /ENTRY:entry }
+[exit code: -1073741819]</pre>
+
+<p>-1073741819は16進数で<code>C0000005</code>、アクセス違反です。エラーメッセージもなく、異常終了しました。</p>
+
+<p>第4章から、読み取りの範囲を毎回検査してきたはずです。テストも182件あります。それでも、この入力は試していませんでした。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>ファジング</h3>
+
+<p><b>ファジング（fuzzing）</b>は、入力を少しずつ変えながら、プログラムを何万回も動かす方法です。結果が正しいかは調べません。「異常終了しない」「止まらなくならない」「メモリーを使い尽くさない」ことだけを調べます。</p>
+
+<p>でたらめな入力を作っても、うまくいきません。最初の数バイトの検査で弾かれ、奥のコードまで届かないからです。そこで、次の2つを組み合わせます。</p>
+
+<ul>
+<li><b>正しい入力から始める</b>。最初に与える入力を、種（seed）と呼ぶ</li>
+<li><b>通ったコードを記録する</b>。新しい場所を通った入力を残し、次はそれを変える</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="ファジングの繰り返し">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="box" x="4" y="8" width="43" height="36"/><text x="25" y="31" text-anchor="middle">種</text>
+  <rect class="box" x="47" y="8" width="210" height="36"/><text x="152" y="31" text-anchor="middle">残した入力の集まり</text>
+  <rect class="box" x="257" y="8" width="147" height="36"/><text x="331" y="31" text-anchor="middle">一部を変える</text>
+  <rect class="box" x="404" y="8" width="106" height="36"/><text x="457" y="31" text-anchor="middle">実行する</text>
+  <rect class="hot" x="4" y="92" width="319" height="36"/><text x="164" y="115" text-anchor="middle">新しい場所を通った → 残す</text>
+  <rect class="hot" x="323" y="92" width="340" height="36"/><text x="493" y="115" text-anchor="middle">異常終了した → 保存して報告</text>
+  <path class="arrow" marker-end="url(#a1)" d="M152 44L164 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M457 44L493 89"/>
+</svg>
+<figcaption>図44-1　ファジングの繰り返し</figcaption>
+</figure>
+
+<p>2つ目には、コンパイラーの協力が必要です。<code>cl</code>の<code>/fsanitize=fuzzer</code>は、分岐ごとに記録するコードを埋め込み、<b>libFuzzer</b>という繰り返しの仕組みを加えます。</p>
+
+<h3>AddressSanitizer</h3>
+
+<p>範囲外を読んでも、いつも異常終了するわけではありません。隣にある別のデータを読んで、何事もなく進むこともあります。</p>
+
+<p><b>AddressSanitizer（ASan）</b>は、確保したメモリーの周りに「触れてはいけない場所」を作り、読み書きのたびに調べます。遅くなりますが、範囲外の読み書きを、起きた瞬間に見つけられます。<code>cl</code>では<code>/fsanitize=address</code>です。</p>
+
+<h2>3. 実装</h2>
+
+<h3>ファジングの入口</h3>
+
+<p class="file">fuzz/link_fuzzer.cpp</p>
+<pre data-src="fuzz/link_fuzzer.cpp">
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "../tests/memory_file_system.h"
+#include "minilink_core/driver.h"
+
+// libFuzzerが、入力を少しずつ変えながら、何度も呼ぶ。
+// 戻り値は常に0。異常終了と、終わらないことだけを、不具合とみなす。
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+    minilink::MemoryFileSystem files;
+    const auto bytes = std::as_bytes(std::span(data, size));
+    files.add("a.obj", std::vector(bytes.begin(), bytes.end()));
+
+    // できるだけ多くの処理を通す。スレッドを使うと、同じ入力で同じ動きにならない。
+    const std::vector&lt;std::string&gt; common = {"a.obj",      "/ENTRY:entry", "/THREADS:1",
+                                             "/OUT:a.exe", "/VERBOSE"};
+    std::vector&lt;std::string&gt; args = common;
+    args.append_range(std::vector&lt;std::string&gt;{"/DEBUG", "/MAP", "/OPT:REF,ICF"});
+    minilink::run(args, files);
+
+    args = common;
+    args.append_range(std::vector&lt;std::string&gt;{"/DLL", "/FIXED"});
+    minilink::run(args, files);
+
+    args = {"a.obj", "/DUMP"};
+    minilink::run(args, files);
+    return 0;
+}</pre>
+
+<p>リンカー全体を、メモリー上のファイルだけで動かします。<code>minilink_core</code>がファイルの読み書きを<code>FileSystem</code>に任せてきた（第3章）ので、短く書けました。</p>
+
+<p>オプションを変えて3回動かすのは、1つの入力で多くのコードを通すためです。</p>
+
+<h3>種</h3>
+
+<p>リンカーの多くの機能を使う、小さなプログラムを用意します。</p>
+
+<p class="file">samples/ch44/seed_main.cpp</p>
+<pre data-src="samples/ch44/seed_main.cpp">
+// 再配置、COMDAT、TLS、例外の情報、定数を、1つずつ含む。ライブラリは使わない。
+extern "C" unsigned _tls_index = 0;
+extern "C" int _fltused = 0;
+
+__declspec(thread) int per_thread = 1;
+#pragma section(".CRT$XLA", read)
+__declspec(allocate(".CRT$XLA")) __declspec(selectany) extern const void* const callbacks = nullptr;
+
+int table[4] = {1, 2, 3, 4};
+int zeros[100];
+
+template &lt;typename T&gt;
+__declspec(noinline) T twice(T value) {
+    volatile char buffer[64];
+    buffer[0] = static_cast&lt;char&gt;(value);
+    return value + value + buffer[0];
+}
+
+struct Shape {
+    virtual int area() const { return 1; }
+};
+struct Square : Shape {
+    int area() const override { return 4; }
+};
+__declspec(noinline) int area(const Shape&amp; shape) {
+    return shape.area();
+}
+
+extern "C" __declspec(dllexport) int entry() {
+    Square square;
+    return twice(table[1]) + static_cast&lt;int&gt;(twice(2.5)) + area(square) + zeros[3] + per_thread;
+}</pre>
+
+<p class="file">samples/ch44/seed_lib.c</p>
+<pre data-src="samples/ch44/seed_lib.c">
+#pragma comment(linker, "/EXPORT:helper,@3 /MERGE:.mine=.data /INCLUDE:entry")
+#pragma comment(linker, "/ALTERNATENAME:missing=helper")
+#pragma section(".mine", read, write)
+__declspec(allocate(".mine")) int mine = 5;
+int common;
+int missing(void);
+int helper(void) { return mine + common; }
+int entry(void) { return missing(); }</pre>
+
+<p>ここから、通常のオブジェクト、<code>/bigobj</code>のオブジェクト、ライブラリ、インポートライブラリを作ります。</p>
+
+<p class="file">tools/fuzz.ps1</p>
+<pre data-src="tools/fuzz.ps1">
+# ファジング用の実行ファイルを作り、決めた時間だけ動かす。
+param(
+    [int]$Seconds = 60,
+    [int]$Jobs = 8,
+    [switch]$BuildOnly
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\DevEnv.ps1"
+
+$out = "$root\build\fuzz"
+New-Item -ItemType Directory -Force "$out\obj", "$out\corpus", "$out\seeds" | Out-Null
+
+# 同じソースファイルを、検査を加えた設定でコンパイルし直す。
+$sources = @("$root\fuzz\link_fuzzer.cpp") + (Get-ChildItem "$root\src\minilink_core\*.cpp").FullName
+cl /nologo /std:c++latest /EHsc /utf-8 /W4 /permissive- /O2 /Zi /MT /MP `
+    /fsanitize=address /fsanitize=fuzzer "/I$root\src" $sources `
+    "/Fo$out\obj\" "/Fd$out\obj\" "/Fe$out\link_fuzzer.exe" /link /INCREMENTAL:NO
+if ($LASTEXITCODE -ne 0) { throw 'ビルドに失敗しました。' }
+
+# 正しい入力を種にする。でたらめなバイト列から始めると、最初の検査で弾かれてしまう。
+Push-Location "$out\seeds"
+try {
+    cl /nologo /c /O2 /Zl /GS- /GR- /Z7 "$root\samples\ch44\seed_main.cpp"
+    cl /nologo /c /O2 /Zl /GS- /Gy- "$root\samples\ch44\seed_lib.c"
+    cl /nologo /c /O2 /Zl /GS- /GR- /bigobj /Foseed_big.obj "$root\samples\ch44\seed_main.cpp"
+    lib /nologo /OUT:seed.lib seed_lib.obj seed_big.obj
+    lib /nologo /DEF /NAME:some.dll /EXPORT:entry /MACHINE:X64 /OUT:seed_import.lib
+    Remove-Item *.exp -ErrorAction Ignore
+}
+finally { Pop-Location }
+if ($BuildOnly) { return }
+
+# -timeout は1回の実行の上限（秒）、-rss_limit_mb は使ってよいメモリー。
+Push-Location $out
+try {
+    &amp; .\link_fuzzer.exe corpus seeds "-max_total_time=$Seconds" "-jobs=$Jobs" "-workers=$Jobs" `
+        -timeout=5 -rss_limit_mb=2048 -max_len=100000 -print_final_stats=1
+    $code = $LASTEXITCODE
+}
+finally { Pop-Location }
+exit $code</pre>
+
+<h3>1つ目の不具合</h3>
+
+<p>動かし始めて数十秒で、8個の作業すべてが止まりました。</p>
+
+<pre>SUMMARY: AddressSanitizer: access-violation src\minilink_core\object_file.cpp:242
+         in minilink::`anonymous namespace'::ObjectParser::parse_symbols</pre>
+
+<p>原因は、シンボル表の位置が0で、個数が0でない入力です。minilinkは「位置が0なら、シンボル表はない」と判断して、範囲の検査を飛ばしていました。その後で、個数のほうを信じて読んでいます。</p>
+
+<p><b>2つの欄が矛盾する</b>入力は、1つずつ欄を調べるテストでは見つかりません。第5章からずっとあった不具合です。</p>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -148,7 +148,10 @@ private:
+ 
+     // シンボル表の範囲を確かめ、その直後にある文字列テーブルを取り出す。
+     bool parse_string_table() {
+-        if (symbol_table_offset_ == 0) return true;  // シンボルも長い名前もない
++        if (symbol_table_offset_ == 0) {  // シンボルも長い名前もない
++            if (symbol_count_ == 0) return true;
++            return malformed(std::format("{} symbols, but no symbol table", symbol_count_));
++        }
+ 
+         const std::uint64_t table_size = std::uint64_t{symbol_count_} * symbol_size_;
+         const auto symbols = read(symbol_table_offset_, table_size, "symbol table");</pre>
+
+<h3>2つ目の不具合</h3>
+
+<p>直した後は、しばらく何も見つかりません。約5分半後に、次の不具合が出ました。</p>
+
+<pre>SUMMARY: AddressSanitizer: heap-buffer-overflow ... in std::_Char_traits&lt;char,int&gt;::copy
+    ...
+    minilink::Resolver::add_object src\minilink_core\resolver.cpp:39</pre>
+
+<p><code>.drectve</code>に、空の引数<code>""</code>がある入力です。<code>split_option</code>は、先頭の<code>/</code>を除くつもりで、必ず1文字を取り除いていました。空の文字列から1文字除くと、長さが0より小さくなり、とても大きな数として扱われます。</p>
+
+<p>この入力は、C言語のソースコードからも作れます。</p>
+
+<p class="file">samples/ch44/empty.c</p>
+<pre data-src="samples/ch44/empty.c">
+// .drectve に、空の引数 "" を書く。
+#pragma comment(linker, "\"\"")
+int entry(void) { return 42; }</pre>
+
+<p>直す前のminilinkで試すと、意外な結果になりました。</p>
+
+<pre data-log="ch44-before#empty">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- empty.c; minilink empty.obj /ENTRY:entry }
+empty.c
+minilink: warning ML2007: empty.obj: ignored unsupported directive ''
+[exit code: 0]</pre>
+
+<p><b>問題なく終わったように見えます。</b>たまたま無事な場所を読んだからです。範囲外を読んだことは、AddressSanitizerがなければ気付けませんでした。</p>
+
+<p class="file">src/minilink_core/text.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/text.cpp">
+@@ -36,7 +36,12 @@ std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text) {
+ }
+ 
+ OptionText split_option(std::string_view arg) {
+-    arg.remove_prefix(arg.starts_with("--") ? 2 : 1);
++    // .drectve には、オプションでない引数や、空の引数も書ける。
++    if (arg.starts_with("--")) {
++        arg.remove_prefix(2);
++    } else if (arg.starts_with('/') || arg.starts_with('-')) {
++        arg.remove_prefix(1);
++    }
+     const std::size_t colon = arg.find(':');
+     if (colon == std::string_view::npos) return {.name = arg};
+     return {.name = arg.substr(0, colon), .value = arg.substr(colon + 1)};</pre>
+
+<h3>3つ目の不具合</h3>
+
+<p>2つ目を直して、さらに10分ほど動かすと、もう1つ見つかりました。例外の表（<code>.pdata</code>）を並べ替えるところです。</p>
+
+<pre>SUMMARY: AddressSanitizer: heap-buffer-overflow src\minilink_core\byte_reader.h:25
+    ...
+    minilink::set_exception_directory src\minilink_core\unwind.cpp:31</pre>
+
+<p><code>.pdata</code>に「初期値のないデータ」の属性が付いている入力でした。大きさの欄は正しいのに、中身がありません。これも、ソースコードから作れます。</p>
+
+<p class="file">samples/ch44/no_contents.c</p>
+<pre data-src="samples/ch44/no_contents.c">
+// 例外の表のセクションに、初期値のない変数を置く。大きさだけがあって、中身がない。
+#pragma bss_seg(".pdata")
+char table[12];
+#pragma bss_seg()
+int entry(void) { return table[0]; }</pre>
+
+<pre data-log="ch44-before#no-contents">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- no_contents.c; minilink no_contents.obj /ENTRY:entry }
+no_contents.c
+[exit code: -1073741819]</pre>
+
+<p>今度は、AddressSanitizerがなくても異常終了しました。</p>
+
+<p><code>.pdata</code>の大きさが12の倍数かどうかは、第29章で検査しました。しかし、「中身もその大きさだけある」とは限らないことを忘れていました。1つ目と同じく、2つの欄の矛盾です。</p>
+
+<p class="file">src/minilink_core/unwind.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/unwind.cpp">
+@@ -24,7 +24,13 @@ void set_exception_directory(const Layout&amp; layout, Image&amp; image, Diagnostics&amp; di
+     const auto section = std::ranges::find_if(image.sections, [&amp;](const ImageSection&amp; s) {
+         return range.rva &gt;= s.rva &amp;&amp; range.rva - s.rva &lt; s.virtual_size;
+     });
+-    const auto bytes = std::span(section-&gt;data).subspan(range.rva - section-&gt;rva, range.size);
++    // 「初期値のないデータ」という属性があると、大きさだけがあって、中身がない。
++    const std::size_t offset_in_section = range.rva - section-&gt;rva;
++    if (offset_in_section + range.size &gt; section-&gt;data.size()) {
++        diagnostics.error(DiagCode::MalformedUnwindInfo, "section .pdata has no contents");
++        return;
++    }
++    const auto bytes = std::span(section-&gt;data).subspan(offset_in_section, range.size);
+ 
+     std::vector&lt;Function&gt; functions;
+     for (std::size_t i = 0; i &lt; bytes.size(); i += sizeof(Function)) {</pre>
+
+<h3>大きさの上限</h3>
+
+<p>メモリーを使い尽くさせる入力もあり得ます。短い入力で、とても大きな出力を作らせるものです。</p>
+
+<p class="file">samples/ch44/bomb.c</p>
+<pre data-src="samples/ch44/bomb.c">
+// 初期値のない1GBの変数を、初期値のある変数より前に置く。
+#pragma section(".data$b", read, write)
+char big[0x40000000];
+__declspec(allocate(".data$b")) int last = 42;
+
+int entry(void) { return last + big[0]; }</pre>
+
+<p>1GBの初期値のない変数が、初期値のある変数より前にあります。名前の順に並べると、<code>last</code>を書くために、手前の1GBの0もファイルに書くことになります。</p>
+
+<pre data-log="ch44#bomb">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- bomb.c; minilink bomb.obj /ENTRY:entry; Get-Item bomb.obj, bomb.exe | ForEach-Object { "{0,-10}{1,6} bytes" -f $_.Name, $_.Length } }
+bomb.c
+bomb.obj     723 bytes
+bomb.exe    1536 bytes
+[exit code: 0]</pre>
+
+<p>出力は小さいままです。第9章で「初期値のないものは後ろに集める」と決めていたので、ファイルに書く必要がありません。イメージ全体の上限も、2GBに決めてあります。新しい検査は要りませんでした。</p>
+
+<p>それでも残っている上限もあります。初期値のあるデータは、入力の大きさに比例してしか増えません。一方、1つの入力に何万回も同じ名前を書けば、診断の件数は増えます。本書では、診断の件数に上限を設けていません。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p>見つかった入力は、小さくしてテストに残します。同じ間違いが戻ってくるのを防ぐためです。</p>
+
+<p class="file">tests/object_file_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/object_file_test.cpp">
+@@ -151,6 +151,16 @@ TEST_F(ObjectFileTest, RejectsTooManyAuxRecordsAndUnterminatedString) {
+     EXPECT_FALSE(parse(unterminated).has_value());
+ }
+ 
++// ファジングで見つかった入力（第44章）。シンボル表がないのに、個数だけが書かれている。
++TEST_F(ObjectFileTest, RejectsSymbolCountWithoutTable) {
++    builder.add_section(".text", kCode, "\xC3");
++    std::vector&lt;std::byte&gt; bytes = builder.build();
++    bytes[offsetof(coff::FileHeader, number_of_symbols)] = std::byte{1};
++    EXPECT_FALSE(parse(bytes).has_value());
++    ASSERT_EQ(diagnostics.error_count(), 1u);
++    EXPECT_EQ(diagnostics.items()[0].message, "t.obj: 1 symbols, but no symbol table");
++}
++
+ TEST_F(ObjectFileTest, ReadsRelocations) {
+     const int text = builder.add_section(".text", kCode, std::string_view("\xE8\0\0\0\0", 5));
+     const auto add = builder.add_symbol("add", 0, 0, coff::kClassExternal);</pre>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -8,6 +8,7 @@
+ #include "archive_builder.h"
+ #include "import_builder.h"
+ #include "memory_file_system.h"
++#include "minilink_core/text.h"
+ #include "obj_builder.h"
+ 
+ namespace minilink {
+@@ -143,6 +144,15 @@ TEST_F(ResolverTest, ReportsMismatchAndForbiddenLibrary) {
+     EXPECT_EQ(diagnostics.items()[1].severity, Severity::Warning);
+ }
+ 
++// ファジングで見つかった入力（第44章）。
++TEST(SplitOption, AcceptsTextThatIsNotAnOption) {
++    EXPECT_EQ(split_option("").name, "");
++    EXPECT_EQ(split_option("x:y").name, "x");
++    EXPECT_EQ(split_option("x:y").value, "y");
++    EXPECT_EQ(split_option("--x").name, "x");
++    EXPECT_EQ(split_option("-").name, "");
++}
++
+ TEST_F(ResolverTest, IncludeLoadsMember) {
+     add_library("L.lib", {{"a", {"a"}, {}}, {"b", {"b"}, {}}});
+     options.directives.includes = {"b"};</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -393,6 +393,15 @@ TEST_F(LinkerTest, RejectsPartialUnwindEntry) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MalformedUnwindInfo);
+ }
+ 
++// ファジングで見つかった入力（第44章）。大きさは正しいが、中身がない。
++TEST_F(LinkerTest, RejectsUnwindTableWithoutContents) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_bss(".pdata", 12);
++    EXPECT_FALSE(link().has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MalformedUnwindInfo);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<p>ファジングで見つかった入力のファイルを、そのまま保存する方法もあります。本書では、何が問題なのかが読んで分かるように、組み立て直しました。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 44</pre>
+
+<pre data-log="ch44#broken">
+&gt; &amp; { .\make_broken.ps1 seed_lib.obj broken.obj; minilink broken.obj /ENTRY:entry }
+minilink: error ML2002: broken.obj: 17 symbols, but no symbol table
+[exit code: 1]</pre>
+
+<pre data-log="ch44#empty">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- empty.c; minilink empty.obj /ENTRY:entry; .\empty.exe }
+empty.c
+minilink: warning ML2007: empty.obj: ignored unsupported directive ''
+[exit code: 42]</pre>
+
+<pre data-log="ch44#no-contents">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- no_contents.c; minilink no_contents.obj /ENTRY:entry }
+no_contents.c
+minilink: error ML3012: section .pdata has no contents
+[exit code: 1]</pre>
+
+<p>確認用の手順では、20秒だけファジングします。</p>
+
+<pre data-log="ch44#fuzz">
+&gt; &amp; { $log = &amp; "$root\tools\fuzz.ps1" -Seconds 20 -Jobs 4 *&gt;&amp;1; $code = $LASTEXITCODE; $found = @(Get-ChildItem "$root\build\fuzz" -Include crash-*, oom-*, timeout-* -Recurse).Count; "exit $code, found $found" }
+exit 0, found 0
+[exit code: 0]</pre>
+
+<p>これとは別に、直した後のコードで、16個の作業を同時に15分間動かしました。</p>
+
+<p>新しい異常は、見つかりませんでした。実行した回数は、合計で1,402,238回です。</p>
+
+<p>「見つからなかった」ことは、「不具合がない」ことの証明にはなりません。2つ目と3つ目の不具合は、60秒の実行では見つかっていませんでした。また、この入口が試すのは、1つの入力ファイルだけです。応答ファイル、複数の入力の組み合わせ、並列処理は、試していません。</p>
+
+<p>テストは累計185件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>LLVMには、いくつかの部品にファジングの入口があり、作り方も文書になっています。一方で、LLDの文書には「信頼できるオブジェクトを渡すのは、利用者の責任」という方針が書かれています。壊れたファイルや悪意のあるファイルでは、異常終了することもあり得る、としています。</p>
+
+<p>minilinkも同じです。コンパイラーが作ったファイルをつなぐ道具であり、誰が作ったか分からないファイルを処理するためのものではありません。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ファジングは、正しい入力から始め、新しいコードを通った入力を残していく</li>
+<li>AddressSanitizerは、普通に動かすと気付けない範囲外の読み取りを見つける</li>
+<li>見つけた入力は、原因が分かる形でテストに残す</li>
+</ul>
+
+<ol>
+<li>ファジングの入口で、<code>/THREADS:1</code>を指定しました。スレッドを使うと、何が困りますか。</li>
+<li>種に<code>/GL</code>のオブジェクトを加えると、効果はあるでしょうか。</li>
+<li>「シンボル表の位置が0なのに個数が0でない」のように、2つの欄が矛盾する入力を、ほかに1つ挙げてください。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch44">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/fsanitize">/fsanitize</a>、<a href="https://learn.microsoft.com/en-us/cpp/sanitizers/asan">AddressSanitizer</a>（Microsoft Learn）</li>
+<li><a href="https://llvm.org/docs/LibFuzzer.html">libFuzzer</a>（LLVM）</li>
+<li><a href="https://llvm.org/docs/FuzzingLLVM.html">Fuzzing LLVM libraries and tools</a>（LLVM）</li>
+<li><a href="https://lld.llvm.org/NewLLD.html">The ELF, COFF and Wasm Linkers</a>（LLD）</li>
+</ul>
+
+<footer><a href="ch43.html">← 第43章 関数名と行番号</a> ／ <a href="index.html">目次</a> ／ <a href="ch45.html">第45章 セルフホスト →</a></footer>
+</body>
+</html>

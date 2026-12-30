@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第43章 関数名と行番号 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch42.html">← 第42章</a> ／ <a href="index.html">目次</a> ／ <a href="ch44.html">第44章 →</a></nav>
+<p class="part">第9部 デバッグ情報</p>
+<h1>第43章 関数名と行番号</h1>
+
+<p>前の章のコールスタックには、間違った名前がありました。静的な関数の名前と行番号を加え、<code>link.exe</code>と同じ結果にします。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>第42章と同じ<code>stack.cpp</code>です。</p>
+
+<pre data-log="ch43-before#run">
+&gt; .\stack.exe
+0&gt; stack!_scrt_ucrt_dll_is_in_use &lt;PERF&gt; (stack+0x2f35b)
+1&gt; stack!inner+0x14
+2&gt; stack!inner+0x24
+3&gt; stack!main+0xE
+4&gt; stack!std::basic_streambuf&lt;char,std::char_traits&lt;char&gt; &gt;::xsputn+0x2BF
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<p>先頭は<code>show</code>のはずです。<code>show</code>は<code>static</code>なので、公開シンボルにありません。デバッガーは、手前で最も近い、無関係な関数の名前を選びました。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>材料は.debug$Sにある</h3>
+
+<p><code>cl /Z7</code>でコンパイルすると、オブジェクトに<code>.debug$S</code>セクションができます。静的な関数の名前も、行番号も、ここに入っています。形式は<b>CodeView</b>と呼ばれます。</p>
+
+<p><code>.debug$S</code>は、値4で始まり、種類と大きさの付いた部分が続きます。使うのは4種類です。</p>
+
+<div class="table"><table>
+<tr><th>種類</th><th>内容</th></tr>
+<tr><td><code>F1</code></td><td>シンボル。関数の名前、番地、大きさなど</td></tr>
+<tr><td><code>F2</code></td><td>行番号。番地と行の対応</td></tr>
+<tr><td><code>F3</code></td><td>文字列。ソースファイルの名前</td></tr>
+<tr><td><code>F4</code></td><td>ソースファイルの一覧。名前の位置とチェックサム</td></tr>
+</table></div>
+
+<p>行番号からファイル名までは、2段階でたどります。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="行番号からファイル名まで">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="148" y="31" text-anchor="end">行番号（F2）</text>
+  <rect class="box" x="158" y="8" width="163" height="36"/><text x="240" y="31" text-anchor="middle">ファイル 0x18</text>
+  <rect class="box" x="321" y="8" width="196" height="36"/><text x="419" y="31" text-anchor="middle">番地 +4 → 5行目</text>
+  <text x="148" y="115" text-anchor="end">ファイルの一覧（F4）</text>
+  <rect class="hot" x="158" y="92" width="214" height="36"/><text x="265" y="115" text-anchor="middle">+0x18* 名前 0x52</text>
+  <rect class="box" x="372" y="92" width="147" height="36"/><text x="446" y="115" text-anchor="middle">チェックサム</text>
+  <text x="148" y="199" text-anchor="end">文字列（F3）</text>
+  <rect class="hot" x="158" y="176" width="218" height="36"/><text x="267" y="199" text-anchor="middle">+0x52* stack.cpp</text>
+  <path class="arrow" marker-end="url(#a1)" d="M240 44L265 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M265 128L267 173"/>
+</svg>
+<figcaption>図43-1　行番号からファイル名まで</figcaption>
+</figure>
+
+<h3>リンカーの仕事</h3>
+
+<p><code>.debug$S</code>は、EXEには入れません。PDBの<b>モジュールストリーム</b>に移します。オブジェクト1つが、1つのモジュールになります。</p>
+
+<ol>
+<li>関数の番地を書き込む。コンパイラーは、<code>SECREL</code>と<code>SECTION</code>の再配置を付けている（第18章）</li>
+<li>出力に入らなかった関数の情報を除く</li>
+<li><code>F3</code>の文字列を、PDB全体で1つの表（<code>/names</code>）にまとめる</li>
+<li><code>F4</code>にある名前の位置を、新しい表の位置に書き換える</li>
+</ol>
+
+<p><code>F2</code>の行番号は、<code>F4</code>の中の位置でファイルを指します。そこで、<code>F4</code>の並びと大きさを変えなければ、<code>F2</code>は書き換えずに済みます。</p>
+
+<h3>使われた関数を見分ける</h3>
+
+<p>ヘッダーで定義した<code>inline</code>関数は、使ったすべてのオブジェクトに入っています。<code>.debug$S</code>にも、同じ関数の情報がそれぞれあります。残すのは、出力に選ばれたオブジェクトの分だけです。</p>
+
+<p>ここで、第13章のシンボル解決を使ってはいけません。関数の名前で探すと、ほかのオブジェクトにある、選ばれた定義が見つかります。すると、選ばれなかった側の情報にも、正しい番地が入ってしまいます。知りたいのは「<b>このオブジェクトのセクション</b>が、出力に入ったか」なので、配置の結果を直接調べます。</p>
+
+<p>入らなかった関数には、番地を書き込みません。コンパイラーは番地の欄を0にしているので、「セクションの番号が0のまま」が、除く印になります。</p>
+
+<h2>3. 実装</h2>
+
+<h3>形式</h3>
+
+<p class="file">src/minilink_core/codeview.h</p>
+<pre data-src="src/minilink_core/codeview.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+
+// .debug$S と、PDBのモジュールストリームで使う形式。
+namespace minilink::cv {
+
+inline constexpr std::uint32_t kSignature = 4;  // どちらも、この値で始まる
+
+// .debug$S は、種類と大きさの付いた部分に分かれている。
+struct SubsectionHeader {
+    std::uint32_t kind;
+    std::uint32_t size;
+};
+static_assert(sizeof(SubsectionHeader) == 8);
+inline constexpr std::uint32_t kSymbols = 0xF1;
+inline constexpr std::uint32_t kLines = 0xF2;
+inline constexpr std::uint32_t kStrings = 0xF3;
+inline constexpr std::uint32_t kFiles = 0xF4;
+
+// シンボルのレコード。size は、この欄を除いた大きさ。
+struct RecordHeader {
+    std::uint16_t size;
+    std::uint16_t kind;
+};
+static_assert(sizeof(RecordHeader) == 4);
+inline constexpr std::uint16_t kEnd = 0x0006;
+inline constexpr std::uint16_t kObjectName = 0x1101;
+inline constexpr std::uint16_t kThunk = 0x1102;
+inline constexpr std::uint16_t kBlock = 0x1103;
+inline constexpr std::uint16_t kWith = 0x1104;
+inline constexpr std::uint16_t kLocalProc = 0x110F;
+inline constexpr std::uint16_t kGlobalProc = 0x1110;
+inline constexpr std::uint16_t kProcRef = 0x1125;
+inline constexpr std::uint16_t kLocalProcRef = 0x1127;
+inline constexpr std::uint16_t kSeparatedCode = 0x1132;
+inline constexpr std::uint16_t kCompile3 = 0x113C;
+inline constexpr std::uint16_t kLocalProcId = 0x1146;
+inline constexpr std::uint16_t kGlobalProcId = 0x1147;
+inline constexpr std::uint16_t kInlineSite = 0x114D;
+inline constexpr std::uint16_t kInlineSiteEnd = 0x114E;
+inline constexpr std::uint16_t kProcIdEnd = 0x114F;
+inline constexpr std::uint16_t kInlineSite2 = 0x115D;
+
+// 関数のレコード。先頭からの位置。最後に名前が続く。
+inline constexpr std::size_t kProcParent = 4;
+inline constexpr std::size_t kProcEnd = 8;
+inline constexpr std::size_t kProcNext = 12;
+inline constexpr std::size_t kProcType = 28;
+inline constexpr std::size_t kProcSection = 36;
+inline constexpr std::size_t kProcName = 39;
+
+// 行番号の部分の先頭。後ろに、ファイルごとの表が続く。
+struct LinesHeader {
+    std::uint32_t offset;
+    std::uint16_t section;
+    std::uint16_t flags;
+    std::uint32_t code_size;
+};
+static_assert(sizeof(LinesHeader) == 12);
+
+// ファイルの部分は、この6バイトとチェックサムの繰り返し。4の倍数に揃える。
+inline constexpr std::size_t kFileHeaderSize = 6;
+
+}  // namespace minilink::cv</pre>
+
+<h3>.debug$Sを読む</h3>
+
+<p class="file">src/minilink_core/debug_info.h</p>
+<pre data-src="src/minilink_core/debug_info.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;unordered_map&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// 文字列を重複なく集めた表。PDBの /names ストリームになる。
+class DebugStrings {
+public:
+    DebugStrings() { add(""); }
+
+    // 文字列の位置を返す。
+    std::uint32_t add(std::string_view text);
+    // ハッシュ表を付けた形にする。
+    std::vector&lt;std::byte&gt; build() const;
+    const std::vector&lt;std::byte&gt;&amp; data() const { return data_; }
+
+private:
+    std::unordered_map&lt;std::string, std::uint32_t&gt; offsets_;
+    std::vector&lt;std::byte&gt; data_;
+};
+
+struct DebugFunction {
+    std::string name;
+    std::uint32_t offset = 0;  // ModuleDebugInfo::symbols の中での、レコードの位置
+    bool is_global = false;
+};
+
+// 1つのオブジェクトの .debug$S から取り出した、PDBに入れる情報。
+struct ModuleDebugInfo {
+    std::vector&lt;std::byte&gt; symbols;
+    std::vector&lt;std::byte&gt; lines;  // 行番号とファイルの表
+    std::vector&lt;std::string&gt; files;
+    std::vector&lt;DebugFunction&gt; functions;
+    bool malformed = false;  // 読めない部分があったか
+};
+
+// 出力に入った関数の名前と行番号を集める。
+ModuleDebugInfo read_debug_info(const ObjectFile&amp; object, const std::vector&lt;Placement&gt;&amp; placements,
+                                DebugStrings&amp; strings);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/debug_info.cpp</p>
+<pre data-src="src/minilink_core/debug_info.cpp">
+#include "minilink_core/debug_info.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstring&gt;
+#include &lt;span&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/bytes.h"
+#include "minilink_core/codeview.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/pdb_hash.h"
+
+namespace minilink {
+namespace {
+
+using Bytes = std::vector&lt;std::byte&gt;;
+
+std::size_t align4(std::size_t size) {
+    return (size + 3) / 4 * 4;
+}
+
+// offset から始まる、NULで終わる文字列。範囲外なら空を返す。
+std::string_view text_at(std::span&lt;const std::byte&gt; data, std::size_t offset) {
+    if (offset &gt;= data.size()) return {};
+    const std::string_view rest = as_text(data.subspan(offset));
+    return rest.substr(0, rest.find('\0'));
+}
+
+bool opens_scope(std::uint16_t kind) {
+    constexpr std::uint16_t kKinds[] = {
+        cv::kThunk,       cv::kBlock,        cv::kWith,       cv::kLocalProc,   cv::kGlobalProc,
+        cv::kLocalProcId, cv::kGlobalProcId, cv::kInlineSite, cv::kInlineSite2, cv::kSeparatedCode};
+    return std::ranges::find(kKinds, kind) != std::end(kKinds);
+}
+
+class ModuleReader {
+public:
+    ModuleReader(const ObjectFile&amp; object, const std::vector&lt;Placement&gt;&amp; placements,
+                 DebugStrings&amp; strings)
+        : object_(object), placements_(placements), strings_(strings) {}
+
+    ModuleDebugInfo read() {
+        append(info_.symbols, cv::kSignature);
+        for (const Section&amp; section : object_.sections) {
+            if (section.name != ".debug$S" || !section.live) continue;
+            const Bytes data = relocate(section);
+            if (!read_section(data)) info_.malformed = true;
+        }
+        if (!add_files()) {
+            // ファイル名が分からない行番号は、使えない。
+            info_.malformed = true;
+            info_.lines.clear();
+            info_.files.clear();
+        }
+        return std::move(info_);
+    }
+
+private:
+    // 関数の番地を書き込む。出力にない関数は、セクションの番号が0のまま残る。
+    Bytes relocate(const Section&amp; section) const {
+        Bytes data(section.data.begin(), section.data.end());
+        for (const Relocation&amp; r : section.relocations) {
+            const Symbol* symbol = object_.find_symbol(r.symbol_index);
+            if (!symbol || symbol-&gt;section_number &lt;= 0) continue;
+            if (r.type != coff::kRelSection &amp;&amp; r.type != coff::kRelSecRel) continue;
+            // 名前で定義を探すと、ほかのオブジェクトの同じ関数が見つかることがある。
+            // ここで知りたいのは、このオブジェクトの関数が使われたかどうか。
+            const Placement&amp; placement = placements_[symbol-&gt;section_number - 1u];
+            if (placement.section_number == 0) continue;
+            const RelocationTarget target{
+                .rva = placement.rva + symbol-&gt;value,
+                .section_number = placement.section_number,
+                .offset_in_section = std::uint64_t{placement.offset} + symbol-&gt;value};
+            apply_relocation(data, r, 0, target, 0);
+        }
+        return data;
+    }
+
+    bool read_section(std::span&lt;const std::byte&gt; data) {
+        if (data.size() &lt; 4 || load_le&lt;std::uint32_t&gt;(data, 0) != cv::kSignature) return false;
+        const ByteReader reader(data);
+        for (std::size_t offset = 4; offset &lt; data.size();) {
+            const auto header = reader.slice(offset, sizeof(cv::SubsectionHeader));
+            if (!header) return false;
+            const auto kind = load_le&lt;std::uint32_t&gt;(*header, 0);
+            const auto size = load_le&lt;std::uint32_t&gt;(*header, 4);
+            const auto body = reader.slice(offset + header-&gt;size(), size);
+            if (!body) return false;
+            if (kind == cv::kSymbols &amp;&amp; !read_symbols(*body)) return false;
+            if (kind == cv::kLines &amp;&amp; !read_lines(*body)) return false;
+            // この2つは、1つのオブジェクトに1つずつある。
+            if (kind == cv::kStrings) object_strings_.assign_range(*body);
+            if (kind == cv::kFiles) files_.assign_range(*body);
+            offset = align4(offset + header-&gt;size() + size);
+        }
+        return true;
+    }
+
+    bool read_symbols(std::span&lt;const std::byte&gt; data) {
+        const ByteReader reader(data);
+        std::size_t depth = 0;     // 関数やブロックの入れ子の深さ
+        std::size_t function = 0;  // 今の関数のレコードの位置。0なら、残さない
+        for (std::size_t offset = 0; offset &lt; data.size();) {
+            const auto header = reader.slice(offset, sizeof(cv::RecordHeader));
+            if (!header) return false;
+            const std::size_t size = std::size_t{load_le&lt;std::uint16_t&gt;(*header, 0)} + 2;
+            const auto kind = load_le&lt;std::uint16_t&gt;(*header, 2);
+            const auto record = reader.slice(offset, size);
+            if (!record || size &lt; sizeof(cv::RecordHeader)) return false;
+            offset += size;
+
+            if (opens_scope(kind)) {
+                if (depth++ == 0) function = add_function(*record, kind);
+            } else if (kind == cv::kEnd || kind == cv::kProcIdEnd || kind == cv::kInlineSiteEnd) {
+                if (depth == 0) return false;
+                if (--depth != 0 || function == 0) continue;
+                store_le(std::span(info_.symbols), function + cv::kProcEnd,
+                         static_cast&lt;std::uint32_t&gt;(info_.symbols.size()));
+                append(info_.symbols, cv::RecordHeader{.size = 2, .kind = cv::kEnd});
+                function = 0;
+            } else if (kind == cv::kObjectName || kind == cv::kCompile3) {
+                add_record(*record);
+            }
+        }
+        return depth == 0;
+    }
+
+    // レコードの大きさを4の倍数にして加える。加えた位置を返す。
+    std::size_t add_record(std::span&lt;const std::byte&gt; record) {
+        const std::size_t position = info_.symbols.size();
+        info_.symbols.append_range(record);
+        info_.symbols.resize(align4(info_.symbols.size()));
+        store_le(std::span(info_.symbols), position,
+                 static_cast&lt;std::uint16_t&gt;(info_.symbols.size() - position - 2));
+        return position;
+    }
+
+    // 残さない関数なら0を返す。
+    std::size_t add_function(std::span&lt;const std::byte&gt; record, std::uint16_t kind) {
+        const bool is_global = kind == cv::kGlobalProc || kind == cv::kGlobalProcId;
+        const bool is_local = kind == cv::kLocalProc || kind == cv::kLocalProcId;
+        if (!is_global &amp;&amp; !is_local) return 0;
+        if (record.size() &lt;= cv::kProcName) return 0;
+        if (load_le&lt;std::uint16_t&gt;(record, cv::kProcSection) == 0) return 0;
+
+        const std::size_t position = add_record(record);
+        const std::span out = std::span(info_.symbols).subspan(position);
+        store_le(out, 2, is_global ? cv::kGlobalProc : cv::kLocalProc);
+        store_le(out, cv::kProcParent, 0u);
+        store_le(out, cv::kProcNext, 0u);
+        store_le(out, cv::kProcType, 0u);  // 型は入れないので、「型なし」にする
+        info_.functions.push_back({.name = std::string(text_at(record, cv::kProcName)),
+                                   .offset = static_cast&lt;std::uint32_t&gt;(position),
+                                   .is_global = is_global});
+        return position;
+    }
+
+    bool read_lines(std::span&lt;const std::byte&gt; data) {
+        if (data.size() &lt; sizeof(cv::LinesHeader)) return false;
+        if (load_le&lt;std::uint16_t&gt;(data, offsetof(cv::LinesHeader, section)) == 0) return true;
+        add_lines_part(cv::kLines, data);
+        return true;
+    }
+
+    void add_lines_part(std::uint32_t kind, std::span&lt;const std::byte&gt; data) {
+        append(info_.lines,
+               cv::SubsectionHeader{.kind = kind,
+                                    .size = static_cast&lt;std::uint32_t&gt;(align4(data.size()))});
+        info_.lines.append_range(data);
+        info_.lines.resize(align4(info_.lines.size()));
+    }
+
+    // ファイル名の位置を、PDB全体の文字列表の位置に書き換える。
+    // 行番号の表は、このファイル表の中の位置でファイルを指すので、並びと大きさは変えない。
+    bool add_files() {
+        if (info_.lines.empty()) return true;
+        if (files_.empty()) return false;
+        for (std::size_t offset = 0; offset &lt; files_.size();) {
+            if (files_.size() - offset &lt; cv::kFileHeaderSize) return false;
+            const std::string_view name =
+                text_at(object_strings_, load_le&lt;std::uint32_t&gt;(files_, offset));
+            if (name.empty()) return false;
+            store_le(std::span(files_), offset, strings_.add(name));
+            info_.files.emplace_back(name);
+            const auto checksum_size = std::to_integer&lt;std::size_t&gt;(files_[offset + 4]);
+            offset = align4(offset + cv::kFileHeaderSize + checksum_size);
+        }
+        add_lines_part(cv::kFiles, files_);
+        return true;
+    }
+
+    const ObjectFile&amp; object_;
+    const std::vector&lt;Placement&gt;&amp; placements_;
+    DebugStrings&amp; strings_;
+    ModuleDebugInfo info_;
+    Bytes object_strings_;
+    Bytes files_;
+};
+
+}  // namespace
+
+std::uint32_t DebugStrings::add(std::string_view text) {
+    const auto [it, inserted] =
+        offsets_.try_emplace(std::string(text), static_cast&lt;std::uint32_t&gt;(data_.size()));
+    if (inserted) append_string(data_, text);
+    return it-&gt;second;
+}
+
+Bytes DebugStrings::build() const {
+    // 文字列から位置を探すための表。0は「なし」なので、空の文字列は入れない。
+    const auto capacity = static_cast&lt;std::uint32_t&gt;(offsets_.size() * 2);
+    std::vector&lt;std::uint32_t&gt; slots(capacity);
+    for (std::size_t offset = 1; offset &lt; data_.size();) {
+        const std::string_view text = text_at(data_, offset);
+        std::uint32_t i = hash_pdb_string(text) % capacity;
+        while (slots[i] != 0) i = (i + 1) % capacity;
+        slots[i] = static_cast&lt;std::uint32_t&gt;(offset);
+        offset += text.size() + 1;
+    }
+
+    Bytes out;
+    append(out, std::uint32_t{0xEFFEEFFE});
+    append(out, std::uint32_t{1});  // ハッシュの計算方法
+    append(out, static_cast&lt;std::uint32_t&gt;(data_.size()));
+    out.append_range(data_);
+    append(out, capacity);
+    out.append_range(std::as_bytes(std::span(slots)));
+    append(out, static_cast&lt;std::uint32_t&gt;(offsets_.size() - 1));
+    return out;
+}
+
+ModuleDebugInfo read_debug_info(const ObjectFile&amp; object, const std::vector&lt;Placement&gt;&amp; placements,
+                                DebugStrings&amp; strings) {
+    return ModuleReader(object, placements, strings).read();
+}
+
+}  // namespace minilink</pre>
+
+<p>関数のレコードは、入れ子を作ります。関数の始まりと終わりの間に、変数やブロックのレコードが入ります。minilinkは型の情報を入れないので、変数は除きます。このとき、ブロックの終わりを関数の終わりと間違えないように、深さを数えます。</p>
+
+<p><code>_ID</code>の付く種類は、オブジェクトの中だけで使います。関数の型を、IPIストリームの番号で表すものです。PDBでは、<code>_ID</code>の付かない種類に直します。</p>
+
+<p><code>.debug$S</code>が壊れていても、プログラムの動作には関係ありません。エラーではなく警告にします。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -29,6 +29,7 @@ enum class DiagCode {
+     MalformedArchive = 2005,
+     MalformedImport = 2006,
+     UnknownDirective = 2007,
++    MalformedDebugInfo = 2008,
+     InvalidEntryPoint = 3001,
+     ImageTooLarge = 3002,
+     TooManySections = 3003,</pre>
+
+<p>行番号の表については、大きさだけを確かめ、個々の行の内容は検査していません。</p>
+
+<h3>PDBに入れる</h3>
+
+<p class="file">src/minilink_core/pdb.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pdb.h">
+@@ -4,6 +4,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/content_hash.h"
++#include "minilink_core/diagnostics.h"
+ #include "minilink_core/image.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/object_file.h"
+@@ -19,7 +20,8 @@ struct Pdb {
+     void set_guid(const Guid&amp; guid);
+ };
+ 
++// デバッグ情報を読めないオブジェクトがあれば警告し、その分を除いて作る。
+ Pdb make_pdb(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+-             const SymbolTable&amp; symbols);
++             const SymbolTable&amp; symbols, Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/pdb.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pdb.cpp">
+@@ -3,12 +3,17 @@
+ #include &lt;algorithm&gt;
+ #include &lt;cstdint&gt;
+ #include &lt;cstring&gt;
++#include &lt;format&gt;
+ #include &lt;span&gt;
++#include &lt;string_view&gt;
+ #include &lt;tuple&gt;
+ #include &lt;utility&gt;
+ 
++#include "minilink_core/byte_reader.h"
+ #include "minilink_core/bytes.h"
++#include "minilink_core/codeview.h"
+ #include "minilink_core/coff.h"
++#include "minilink_core/debug_info.h"
+ #include "minilink_core/pdb_format.h"
+ #include "minilink_core/pdb_hash.h"
+ #include "minilink_core/placed_symbols.h"
+@@ -40,30 +45,31 @@ Bytes make_empty_types() {
+     return out;
+ }
+ 
+-// ファイル名などの文字列を集めた表。空の文字列だけを入れる。
+-Bytes make_string_table() {
+-    Bytes out;
+-    append(out, std::uint32_t{0xEFFEEFFE});
+-    append(out, std::uint32_t{1});  // ハッシュの計算方法
+-    append(out, std::uint32_t{1});  // 文字列の大きさ
+-    out.push_back(std::byte{0});
+-    append(out, std::uint32_t{1});  // 組の数
+-    append(out, std::uint32_t{0});
+-    append(out, std::uint32_t{0});  // 文字列の数
+-    return out;
++// 名前で終わるレコードを、4の倍数の大きさにして加える。header は、名前の手前まで。
++void append_record(Bytes&amp; out, std::span&lt;const std::byte&gt; header, std::string_view name) {
++    const std::size_t start = out.size();
++    out.append_range(header);
++    append_string(out, name);
++    align4(out);
++    store_le(std::span(out), start, static_cast&lt;std::uint16_t&gt;(out.size() - start - 2));
+ }
+ 
+ class PdbBuilder {
+ public:
+     PdbBuilder(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+-               const SymbolTable&amp; symbols)
+-        : image_(image), layout_(layout), objects_(objects), symbols_(symbols) {}
++               const SymbolTable&amp; symbols, Diagnostics&amp; diagnostics)
++        : image_(image),
++          layout_(layout),
++          objects_(objects),
++          symbols_(symbols),
++          diagnostics_(diagnostics) {}
+ 
+     Pdb build() {
+         streams_.resize(5);
+         streams_[pdb::kStreamTypes] = make_empty_types();
+         streams_[pdb::kStreamIds] = make_empty_types();
+-        const NamedStream names[] = {{"/names", add_stream(make_string_table())},
++        add_modules();
++        const NamedStream names[] = {{"/names", add_stream(strings_.build())},
+                                      {"/LinkInfo", add_stream({})}};
+         Bytes info;
+         append(info, pdb::InfoHeader{.version = pdb::kInfoVersion, .age = 1});
+@@ -71,6 +77,8 @@ public:
+         append(info, pdb::kFeatureVc140);
+         streams_[pdb::kStreamInfo] = std::move(info);
+         add_publics();
++        add_globals();
++        symbols_stream_ = add_stream(std::move(records_));
+         streams_[pdb::kStreamDebugInfo] = make_debug_info();
+         return Pdb{std::move(streams_)};
+     }
+@@ -81,9 +89,43 @@ private:
+         return static_cast&lt;std::uint16_t&gt;(streams_.size() - 1);
+     }
+ 
++    // オブジェクトごとに、関数と行番号のストリームを作る。
++    void add_modules() {
++        for (std::size_t i = 0; i &lt; objects_.size(); ++i) {
++            ModuleDebugInfo info = read_debug_info(*objects_[i], layout_.placements[i], strings_);
++            if (info.malformed) {
++                diagnostics_.warning(
++                    DiagCode::MalformedDebugInfo,
++                    std::format("{}: ignored invalid debug information", objects_[i]-&gt;path));
++            }
++            Bytes stream = info.symbols;
++            stream.append_range(info.lines);
++            append(stream, std::uint32_t{0});  // ほかのストリームを指す表の大きさ
++            module_streams_.push_back(add_stream(std::move(stream)));
++            modules_.push_back(std::move(info));
++        }
++    }
++
++    // 関数の名前から、モジュールの中のレコードを探すための表。
++    void add_globals() {
++        std::vector&lt;SymbolName&gt; names;
++        for (std::size_t i = 0; i &lt; modules_.size(); ++i) {
++            for (const DebugFunction&amp; function : modules_[i].functions) {
++                names.push_back({function.name, size32(records_)});
++                const pdb::ProcRef header{
++                    .kind = function.is_global ? cv::kProcRef : cv::kLocalProcRef,
++                    .symbol_offset = function.offset,
++                    .module_number = static_cast&lt;std::uint16_t&gt;(i + 1)};
++                append_record(records_,
++                              std::as_bytes(std::span(&amp;header, 1)).first(pdb::kProcRefSize),
++                              function.name);
++            }
++        }
++        globals_stream_ = add_stream(make_symbol_hash(names));
++    }
++
+     // 外部シンボルの名前と場所。
+     void add_publics() {
+-        Bytes records;
+         std::vector&lt;SymbolName&gt; names;
+         struct Address {
+             std::uint16_t section;
+@@ -93,21 +135,17 @@ private:
+         std::vector&lt;Address&gt; addresses;
+         for (const PlacedSymbol&amp; s : collect_symbols(layout_, objects_, symbols_)) {
+             if (!s.symbol-&gt;is_global()) continue;
+-            const std::uint32_t record = size32(records);
++            const std::uint32_t record = size32(records_);
+             names.push_back({s.symbol-&gt;name, record});
+             addresses.push_back({s.section_number, s.offset, record});
+ 
+-            const pdb::PublicSymbol header{
+-                .length = static_cast&lt;std::uint16_t&gt;(
+-                    (pdb::kPublicSymbolSize + s.symbol-&gt;name.size() + 1 + 3) / 4 * 4 - 2),
+-                .kind = pdb::kSymbolPublic,
+-                .flags = s.is_function() ? pdb::kPublicFunction : 0,
+-                .offset = s.offset,
+-                .section = s.section_number};
+-            records.append_range(
+-                std::as_bytes(std::span(&amp;header, 1)).first(pdb::kPublicSymbolSize));
+-            append_string(records, s.symbol-&gt;name);
+-            align4(records);
++            const pdb::PublicSymbol header{.kind = pdb::kSymbolPublic,
++                                           .flags = s.is_function() ? pdb::kPublicFunction : 0,
++                                           .offset = s.offset,
++                                           .section = s.section_number};
++            append_record(records_,
++                          std::as_bytes(std::span(&amp;header, 1)).first(pdb::kPublicSymbolSize),
++                          s.symbol-&gt;name);
+         }
+         const Bytes hash = make_symbol_hash(names);
+         std::ranges::sort(addresses, {}, [](const Address&amp; a) {
+@@ -121,9 +159,7 @@ private:
+         publics.append_range(hash);
+         for (const Address&amp; a : addresses) append(publics, a.record);
+ 
+-        symbols_stream_ = add_stream(std::move(records));
+         publics_stream_ = add_stream(std::move(publics));
+-        globals_stream_ = add_stream(make_symbol_hash({}));  // 型や定数の名前。まだ入れない
+     }
+ 
+     Bytes make_debug_info() {
+@@ -134,7 +170,7 @@ private:
+         contribution_bytes.append_range(std::as_bytes(std::span(contributions)));
+         const Bytes section_map = make_section_map();
+         const Bytes files = make_files();
+-        const Bytes edit_names = make_string_table();
++        const Bytes edit_names = DebugStrings().build();
+ 
+         // 追加のストリームの番号。6番目が、EXEのセクションヘッダーの写し。
+         std::uint16_t extra[11];
+@@ -189,12 +225,15 @@ private:
+         }
+         Bytes out;
+         for (std::size_t i = 0; i &lt; objects_.size(); ++i) {
+-            append(out,
+-                   pdb::ModuleHeader{.first = first[i] ? *first[i]
+-                                                       : pdb::Contribution{.section = 0xFFFF,
+-                                                                           .size = 0xFFFFFFFF,
+-                                                                           .module_index = 0xFFFF},
+-                                     .stream = pdb::kNoStream});
++            append(out, pdb::ModuleHeader{
++                            .first = first[i] ? *first[i]
++                                              : pdb::Contribution{.section = 0xFFFF,
++                                                                  .size = 0xFFFFFFFF,
++                                                                  .module_index = 0xFFFF},
++                            .stream = module_streams_[i],
++                            .symbols_size = size32(modules_[i].symbols),
++                            .lines_size = size32(modules_[i].lines),
++                            .file_count = static_cast&lt;std::uint16_t&gt;(modules_[i].files.size())});
+             append_string(out, objects_[i]-&gt;path);
+             append_string(out, objects_[i]-&gt;path);
+             align4(out);
+@@ -226,15 +265,22 @@ private:
+         return out;
+     }
+ 
+-    // モジュールごとの、ソースファイルの一覧。まだ、すべて0個とする。
++    // モジュールごとの、ソースファイルの一覧。
+     Bytes make_files() const {
++        DebugStrings names;
++        Bytes counts;
++        Bytes name_offsets;
+         Bytes out;
+         append(out, static_cast&lt;std::uint16_t&gt;(objects_.size()));
+-        append(out, std::uint16_t{0});
+-        for (std::size_t i = 0; i &lt; objects_.size(); ++i) {
++        append(out, std::uint16_t{0});  // 合計の数。16ビットに入らないので、使われていない
++        for (std::size_t i = 0; i &lt; modules_.size(); ++i) {
+             append(out, static_cast&lt;std::uint16_t&gt;(i));
++            append(counts, static_cast&lt;std::uint16_t&gt;(modules_[i].files.size()));
++            for (const std::string&amp; file : modules_[i].files) append(name_offsets, names.add(file));
+         }
+-        for (std::size_t i = 0; i &lt; objects_.size(); ++i) append(out, std::uint16_t{0});
++        out.append_range(counts);
++        out.append_range(name_offsets);
++        out.append_range(names.data());
+         align4(out);
+         return out;
+     }
+@@ -243,7 +289,12 @@ private:
+     const Layout&amp; layout_;
+     const ObjectList&amp; objects_;
+     const SymbolTable&amp; symbols_;
++    Diagnostics&amp; diagnostics_;
+     std::vector&lt;Bytes&gt; streams_;
++    DebugStrings strings_;
++    std::vector&lt;ModuleDebugInfo&gt; modules_;
++    std::vector&lt;std::uint16_t&gt; module_streams_;
++    Bytes records_;  // 公開シンボルと、関数への参照
+     std::uint16_t symbols_stream_ = 0;
+     std::uint16_t publics_stream_ = 0;
+     std::uint16_t globals_stream_ = 0;
+@@ -256,8 +307,8 @@ void Pdb::set_guid(const Guid&amp; guid) {
+ }
+ 
+ Pdb make_pdb(const Image&amp; image, const Layout&amp; layout, const ObjectList&amp; objects,
+-             const SymbolTable&amp; symbols) {
+-    return PdbBuilder(image, layout, objects, symbols).build();
++             const SymbolTable&amp; symbols, Diagnostics&amp; diagnostics) {
++    return PdbBuilder(image, layout, objects, symbols, diagnostics).build();
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p><code>add_globals</code>は、関数の名前から探すための表です。デバッガーで「<code>show</code>で止める」と指定したときに使われます。</p>
+
+<p class="file">src/minilink_core/pdb_format.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pdb_format.h">
+@@ -143,4 +143,14 @@ inline constexpr std::size_t kPublicSymbolSize = 14;
+ inline constexpr std::uint16_t kSymbolPublic = 0x110E;
+ inline constexpr std::uint32_t kPublicFunction = 2;
+ 
++// モジュールの中にある、関数のレコードへの参照。この後ろに名前が続く。
++struct ProcRef {
++    std::uint16_t length;
++    std::uint16_t kind;  // cv::kProcRef か cv::kLocalProcRef
++    std::uint32_t name_sum;
++    std::uint32_t symbol_offset;
++    std::uint16_t module_number;  // 1から始まる
++};
++inline constexpr std::size_t kProcRefSize = 14;
++
+ }  // namespace minilink::pdb</pre>
+
+<p>モジュールごとにストリームを作るので、数が増えます。番号は16ビットなので、超えればエラーにします。</p>
+
+<p class="file">src/minilink_core/msf.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/msf.cpp">
+@@ -86,6 +86,7 @@ private:
+ 
+ std::expected&lt;std::vector&lt;std::byte&gt;, std::string&gt; write_msf(
+     const std::vector&lt;std::vector&lt;std::byte&gt;&gt;&amp; streams) {
++    if (streams.size() &gt; UINT16_MAX) return std::unexpected("the PDB has too many streams");
+     MsfWriter writer;
+     std::vector&lt;std::byte&gt; directory;
+     append(directory, static_cast&lt;std::uint32_t&gt;(streams.size()));</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -147,9 +147,10 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+                                                                      describe(written.error())));
+         }
+     };
+-    timer.start("write files");
+     if (options.debug) {
+-        Pdb pdb = make_pdb(result-&gt;image, result-&gt;layout, resolver.objects(), resolver.symbols());
++        timer.start("write PDB");
++        Pdb pdb = make_pdb(result-&gt;image, result-&gt;layout, resolver.objects(), resolver.symbols(),
++                           diagnostics);
+         // 日時や乱数を使わず、内容から決める。同じ入力なら、同じ値になる。
+         // EXEが同じでもPDBが違えば、違う値にする。
+         ContentHash hash;
+@@ -165,6 +166,7 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+                               std::format("cannot write '{}': {}", options.pdb, bytes.error()));
+         }
+     }
++    timer.start("write files");
+     write(options.output, write_image(result-&gt;image));
+     if (options.make_map) {
+         const std::string map = make_map(std::string(file_name(options.output)), result-&gt;image,</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -27,6 +27,7 @@
+     &lt;ClInclude Include="base_relocation.h" /&gt;
+     &lt;ClInclude Include="byte_reader.h" /&gt;
+     &lt;ClInclude Include="bytes.h" /&gt;
++    &lt;ClInclude Include="codeview.h" /&gt;
+     &lt;ClInclude Include="coff.h" /&gt;
+     &lt;ClCompile Include="comdat.cpp" /&gt;
+     &lt;ClInclude Include="comdat.h" /&gt;
+@@ -38,6 +39,8 @@
+     &lt;ClInclude Include="content_hash.h" /&gt;
+     &lt;ClCompile Include="debug_directory.cpp" /&gt;
+     &lt;ClInclude Include="debug_directory.h" /&gt;
++    &lt;ClCompile Include="debug_info.cpp" /&gt;
++    &lt;ClInclude Include="debug_info.h" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;
+     &lt;ClCompile Include="diagnostics.cpp" /&gt;
+     &lt;ClCompile Include="directive.cpp" /&gt;</pre>
+
+<h3>省いたもの</h3>
+
+<ul>
+<li>型の情報（<code>.debug$T</code>）。重複をまとめる処理は大きく、それだけで何章も必要になる。変数の値は表示できない</li>
+<li>インライン展開された関数の情報。コールスタックでは、呼び出した側の関数だけが表示される</li>
+</ul>
+
+<p>本書では、この2つは最後まで扱いません。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/debug_info_test.cpp</p>
+<pre data-src="tests/debug_info_test.cpp">
+#include "minilink_core/debug_info.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;string&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/bytes.h"
+#include "minilink_core/codeview.h"
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+using namespace std::string_literals;
+
+template &lt;typename T&gt;
+std::string le(T value) {
+    return ObjBuilder::le(value);
+}
+
+std::string record(std::uint16_t kind, const std::string&amp; body) {
+    return le(static_cast&lt;std::uint16_t&gt;(body.size() + 2)) + le(kind) + body;
+}
+
+// 型番号の欄に、0ではない値を入れておく。
+std::string proc(std::uint16_t kind, const std::string&amp; name) {
+    return record(kind, std::string(24, '\0') + le(0x1234u) + std::string(7, '\0') + name + '\0');
+}
+
+std::string part(std::uint32_t kind, std::string body) {
+    const auto size = static_cast&lt;std::uint32_t&gt;(body.size());
+    body.resize((body.size() + 3) / 4 * 4);
+    return le(kind) + le(size) + body;
+}
+
+class DebugInfoTest : public testing::Test {
+protected:
+    // 関数 f と g があり、g は出力に入らなかったことにする。
+    ModuleDebugInfo read(const std::string&amp; debug, std::vector&lt;std::uint32_t&gt; f_offsets,
+                         std::vector&lt;std::uint32_t&gt; g_offsets) {
+        ObjBuilder builder;
+        const int f = builder.add_section(".text$mn", 0x60500020, "\xC3");
+        const int g = builder.add_section(".text$mn", 0x60500020, "\xC3");
+        const int s = builder.add_section(".debug$S", 0x42100040, debug);
+        const std::pair&lt;std::uint32_t, std::vector&lt;std::uint32_t&gt;&gt; targets[] = {
+            std::pair(builder.add_symbol("f", 0, f, coff::kClassExternal), f_offsets),
+            std::pair(builder.add_symbol("g", 0, g, coff::kClassExternal), g_offsets)};
+        for (const auto&amp; [symbol, offsets] : targets) {
+            for (const std::uint32_t offset : offsets) {
+                builder.add_relocation(s, offset, symbol, coff::kRelSecRel);
+                builder.add_relocation(s, offset + 4, symbol, coff::kRelSection);
+            }
+        }
+        Diagnostics diagnostics;
+        const ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
+        return read_debug_info(
+            object, {{.rva = 0x2010, .offset = 0x10, .section_number = 2}, {}, {}}, strings);
+    }
+
+    static std::uint32_t u32(const std::vector&lt;std::byte&gt;&amp; bytes, std::size_t offset) {
+        return load_le&lt;std::uint32_t&gt;(bytes, offset);
+    }
+
+    DebugStrings strings;
+};
+
+TEST_F(DebugInfoTest, KeepsOnlyPlacedFunctions) {
+    const std::string f = proc(cv::kGlobalProcId, "f");
+    const std::string g = proc(cv::kLocalProcId, "g");
+    const std::string end = record(cv::kProcIdEnd, "");
+    // f の中のブロックは残さない。その終わりを、f の終わりと間違えないこと。
+    const std::string nested = record(cv::kBlock, std::string(17, '\0')) + record(cv::kEnd, "");
+    const std::string first = f + nested + end;
+    const std::string debug = le(cv::kSignature) + part(cv::kSymbols, first + g + end);
+    const auto f_at = static_cast&lt;std::uint32_t&gt;(12 + 32);
+    const auto info = read(debug, {f_at}, {f_at + static_cast&lt;std::uint32_t&gt;(first.size())});
+
+    EXPECT_FALSE(info.malformed);
+    ASSERT_EQ(info.functions.size(), 1u);
+    EXPECT_EQ(info.functions[0].name, "f");
+    EXPECT_TRUE(info.functions[0].is_global);
+    const std::size_t at = info.functions[0].offset;
+    EXPECT_EQ(at, 4u);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(info.symbols, at + 2), cv::kGlobalProc);
+    EXPECT_EQ(u32(info.symbols, at + cv::kProcType), 0u);
+    EXPECT_EQ(u32(info.symbols, at + 32), 0x10u);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(info.symbols, at + cv::kProcSection), 2);
+    const std::uint32_t end_at = u32(info.symbols, at + cv::kProcEnd);
+    EXPECT_EQ(end_at % 4, 0u);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(info.symbols, end_at + 2), cv::kEnd);
+    EXPECT_EQ(info.symbols.size(), end_at + 4);
+}
+
+TEST_F(DebugInfoTest, RewritesFileNames) {
+    strings.add("other.cpp");
+    const std::string lines = le(0u) + le(std::uint16_t{0}) + le(std::uint16_t{0}) + le(1u) +
+                              le(0u) + le(1u) + le(20u) + le(0u) + le(5u);
+    const std::string files = le(1u) + "\x01\x01\xAA"s + "\0"s + le(7u) + "\0\0\0\0"s;
+    const std::string debug = le(cv::kSignature) + part(cv::kLines, lines) +
+                              part(cv::kLines, lines) + part(cv::kFiles, files) +
+                              part(cv::kStrings, "\0a.cpp\0b.cpp\0"s);
+    const auto second = static_cast&lt;std::uint32_t&gt;(12 + lines.size() + 8);
+    const auto info = read(debug, {12}, {second});
+
+    EXPECT_FALSE(info.malformed);
+    EXPECT_EQ(info.files, (std::vector&lt;std::string&gt;{"a.cpp", "b.cpp"}));
+    // f の行番号と、ファイルの表。
+    ASSERT_EQ(info.lines.size(), 8 + lines.size() + 8 + files.size());
+    EXPECT_EQ(u32(info.lines, 8), 0x10u);
+    const std::size_t files_at = 8 + lines.size() + 8;
+    EXPECT_EQ(u32(info.lines, files_at), strings.add("a.cpp"));
+    EXPECT_EQ(u32(info.lines, files_at + 8), strings.add("b.cpp"));
+}
+
+TEST_F(DebugInfoTest, RejectsBrokenData) {
+    const std::string end = record(cv::kEnd, "");
+    const std::string bad[] = {
+        "x",
+        le(3u),
+        le(cv::kSignature) + le(cv::kSymbols),
+        le(cv::kSignature) + le(cv::kSymbols) + le(0xFFFFFFF0u),
+        le(cv::kSignature) + part(cv::kSymbols, end),
+        le(cv::kSignature) + part(cv::kSymbols, le(std::uint16_t{0}) + le(cv::kEnd)),
+        le(cv::kSignature) + part(cv::kSymbols, proc(cv::kGlobalProc, "f")),
+        le(cv::kSignature) + part(cv::kLines, "short")};
+    for (const std::string&amp; debug : bad) {
+        EXPECT_TRUE(read(debug, {}, {}).malformed) &lt;&lt; testing::PrintToString(debug);
+    }
+}
+
+TEST(DebugStrings, SharesSameText) {
+    DebugStrings strings;
+    const std::uint32_t a = strings.add("a.cpp");
+    EXPECT_EQ(strings.add(""), 0u);
+    EXPECT_NE(strings.add("b.cpp"), a);
+    EXPECT_EQ(strings.add("a.cpp"), a);
+    EXPECT_EQ(as_text(strings.data()), "\0a.cpp\0b.cpp\0"s);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -23,6 +23,7 @@
+     &lt;ClCompile Include="base_relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="content_hash_test.cpp" /&gt;
++    &lt;ClCompile Include="debug_info_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="export_test.cpp" /&gt;
+     &lt;ClCompile Include="icf_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 43</pre>
+
+<pre data-log="ch43#link">
+&gt; minilink stack.obj /DEBUG
+[exit code: 0]</pre>
+
+<pre data-log="ch43#run">
+&gt; .\stack.exe
+0&gt; build\samples\ch43\stack.cpp(5): stack!show+0x1B
+1&gt; build\samples\ch43\stack.cpp(10): stack!inner+0x14
+2&gt; build\samples\ch43\stack.cpp(12): stack!inner+0x24
+3&gt; build\samples\ch43\stack.cpp(17): stack!main+0xE
+4&gt; F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl(288): stack!__scrt_common_main_seh+0x10F
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<p><code>show</code>の名前と、行番号が出ました。5行目は<code>std::stacktrace::current()</code>を呼んだ行です。<code>main</code>を呼んだCランタイムの関数も、正しい名前になりました。</p>
+
+<p><code>link.exe</code>の結果と比べます。</p>
+
+<pre data-log="ch43#ms">
+&gt; &amp; { link /nologo /DEBUG stack.obj /OUT:ms.exe; .\ms.exe; Get-Item stack.pdb, ms.pdb | ForEach-Object { "{0,-10}{1,9} bytes" -f $_.Name, $_.Length } }
+0&gt; build\samples\ch43\stack.cpp(5): ms!show+0x1B
+1&gt; build\samples\ch43\stack.cpp(10): ms!inner+0x14
+2&gt; build\samples\ch43\stack.cpp(12): ms!inner+0x24
+3&gt; build\samples\ch43\stack.cpp(17): ms!main+0xE
+4&gt; F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl(288): ms!__scrt_common_main_seh+0x10F
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+stack.pdb   7270400 bytes
+ms.pdb     14495744 bytes
+[exit code: 0]</pre>
+
+<p>モジュールの名前（<code>stack</code>と<code>ms</code>）を除いて、同じです。</p>
+
+<p>PDBの大きさは半分です。型の情報がないからです。</p>
+
+<h3>中身を見る</h3>
+
+<pre data-log="ch43#symbols">
+&gt; &amp; { llvm-pdbutil dump -symbols -modi=0 stack.pdb | Select-Object -Skip 2 -First 16 }
+                          Symbols
+============================================================
+  Mod 0000 | `stack.obj`:
+       4 | S_OBJNAME [size = 76] sig=0, `build\samples\ch43\stack.obj`
+      80 | S_COMPILE3 [size = 60]
+           machine = intel x86-x64, Ver = Microsoft (R) Optimizing Compiler, language = c++
+           frontend = 19.52.37032.0, backend = 19.52.37032.0
+           flags = security checks | hot patchable
+     140 | S_LPROC32 [size = 44] `show`
+           parent = 0, end = 184, addr = 0003:0832, code size = 86
+           type = `&lt;no type&gt;`, debug start = 4, debug end = 81, flags = none
+     184 | S_END [size = 4]
+     188 | S_LPROC32 [size = 60] ``show'::`1'::dtor$0`
+           parent = 0, end = 248, addr = 0003:1043984, code size = 24
+           type = `&lt;no type&gt;`, debug start = 6, debug end = 18, flags = none
+     248 | S_END [size = 4]
+[exit code: 0]</pre>
+
+<p>「type = no type」が、型を省いた印です。<code>`show'::`1'::dtor$0</code>は、例外が起きたときに後始末をするコードで、コンパイラーが作った関数です。</p>
+
+<pre data-log="ch43#lines">
+&gt; &amp; { llvm-pdbutil dump -l -modi=0 stack.pdb | Select-Object -Skip 2 -First 12 }
+                           Lines
+============================================================
+Mod 0000 | `stack.obj`:
+build\samples\ch43\stack.cpp (SHA-256: 1301454BC371C1F55FEB690404168169CD6A9F6F831C564EF2AD7AD367F376E9)
+  0003:00000340-00000396, line/addr entries = 3
+     4 00000340      5 00000344      6 00000391
+
+  0003:000003A0-000003CA, line/addr entries = 6
+     8 000003A0      9 000003A8     10 000003AF     11 000003B5     12 000003B7     14 000003C5
+
+  0003:000003D0-000003E6, line/addr entries = 3
+    16 000003D0     17 000003D4     18 000003DF
+[exit code: 0]</pre>
+
+<p><code>inner</code>の<code>else</code>の行（12行目）と、関数の終わり（14行目）が、別の番地になっています。</p>
+
+<h3>デバッガー</h3>
+
+<p>デバッガーでも、名前からソースコードまでたどれます。</p>
+
+<pre data-log="ch43#cdb">
+&gt; &amp; { cdb -z stack.exe -c "x stack!show; lsa stack!show; q" | Select-String "\(void\)|^&gt;? *\d+:" }
+0:000&gt; cdb: Reading initial command 'x stack!show; lsa stack!show; q'
+00000001`4002f340 stack!show (void)
+     1: #include &lt;iostream&gt;
+     2: #include &lt;stacktrace&gt;
+     3:
+&gt;    4: static void show() {
+     5:     std::cout &lt;&lt; std::stacktrace::current() &lt;&lt; '\n';
+     6: }
+     7:
+     8: void inner(int n) {
+     9:     if (n == 0) {
+[exit code: 0]</pre>
+
+<p>行番号だけでなく、ソースコードも表示されました。PDBに入っているのは、ファイルの名前だけです。中身は、デバッガーがそのファイルを開いて読んでいます。チェックサムは、ビルドした後にソースコードが変わっていないかを調べるためのものです。</p>
+
+<h3>最適化との組み合わせ</h3>
+
+<p>第35章と第36章の機能を使っても、行番号は正しく出ます。</p>
+
+<pre data-log="ch43#opt">
+&gt; &amp; { minilink stack.obj /DEBUG /OPT:REF,ICF /OUT:opt.exe; .\opt.exe }
+0&gt; build\samples\ch43\stack.cpp(5): opt!show+0x1B
+1&gt; build\samples\ch43\stack.cpp(10): opt!inner+0x14
+2&gt; build\samples\ch43\stack.cpp(12): opt!inner+0x24
+3&gt; build\samples\ch43\stack.cpp(17): opt!main+0xE
+4&gt; F:\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl(288): opt!__scrt_common_main_seh+0x10F
+5&gt; KERNEL32!BaseThreadInitThunk+0x17
+6&gt; ntdll!RtlUserThreadStart+0x2C
+[exit code: 0]</pre>
+
+<h3>再現性と時間</h3>
+
+<pre data-log="ch43#repeat">
+&gt; &amp; { $before = (Get-FileHash stack.pdb).Hash; minilink stack.obj /DEBUG; $before -eq (Get-FileHash stack.pdb).Hash }
+True
+[exit code: 0]</pre>
+
+<pre data-log="ch43#time">
+&gt; minilink stack.obj /DEBUG /TIME
+read and parse            0.6 ms
+resolve symbols          29.1 ms
+bind references           1.4 ms
+layout                    2.7 ms
+copy sections             1.1 ms
+relocate                  1.1 ms
+finish tables             0.4 ms
+write PDB                41.9 ms
+write files               1.6 ms
+total                    79.9 ms
+[exit code: 0]</pre>
+
+<p>PDBを作る処理が、全体の半分を占めています。オブジェクトごとの処理は、互いにほとんど独立しています。並列にすれば短くできますが、本書では行いません。</p>
+
+<p>テストは累計182件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>には、<code>/DEBUG:FASTLINK</code>という方式があります。デバッグ情報をPDBに集めず、オブジェクトファイルの場所だけを書きます。リンクは速くなりますが、オブジェクトを消すとデバッグできません。</p>
+
+<p><code>clang-cl</code>と<code>lld-link</code>には、<code>/DEBUG:GHASH</code>があります。コンパイラーが型ごとのハッシュ値を<code>.debug$H</code>に入れておき、リンカーはその値で重複を見つけます。型の統合が、それほど重い処理だということです。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>静的な関数の名前と行番号は、<code>.debug$S</code>にある</li>
+<li>選ばれなかった関数の情報は除く。名前ではなく、セクションの配置で判断する</li>
+<li>ファイル名は、行番号 → ファイルの一覧 → 文字列、の順にたどる</li>
+</ul>
+
+<p>これで、第9部が終わりました。</p>
+
+<ol>
+<li><code>.debug$S</code>の関数の番地を、名前で解決した定義で埋めると、2つのオブジェクトにある<code>inline</code>関数の情報は、PDBでどうなりますか。</li>
+<li><code>F4</code>の項目を、重複をなくすために詰めると、ほかに何を書き換える必要がありますか。</li>
+<li>ソースファイルを1行増やし、ビルドし直さずにデバッガーで開きました。デバッガーは、どうすれば食い違いに気付けますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch43">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://llvm.org/docs/PDB/CodeViewSymbols.html">CodeView Symbol Records</a>（LLVM）</li>
+<li><a href="https://llvm.org/docs/PDB/ModiStream.html">The Module Information Stream</a>（LLVM）</li>
+<li><a href="https://github.com/microsoft/microsoft-pdb">microsoft-pdb</a>（Microsoft）：<code>include/cvinfo.h</code></li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/debug-generate-debug-info">/DEBUG</a>（Microsoft Learn）</li>
+</ul>
+
+<footer><a href="ch42.html">← 第42章 PDBという小さなファイルシステム</a> ／ <a href="index.html">目次</a> ／ <a href="ch44.html">第44章 壊れた入力に耐える →</a></footer>
+</body>
+</html>

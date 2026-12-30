@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第41章 EXEとPDBを結び付ける - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch40.html">← 第40章</a> ／ <a href="index.html">目次</a> ／ <a href="ch42.html">第42章 →</a></nav>
+<p class="part">第9部 デバッグ情報</p>
+<h1>第41章 EXEとPDBを結び付ける</h1>
+
+<p>ここからの3章では、デバッガーのコールスタックに、関数の名前と行番号が出るようにします。最初に、EXEとデバッグ情報のファイルを結び付けます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch41/crash.cpp</p>
+<pre data-src="samples/ch41/crash.cpp">
+#include &lt;cstdio&gt;
+
+int divide(int a, int b) {
+    return a / b;
+}
+
+int main(int argc, char**) {
+    std::printf("%d\n", divide(10, argc - 1));
+}</pre>
+
+<p>引数なしで実行すると、0で割って異常終了します。どの行で起きたかを知るには、デバッグ情報が必要です。</p>
+
+<pre data-log="ch41-before#debug">
+&gt; minilink crash.obj /DEBUG
+minilink: error ML1001: unknown option '/DEBUG'
+[exit code: 1]</pre>
+
+<p>そもそも、デバッグ情報がどこにあるのかを、EXEのどこにも書いていません。</p>
+
+<pre data-log="ch41-before#directory">
+&gt; dumpbin /nologo /headers crash.exe | Select-String "of Debug Directory"
+               0 [       0] RVA [size] of Debug Directory
+[exit code: 0]</pre>
+
+<h2>2. 仕組み</h2>
+
+<p>MSVCのデバッグ情報は、EXEとは別の<b>PDB（Program Database）</b>ファイルに入ります。EXEには、PDBのファイル名と、「確かに組になっているか」を確かめる値だけを書きます。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="デバッグディレクトリーからRSDSレコードへ">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="62" y="31" text-anchor="end">ヘッダー</text>
+  <rect class="box" x="72" y="8" width="263" height="36"/><text x="204" y="31" text-anchor="middle">データディレクトリー6番</text>
+  <text x="62" y="115" text-anchor="end">.rdata</text>
+  <rect class="hot" x="72" y="92" width="361" height="36"/><text x="252" y="115" text-anchor="middle">デバッグディレクトリー（28バイト）</text>
+  <rect class="hot" x="433" y="92" width="303" height="36"/><text x="584" y="115" text-anchor="middle">RSDS、GUID、age、crash.pdb</text>
+  <text x="62" y="199" text-anchor="end">ファイル</text>
+  <rect class="box" x="72" y="176" width="318" height="36"/><text x="231" y="199" text-anchor="middle">crash.pdb（同じGUIDを持つ）</text>
+  <path class="arrow" marker-end="url(#a1)" d="M204 44L252 89"/>
+  <text class="sub" x="236" y="70">RVA</text>
+  <path class="arrow" marker-end="url(#a1)" d="M330 92C380 60 500 60 560 89"/>
+  <text class="sub" x="450" y="60" text-anchor="middle">RVAとファイル上の位置</text>
+  <path class="arrow" marker-end="url(#a1)" d="M584 128L231 173"/>
+  <text class="sub" x="416" y="154">名前とGUID</text>
+</svg>
+<figcaption>図41-1　デバッグディレクトリーからRSDSレコードへ</figcaption>
+</figure>
+
+<p><b>デバッグディレクトリー（debug directory）</b>は、28バイトの項目の並びです。種類が2（CodeView）の項目が、<b>RSDSレコード</b>を指します。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>内容</th></tr>
+<tr><td>0</td><td>4</td><td>文字「RSDS」</td></tr>
+<tr><td>4</td><td>16</td><td>GUID</td></tr>
+<tr><td>20</td><td>4</td><td>age（PDBを更新した回数）</td></tr>
+<tr><td>24</td><td>可変</td><td>PDBのパス。最後にNUL</td></tr>
+</table></div>
+
+<p>RSDSの形は、PEの仕様書には載っていません。<code>microsoft-pdb</code>で公開されているコードと、<code>dumpbin</code>の表示から確かめられます。</p>
+
+<p>デバッガーは、書かれたパスと、EXEと同じフォルダーなどでPDBを探します。見つけたPDBのGUIDとageが、EXEのものと一致しなければ使いません。古いPDBを使うと、違う行を表示してしまうからです。</p>
+
+<h3>GUIDをどう決めるか</h3>
+
+<p><code>link.exe</code>は、リンクのたびに新しい値を作ります。minilinkは、<b>内容から計算します</b>。同じ入力なら同じ値になり、再現性が保たれます。</p>
+
+<h3>パスをどう書くか</h3>
+
+<p><code>link.exe</code>は、既定では絶対パスを書きます。作業したフォルダーの名前が、配布するEXEに残ることになります。minilinkは、<code>/PDB</code>に書かれたとおりに、または出力の名前から決めた値を、そのまま書きます。これは本書独自の判断です。フォルダーを移しても、できるEXEが変わりません。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/content_hash.h</p>
+<pre data-src="src/minilink_core/content_hash.h">
+#pragma once
+
+#include &lt;array&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+
+namespace minilink {
+
+using Guid = std::array&lt;std::byte, 16&gt;;
+
+// 内容から128ビットの値を計算する。同じ内容なら、いつも同じ値になる。
+// 違うものを見分けるための値で、改ざんを防ぐ用途には使えない。
+class ContentHash {
+public:
+    void add(std::span&lt;const std::byte&gt; bytes);
+    Guid finish() const;
+
+private:
+    std::uint64_t a_ = 0xCBF29CE484222325;
+    std::uint64_t b_ = 0x9E3779B97F4A7C15;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/content_hash.cpp</p>
+<pre data-src="src/minilink_core/content_hash.cpp">
+#include "minilink_core/content_hash.h"
+
+#include &lt;algorithm&gt;
+#include &lt;bit&gt;
+#include &lt;cstring&gt;
+
+namespace minilink {
+namespace {
+
+// 1つの値を混ぜる。掛け算は上の桁へ、右シフトは下の桁へ、違いを広げる。
+std::uint64_t mix(std::uint64_t hash, std::uint64_t value, std::uint64_t factor) {
+    hash = (hash ^ value) * factor;
+    return hash ^ (hash &gt;&gt; 32);
+}
+
+}  // namespace
+
+void ContentHash::add(std::span&lt;const std::byte&gt; bytes) {
+    // 長さも混ぜる。「ab」「c」と「a」「bc」を区別するため。
+    std::uint64_t value = bytes.size();
+    for (std::size_t i = 0;; i += sizeof(value)) {
+        a_ = mix(a_, value, 0x100000001B3);
+        b_ = mix(b_, std::rotl(value, 32), 0xFF51AFD7ED558CCD);
+        if (i &gt;= bytes.size()) return;
+        value = 0;
+        std::memcpy(&amp;value, bytes.data() + i, std::min(sizeof(value), bytes.size() - i));
+    }
+}
+
+Guid ContentHash::finish() const {
+    return std::bit_cast&lt;Guid&gt;(
+        std::array{mix(a_, b_, 0xFF51AFD7ED558CCD), mix(b_, a_, 0xC4CEB9FE1A85EC53)});
+}
+
+}  // namespace minilink</pre>
+
+<p>2つの値を並行して計算し、最後に混ぜます。この計算は、違うものを見分けられれば十分です。わざと同じ値になる内容を作ることを防ぐ力はありません。</p>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -21,12 +21,36 @@ struct DataDirectory {
+     std::uint32_t size;
+ };
+ 
++// デバッグディレクトリーの1項目。
++struct DebugDirectory {
++    std::uint32_t characteristics;
++    std::uint32_t time_date_stamp;
++    std::uint16_t major_version;
++    std::uint16_t minor_version;
++    std::uint32_t type;
++    std::uint32_t size_of_data;
++    std::uint32_t address_of_raw_data;  // RVA
++    std::uint32_t pointer_to_raw_data;  // ファイルの先頭からの距離
++};
++static_assert(sizeof(DebugDirectory) == 28);
++
++inline constexpr std::uint32_t kDebugTypeCodeView = 2;
++
++// type が CodeView のときのデータ。この後ろに、PDBのパスがUTF-8で続く。
++struct CodeViewRecord {
++    char signature[4];  // "RSDS"
++    std::byte guid[16];
++    std::uint32_t age;
++};
++static_assert(sizeof(CodeViewRecord) == 24);
++
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
+ inline constexpr std::size_t kDirectoryExport = 0;
+ inline constexpr std::size_t kDirectoryResource = 2;
+ inline constexpr std::size_t kDirectoryException = 3;
+ inline constexpr std::size_t kDirectoryBaseRelocation = 5;
++inline constexpr std::size_t kDirectoryDebug = 6;
+ inline constexpr std::size_t kDirectoryTls = 9;
+ inline constexpr std::size_t kDirectoryLoadConfig = 10;
+ inline constexpr std::size_t kDirectoryImportAddressTable = 12;</pre>
+
+<p class="file">src/minilink_core/debug_directory.h</p>
+<pre data-src="src/minilink_core/debug_directory.h">
+#pragma once
+
+#include &lt;memory&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/content_hash.h"
+#include "minilink_core/image.h"
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// デバッグディレクトリーと、PDBの名前を書いたRSDSレコードを持つオブジェクトを作る。
+std::unique_ptr&lt;ObjectFile&gt; make_debug_directory(std::string_view pdb_path);
+
+// 上のオブジェクトを配置した後に呼び、データディレクトリーとファイル上の位置を設定する。
+void set_debug_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image&amp; image);
+
+// EXEとPDBの組を表す値を、RSDSレコードに書く。
+void set_pdb_guid(Image&amp; image, const Guid&amp; guid);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/debug_directory.cpp</p>
+<pre data-src="src/minilink_core/debug_directory.cpp">
+#include "minilink_core/debug_directory.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/bytes.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/pe.h"
+#include "minilink_core/synthetic.h"
+
+namespace minilink {
+namespace {
+
+constexpr const char* kSymbol = "__minilink_debug_directory";
+constexpr std::uint32_t kRecordOffset = sizeof(pe::DebugDirectory);  // RSDSレコードの位置
+
+}  // namespace
+
+std::unique_ptr&lt;ObjectFile&gt; make_debug_directory(std::string_view pdb_path) {
+    std::vector&lt;std::byte&gt; data;
+    append(data, pe::DebugDirectory{.type = pe::kDebugTypeCodeView,
+                                    .size_of_data = static_cast&lt;std::uint32_t&gt;(
+                                        sizeof(pe::CodeViewRecord) + pdb_path.size() + 1)});
+    append(data, pe::CodeViewRecord{.signature = {'R', 'S', 'D', 'S'}, .age = 1});
+    append_string(data, pdb_path);
+
+    SyntheticObject object("minilink debug directory");
+    const int section = object.add_section(
+        ".rdata$debug", coff::kSectionInitializedData | coff::kSectionRead | alignment_flag(4),
+        std::move(data));
+    object.add_symbol(kSymbol, section, 0);
+    const std::uint32_t record =
+        object.add_symbol("RSDS", section, kRecordOffset, coff::kClassStatic);
+    object.add_relocation(section, offsetof(pe::DebugDirectory, address_of_raw_data), record,
+                          coff::kRelAddr32Nb);
+    return object.finish();
+}
+
+void set_debug_directory(const SymbolTable&amp; symbols, const Layout&amp; layout, Image&amp; image) {
+    const Definition* definition = symbols.find(kSymbol);
+    if (!definition) return;
+    const Placement&amp; placement =
+        layout.placements[definition-&gt;object_index][definition-&gt;symbol-&gt;section_number - 1];
+    image.directories[pe::kDirectoryDebug] = {.rva = placement.rva,
+                                              .size = sizeof(pe::DebugDirectory)};
+    // デバッガーは、イメージを読み込まずに、ファイルから直接読むことがある。
+    const std::size_t index = placement.section_number - 1u;
+    store_le(std::span(image.sections[index].data),
+             placement.offset + offsetof(pe::DebugDirectory, pointer_to_raw_data),
+             section_file_offset(image, index) + placement.offset + kRecordOffset);
+}
+
+void set_pdb_guid(Image&amp; image, const Guid&amp; guid) {
+    const std::uint32_t rva = image.directories[pe::kDirectoryDebug].rva;
+    if (rva == 0) return;
+    for (ImageSection&amp; section : image.sections) {
+        if (rva &lt; section.rva || rva - section.rva &gt;= section.data.size()) continue;
+        const std::size_t offset =
+            rva - section.rva + kRecordOffset + offsetof(pe::CodeViewRecord, guid);
+        std::ranges::copy(guid, section.data.begin() + static_cast&lt;std::ptrdiff_t&gt;(offset));
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>レコードのRVAは、いつもの再配置で書けます。しかし、<b>ファイル上の位置</b>は、再配置にない種類の値です。しかも、<code>.reloc</code>まで加えてヘッダーの大きさが決まらないと、分かりません。そこで、最後に書き込みます。</p>
+
+<p class="file">src/minilink_core/image.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.h">
+@@ -41,6 +41,9 @@ std::uint32_t headers_size(std::size_t section_count);
+ // 最初のセクションを置ける位置。
+ std::uint32_t first_section_rva(std::size_t section_count);
+ 
++// sections[index] の中身を書く、ファイル上の位置。
++std::uint32_t section_file_offset(const Image&amp; image, std::size_t index);
++
+ // PE32+のバイト列を作る。
+ std::vector&lt;std::byte&gt; write_image(const Image&amp; image);
+ </pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -82,6 +82,14 @@ std::uint32_t first_section_rva(std::size_t section_count) {
+     return align32(headers_size(section_count), kSectionAlignment);
+ }
+ 
++std::uint32_t section_file_offset(const Image&amp; image, std::size_t index) {
++    std::uint32_t offset = headers_size(image.sections.size());
++    for (std::size_t i = 0; i &lt; index; ++i) {
++        offset += align32(image.sections[i].data.size(), kFileAlignment);
++    }
++    return offset;
++}
++
+ std::vector&lt;std::byte&gt; write_image(const Image&amp; image) {
+     std::vector&lt;std::byte&gt; out;
+     append(out, pe::DosHeader{.magic = {'M', 'Z'}, .pe_offset = sizeof(pe::DosHeader)});</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -11,6 +11,7 @@
+ #include "minilink_core/coff.h"
+ #include "minilink_core/comdat.h"
+ #include "minilink_core/common.h"
++#include "minilink_core/debug_directory.h"
+ #include "minilink_core/entry_point.h"
+ #include "minilink_core/export.h"
+ #include "minilink_core/gc.h"
+@@ -216,6 +217,7 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+         const std::string dll(file_name(options.output));
+         resolver.add_object(make_export_table(dll, exports));
+     }
++    if (options.debug) resolver.add_object(make_debug_directory(options.pdb));
+     const ObjectList&amp; objects = resolver.objects();
+     const SymbolTable&amp; symbols = resolver.symbols();
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+@@ -270,6 +272,7 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+     if (diagnostics.has_errors()) return std::nullopt;
+     if (image.dynamic_base) add_reloc_section(std::move(base_relocations), image, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
++    set_debug_directory(symbols, *layout, image);  // ヘッダーの大きさが決まってから
+     return LinkResult{std::move(image), std::move(*layout)};
+ }
+ </pre>
+
+<p>GUIDは、GUIDの欄が0の状態で全体を計算し、その結果を書き込みます。</p>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -10,6 +10,8 @@
+ 
+ #include "minilink_core/archive.h"
+ #include "minilink_core/command_line.h"
++#include "minilink_core/content_hash.h"
++#include "minilink_core/debug_directory.h"
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/dump.h"
+ #include "minilink_core/file_kind.h"
+@@ -41,6 +43,8 @@ constexpr const char* kHelp =
+     "  /FIXED            same as /DYNAMICBASE:NO\n"
+     "  /OPT:REF|NOREF    discard (default) or keep unreferenced functions\n"
+     "  /OPT:ICF|NOICF    merge (default) or keep identical functions\n"
++    "  /DEBUG            record which PDB file belongs to the output\n"
++    "  /PDB:file         name of the PDB file\n"
+     "  /MAP[:file]       write a map file that shows what is in the output\n"
+     "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
+     "  /DEFAULTLIB:name  search this library after the others\n"
+@@ -132,7 +136,7 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+     if (options.dump) return finish(std::move(dump), diagnostics);
+ 
+     if (diagnostics.has_errors()) return finish("", diagnostics);
+-    const std::optional&lt;LinkResult&gt; result = link_objects(resolver, options, timer, diagnostics);
++    std::optional&lt;LinkResult&gt; result = link_objects(resolver, options, timer, diagnostics);
+     if (!result) return finish(diagnostics.verbose_text(), diagnostics);
+ 
+     auto write = [&amp;](const std::string&amp; path, std::span&lt;const std::byte&gt; bytes) {
+@@ -142,6 +146,12 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+         }
+     };
+     timer.start("write files");
++    if (options.debug) {
++        // 日時や乱数を使わず、内容から決める。同じ入力なら、同じ値になる。
++        ContentHash hash;
++        hash.add(write_image(result-&gt;image));
++        set_pdb_guid(result-&gt;image, hash.finish());
++    }
+     write(options.output, write_image(result-&gt;image));
+     if (options.make_map) {
+         const std::string map = make_map(std::string(file_name(options.output)), result-&gt;image,</pre>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -24,10 +24,14 @@ struct Options {
+     std::string import_library;                // /IMPLIB。指定がなければ /OUT から決める
+     bool make_map = false;                     // /MAP
+     std::string map;                           // /MAP:file。指定がなければ /OUT から決める
++    bool debug = false;                        // /DEBUG
++    std::string pdb;                           // /PDB。指定がなければ /OUT から決める
+     std::optional&lt;std::uint64_t&gt; image_base;   // /BASE
+     bool dynamic_base = true;                  // /DYNAMICBASE。/FIXED なら false
+-    bool discard_unreferenced = true;          // /OPT:REF
+-    bool fold_identical = true;                // /OPT:ICF
++    bool discard_unreferenced = true;          // /OPT:REF。/DEBUG なら既定は false
++    bool fold_identical = true;                // /OPT:ICF。同上
++    bool ref_specified = false;                // /OPT:REF か /OPT:NOREF があったか
++    bool icf_specified = false;                // /OPT:ICF か /OPT:NOICF があったか
+     std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
+     Directives directives;                     // オブジェクトにも書ける指示
+     bool verbose = false;                      // /VERBOSE</pre>
+
+<p><code>/DEBUG</code>を付けると、<code>/OPT</code>の既定値が変わります。<code>link.exe</code>に合わせました。デバッガーから、どこからも呼ばれていない関数を呼びたいこともあり、まとめた関数は、違う名前で表示されて混乱するからです。</p>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -70,14 +70,14 @@ void parse_opt(const std::string&amp; arg, std::string_view value, Options&amp; options,
+                Diagnostics&amp; diagnostics) {
+     for (const auto part : std::views::split(value, ',')) {
+         const std::string_view word(part);
+-        if (equals_ignore_case(word, "REF")) {
+-            options.discard_unreferenced = true;
+-        } else if (equals_ignore_case(word, "NOREF")) {
+-            options.discard_unreferenced = false;
+-        } else if (equals_ignore_case(word, "ICF")) {
+-            options.fold_identical = true;
+-        } else if (equals_ignore_case(word, "NOICF")) {
+-            options.fold_identical = false;
++        const bool on = !(word.starts_with("NO") || word.starts_with("no"));
++        const std::string_view kind = word.substr(on ? 0 : 2);
++        if (equals_ignore_case(kind, "REF")) {
++            options.discard_unreferenced = on;
++            options.ref_specified = true;
++        } else if (equals_ignore_case(kind, "ICF")) {
++            options.fold_identical = on;
++            options.icf_specified = true;
+         } else {
+             diagnostics.error(DiagCode::InvalidOptionValue,
+                               std::format("option '{}' accepts REF, NOREF, ICF and NOICF", arg));
+@@ -102,6 +102,10 @@ void set_defaults(Options&amp; options) {
+         options.output.substr(0, options.output.size() - name.size()) + std::string(stem(name));
+     if (options.import_library.empty()) options.import_library = base + ".lib";
+     if (options.map.empty()) options.map = base + ".map";
++    if (options.pdb.empty()) options.pdb = base + ".pdb";
++    // デバッグ中は、使わない関数も残し、同じ関数もまとめない。
++    if (options.debug &amp;&amp; !options.ref_specified) options.discard_unreferenced = false;
++    if (options.debug &amp;&amp; !options.icf_specified) options.fold_identical = false;
+ }
+ 
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+@@ -130,6 +134,19 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+             return;
+         }
+         options.import_library = value;
++    } else if (equals_ignore_case(name, "DEBUG")) {
++        options.debug = value.empty() || equals_ignore_case(value, "FULL");
++        if (!options.debug &amp;&amp; !equals_ignore_case(value, "NONE")) {
++            diagnostics.error(DiagCode::InvalidOptionValue,
++                              std::format("option '{}' accepts FULL and NONE", arg));
++        }
++    } else if (equals_ignore_case(name, "PDB")) {
++        if (value.empty()) {
++            diagnostics.error(DiagCode::MissingOptionValue,
++                              std::format("option '{}' requires a file name", arg));
++            return;
++        }
++        options.pdb = value;
+     } else if (equals_ignore_case(name, "ENTRY")) {
+         if (value.empty()) {
+             diagnostics.error(DiagCode::MissingOptionValue,</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -34,6 +34,10 @@
+     &lt;ClCompile Include="command_line.cpp" /&gt;
+     &lt;ClCompile Include="common.cpp" /&gt;
+     &lt;ClInclude Include="common.h" /&gt;
++    &lt;ClCompile Include="content_hash.cpp" /&gt;
++    &lt;ClInclude Include="content_hash.h" /&gt;
++    &lt;ClCompile Include="debug_directory.cpp" /&gt;
++    &lt;ClInclude Include="debug_directory.h" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;
+     &lt;ClCompile Include="diagnostics.cpp" /&gt;
+     &lt;ClCompile Include="directive.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/content_hash_test.cpp</p>
+<pre data-src="tests/content_hash_test.cpp">
+#include "minilink_core/content_hash.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;set&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+namespace {
+
+Guid hash(const std::vector&lt;std::string&gt;&amp; parts) {
+    ContentHash result;
+    for (const std::string&amp; part : parts) result.add(std::as_bytes(std::span(part)));
+    return result.finish();
+}
+
+TEST(ContentHash, DependsOnEveryByteAndLength) {
+    std::set&lt;Guid&gt; values = {hash({}), hash({""}), hash({"ab", "c"}), hash({"a", "bc"})};
+    EXPECT_EQ(values.size(), 4u);
+
+    const std::string text(100, 'x');
+    values = {hash({text})};
+    for (std::size_t i = 0; i &lt; text.size(); ++i) {
+        std::string changed = text;
+        changed[i] = 'y';
+        values.insert(hash({changed}));
+        values.insert(hash({text.substr(0, i)}));
+    }
+    EXPECT_EQ(values.size(), 201u);
+    EXPECT_EQ(hash({text}), hash({text}));
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -7,6 +7,8 @@
+ 
+ #include "memory_file_system.h"
+ #include "minilink_core/byte_reader.h"
++#include "minilink_core/bytes.h"
++#include "minilink_core/debug_directory.h"
+ #include "minilink_core/map_file.h"
+ #include "obj_builder.h"
+ 
+@@ -302,6 +304,31 @@ TEST_F(LinkerTest, DiscardsUnreferencedComdats) {
+     EXPECT_EQ(text(), "123456");
+ }
+ 
++TEST_F(LinkerTest, DebugDirectoryPointsToRecord) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    options.debug = true;
++    options.pdb = "x.pdb";
++    auto image = link();
++    ASSERT_TRUE(image.has_value());
++    set_pdb_guid(*image, Guid{std::byte{0x12}, std::byte{0x34}});
++
++    const std::vector&lt;std::byte&gt; file = write_image(*image);
++    const pe::DataDirectory directory = image-&gt;directories[pe::kDirectoryDebug];
++    ASSERT_EQ(directory.size, 28u);
++    ASSERT_EQ(directory.rva, image-&gt;sections[1].rva);
++    const std::uint32_t entry = section_file_offset(*image, 1);
++    const auto rva =
++        load_le&lt;std::uint32_t&gt;(file, entry + offsetof(pe::DebugDirectory, address_of_raw_data));
++    const auto pointer =
++        load_le&lt;std::uint32_t&gt;(file, entry + offsetof(pe::DebugDirectory, pointer_to_raw_data));
++    EXPECT_EQ(rva, directory.rva + 28);
++    EXPECT_EQ(pointer, entry + 28);
++    const std::string_view record = as_text(std::span(file).subspan(pointer, 30));
++    EXPECT_EQ(record.substr(0, 6), "RSDS\x12\x34");
++    EXPECT_EQ(record.substr(24), std::string_view("x.pdb\0", 6));
++}
++
+ TEST_F(LinkerTest, IgnoresSymbolOfAbsRelocation) {
+     const int section = builder.add_section(".text$mn", kCode | coff::kSectionComdat, "code");
+     builder.add_comdat_symbol(section, coff::kSelectAny);</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -83,6 +83,25 @@ TEST_F(CommandLineTest, AcceptsTime) {
+     EXPECT_TRUE(parse({"a.obj", "/time"}).show_time);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsDebug) {
++    const Options plain = parse({"a.obj", "/OUT:bin\\x.exe"});
++    EXPECT_FALSE(plain.debug);
++    EXPECT_EQ(plain.pdb, "bin\\x.pdb");
++    const Options debug = parse({"a.obj", "/debug", "/PDB:y.pdb"});
++    EXPECT_TRUE(debug.debug);
++    EXPECT_EQ(debug.pdb, "y.pdb");
++    EXPECT_FALSE(debug.discard_unreferenced);
++    EXPECT_FALSE(debug.fold_identical);
++    // 順序にかかわらず、明示した指定を優先する。
++    const Options optimized = parse({"a.obj", "/opt:ref", "/DEBUG:FULL"});
++    EXPECT_TRUE(optimized.discard_unreferenced);
++    EXPECT_FALSE(optimized.fold_identical);
++    EXPECT_FALSE(parse({"a.obj", "/DEBUG", "/DEBUG:NONE"}).debug);
++    EXPECT_FALSE(diagnostics.has_errors());
++    parse({"a.obj", "/DEBUG:FASTLINK"});
++    EXPECT_TRUE(diagnostics.has_errors());
++}
++
+ TEST_F(CommandLineTest, AcceptsThreads) {
+     EXPECT_EQ(parse({"a.obj"}).threads, 0u);
+     EXPECT_EQ(parse({"a.obj", "/threads:12"}).threads, 12u);</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -22,6 +22,7 @@
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="base_relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
++    &lt;ClCompile Include="content_hash_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="export_test.cpp" /&gt;
+     &lt;ClCompile Include="icf_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 41</pre>
+
+<pre data-log="ch41#link">
+&gt; minilink crash.obj /DEBUG /OUT:crash.exe
+[exit code: 0]</pre>
+
+<pre data-log="ch41#run">
+&gt; .\crash.exe 1 2
+5
+[exit code: 0]</pre>
+
+<pre data-log="ch41#headers">
+&gt; &amp; { dumpbin /nologo /headers crash.exe | Select-String "Debug Directory|Time Type|RSDS" }
+           78E80 [      1C] RVA [size] of Debug Directory
+        Time Type        Size      RVA  Pointer
+    00000000 cv            22 00078E9C    7749C    Format: RSDS, {BC36A39B-304B-6548-A5C7-6FC595994FC9}, 1, crash.pdb
+[exit code: 0]</pre>
+
+<p><code>dumpbin</code>が、PDBの名前とGUIDを読み取りました。<code>link.exe</code>では次のようになります。</p>
+
+<pre data-log="ch41#ms">
+&gt; &amp; { link /nologo /DEBUG crash.obj /OUT:ms.exe; dumpbin /nologo /headers ms.exe | Select-String "RSDS" }
+    6B34AE0C cv            59 000A1EAC    A0EAC    Format: RSDS, {05844CA1-430A-425A-B45F-AB5D8242BC63}, 1, build\samples\ch41\ms.pdb
+[exit code: 0]</pre>
+
+<p><code>dumpbin</code>の出力のうち、作業フォルダーより前の部分は、記録用のスクリプトが省いています。実際には、ドライブ名から始まる絶対パスです。</p>
+
+<p>2回ずつ作って、GUIDを比べます。</p>
+
+<pre data-log="ch41#repeat">
+&gt; &amp; { foreach ($i in 1..2) { minilink crash.obj /DEBUG /OUT:crash.exe; link /nologo /DEBUG crash.obj /OUT:ms.exe; Remove-Item ms.pdb; foreach ($f in "crash.exe", "ms.exe") { "{0,-10}{1}" -f $f, [regex]::Match((dumpbin /nologo /headers $f), "RSDS, \{[^}]+\}").Value } } }
+crash.exe RSDS, {BC36A39B-304B-6548-A5C7-6FC595994FC9}
+ms.exe    RSDS, {05844CA1-430A-425A-B45F-AB5D8242BC63}
+LINK : program database build\samples\ch41\ms.pdb missing; performing full link
+crash.exe RSDS, {BC36A39B-304B-6548-A5C7-6FC595994FC9}
+ms.exe    RSDS, {581945A9-2106-4FC9-B6E0-F25943F86628}
+[exit code: 0]</pre>
+
+<p>minilinkのGUIDは変わりません。<code>link.exe</code>のほうは、毎回違います。</p>
+
+<p><code>/DEBUG</code>だけを付けると、EXEが大きくなります。</p>
+
+<pre data-log="ch41#size">
+&gt; &amp; { minilink crash.obj /OUT:none.exe; minilink crash.obj /DEBUG /OPT:REF,ICF /OUT:opt.exe; Get-Item none.exe, crash.exe, opt.exe | ForEach-Object { "{0,-10}{1,8} bytes" -f $_.Name, $_.Length } }
+none.exe    142336 bytes
+crash.exe   546816 bytes
+opt.exe     142336 bytes
+[exit code: 0]</pre>
+
+<p>デバッグ情報はEXEに入りません。大きくなった理由は、<code>/OPT:NOREF</code>と<code>/OPT:NOICF</code>になったことです。製品にするときは、<code>/DEBUG /OPT:REF,ICF</code>と両方を書けば、大きさをほとんど変えずにPDBを作れます。</p>
+
+<p>最後に、指している先のファイルです。</p>
+
+<pre data-log="ch41#pdb">
+&gt; &amp; { Test-Path crash.pdb }
+False
+[exit code: 0]</pre>
+
+<p>まだありません。次の章で作ります。</p>
+
+<p>テストは累計173件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>は、ほかの種類の項目も書きます。この入力では、<code>feat</code>（使った機能の数）がありました。パスは、<code>/PDBALTPATH</code>で変えられます。</p>
+
+<p>LLDは、<code>/Brepro</code>を付けると、GUIDを内容のハッシュ値から決めます。</p>
+
+<p>デバッグディレクトリーの日時の欄は、minilinkでは0です。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>EXEには、PDBの名前とGUIDだけが入る</li>
+<li>GUIDを内容から決めれば、再現性を保てる</li>
+<li><code>/DEBUG</code>は、EXEの最適化の既定値も変える</li>
+</ul>
+
+<ol>
+<li>コメントを1行増やしただけのソースから、EXEとPDBを作り直しました。機械語は変わりません。この章の計算方法では、GUIDはどうなりますか。何が困りますか。</li>
+<li>ファイル上の位置（<code>pointer_to_raw_data</code>）が必要なのは、どんな場面ですか。</li>
+<li>ほかの人から受け取ったEXEに、作者のフォルダー名が入っていました。どこにある可能性がありますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch41">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .debug Section」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/debug-generate-debug-info">/DEBUG (Generate Debug Info)</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/pdbaltpath-use-alternate-pdb-path">/PDBALTPATH (Use Alternate PDB Path)</a>（Microsoft）</li>
+<li><a href="https://github.com/microsoft/microsoft-pdb">microsoft-pdb</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch40.html">← 第40章 並列化と再現性</a> ／ <a href="index.html">目次</a> ／ <a href="ch42.html">第42章 PDBという小さなファイルシステム →</a></footer>
+</body>
+</html>

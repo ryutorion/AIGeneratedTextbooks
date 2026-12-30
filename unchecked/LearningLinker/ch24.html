@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第24章 別名と強制参照 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch23.html">← 第23章</a> ／ <a href="index.html">目次</a> ／ <a href="ch25.html">第25章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第24章 別名と強制参照</h1>
+
+<p>前章の最後に、<code>__vcrt_initialize</code>などの12個の未定義シンボルが残りました。どのライブラリを探しても、定義はありません。CRTは「なければ代わりを使う」という指示を添えて、わざとそうしています。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>同じ仕組みを、小さなプログラムで試します。</p>
+
+<p class="file">samples/ch24/hook.cpp</p>
+<pre data-src="samples/ch24/hook.cpp">
+// hook の定義がどこにもなければ、代わりに default_hook を使う。
+#pragma comment(linker, "/ALTERNATENAME:hook=default_hook")
+
+extern "C" int hook();
+extern "C" int default_hook() {
+    return 42;
+}
+
+extern "C" int entry() {
+    return hook();
+}</pre>
+
+<p><code>hook</code>の定義はありません。それでも、<code>link.exe</code>ではリンクでき、42が返ります。</p>
+
+<pre data-log="ch24-before#link">
+&gt; minilink hook.obj /ENTRY:entry
+minilink: warning ML2007: hook.obj: ignored unsupported directive '/ALTERNATENAME:hook=default_hook'
+minilink: error ML3004: undefined symbol 'hook'
+    referenced by hook.obj in 'entry'
+[exit code: 1]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3><code>/ALTERNATENAME</code>：なければ代わりを使う</h3>
+
+<p><code>/ALTERNATENAME:hook=default_hook</code>は、「<code>hook</code>の定義がどこにもなければ、<code>default_hook</code>の定義を使う」という指示です。</p>
+
+<p>これを使うと、<b>差し替えられる既定の実装</b>を作れます。利用者が<code>hook</code>を定義すればそちらが、しなければ既定の実装が使われます。</p>
+
+<p>CRTの起動処理は、この方法でDLL版と静的版の違いを吸収しています。<code>utility.obj</code>は<code>__vcrt_initialize</code>を呼びますが、<code>/MD</code>では初期化をDLL自身が行うので、することがありません。そこで、<code>MSVCRT.lib</code>には何もしない関数<code>__scrt_stub_for_acrt_initialize</code>が入っていて、代わりに使うように指示されています。</p>
+
+<p>大切なのは順番です。</p>
+
+<ol>
+<li>まず、オブジェクトとライブラリをすべて探す</li>
+<li>それでも見つからなければ、代わりの名前を使う</li>
+<li>代わりの名前も未定義なら、ライブラリから取り込む</li>
+</ol>
+
+<p>先に代わりを使ってしまうと、ライブラリに本物があるのに気付けません。</p>
+
+<h3><code>/INCLUDE</code>：参照されなくても取り込む</h3>
+
+<p><code>/INCLUDE:hook</code>は、「<code>hook</code>が必要だ」とリンカーに伝える指示です。ライブラリの中のメンバーは、参照されなければ取り込まれません（第20章）。しかし、グローバルコンストラクターで自分を登録するような部品は、どこからも名前で参照されません。そのようなメンバーを、<code>/INCLUDE</code>で取り込ませます。</p>
+
+<p><code>/INCLUDE</code>の実体は、「未定義シンボルを1つ加える」だけです。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/directive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.h">
+@@ -9,11 +9,19 @@
+ 
+ namespace minilink {
+ 
++// name の定義がどこにもないとき、substitute を代わりに使う。
++struct AlternateName {
++    std::string name;
++    std::string substitute;
++};
++
+ // コマンドラインにも、オブジェクトの .drectve セクションにも書ける指示。
+ struct Directives {
+     std::vector&lt;std::string&gt; default_libraries;     // /DEFAULTLIB
+     std::vector&lt;std::string&gt; no_default_libraries;  // /NODEFAULTLIB:name
+     bool no_default_library = false;                // /NODEFAULTLIB
++    std::vector&lt;AlternateName&gt; alternate_names;     // /ALTERNATENAME:name=substitute
++    std::vector&lt;std::string&gt; includes;              // /INCLUDE
+ };
+ 
+ // 1つの指示を解釈し、directives に加える。知らない指示なら false を返す。</pre>
+
+<p class="file">src/minilink_core/directive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.cpp">
+@@ -24,6 +24,17 @@ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp;
+         } else {
+             directives.no_default_libraries.push_back(library_name(value));
+         }
++    } else if (equals_ignore_case(name, "ALTERNATENAME")) {
++        const std::size_t equal = value.find('=');
++        if (equal == std::string_view::npos || equal == 0 || equal + 1 == value.size()) {
++            diagnostics.error(DiagCode::InvalidOptionValue,
++                              std::format("option '{}' requires name=substitute", arg));
++            return true;
++        }
++        directives.alternate_names.push_back(
++            {std::string(value.substr(0, equal)), std::string(value.substr(equal + 1))});
++    } else if (equals_ignore_case(name, "INCLUDE")) {
++        if (require_value("a symbol name")) directives.includes.emplace_back(value);
+     } else {
+         return false;
+     }</pre>
+
+<p>シンボル表には「別名」の機能を加えます。</p>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -27,6 +27,9 @@ public:
+     // 名前とシンボルは object の中を指すので、object は表より長く残しておく。
+     void add_object(std::size_t object_index, ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+ 
++    // name の定義がないときは、target の定義を使う。どちらの文字列も、表より長く残しておく。
++    void add_alias(std::string_view name, std::string_view target);
++
+     // 見つからなければ nullptr。
+     const Definition* find(std::string_view name) const;
+ 
+@@ -36,6 +39,7 @@ public:
+ private:
+     ComdatSelector comdats_;
+     std::map&lt;std::string_view, Definition&gt; definitions_;
++    std::map&lt;std::string_view, std::string_view&gt; aliases_;
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -63,9 +63,19 @@ std::vector&lt;const Symbol*&gt; SymbolTable::commons() const {
+     return result;
+ }
+ 
++void SymbolTable::add_alias(std::string_view name, std::string_view target) {
++    aliases_.try_emplace(name, target);
++}
++
+ const Definition* SymbolTable::find(std::string_view name) const {
+-    const auto it = definitions_.find(name);
+-    return it != definitions_.end() ? &amp;it-&gt;second : nullptr;
++    // 別名が輪になっていても止まるように、たどる回数を限る。
++    for (std::size_t step = 0; step &lt;= aliases_.size(); ++step) {
++        if (const auto it = definitions_.find(name); it != definitions_.end()) return &amp;it-&gt;second;
++        const auto alias = aliases_.find(name);
++        if (alias == aliases_.end()) return nullptr;
++        name = alias-&gt;second;
++    }
++    return nullptr;
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p><code>find</code>は、普通の定義を先に見て、なければ別名をたどります。代わりの名前にも、さらに代わりが指定されていることがあります。<code>a=b</code>と<code>b=a</code>のように輪になっていても止まるように、回数に上限を設けました。</p>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -2,6 +2,8 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;deque&gt;
++#include &lt;functional&gt;
++#include &lt;map&gt;
+ #include &lt;memory&gt;
+ #include &lt;set&gt;
+ #include &lt;string&gt;
+@@ -49,13 +51,15 @@ private:
+     };
+     // まだ定義が見つかっていない参照。
+     struct Reference {
+-        const Symbol* symbol;
++        std::string_view name;
+         const ObjectFile* object;
+         std::size_t first_library;  // 最初に探すライブラリの番号
+     };
+ 
+     void add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library);
+-    void apply_directives(const Directives&amp; directives);
++    void apply_directives(const Directives&amp; directives, const std::string&amp; source);
++    void load_pending();
++    bool use_alternate_names();             // 新しく探すものがあれば true
+     bool open_default_libraries();          // 新しく開いたものがあれば true
+     bool load(const Reference&amp; reference);  // 見つからなければ false
+ 
+@@ -66,8 +70,9 @@ private:
+     std::vector&lt;Library&gt; libraries_;
+     std::vector&lt;std::string&gt; dlls_;  // 取り込んだ順。添字がDLLの番号になる
+     SymbolTable symbols_;
+-    std::deque&lt;Reference&gt; pending_;               // 見つけた順に処理する
+-    std::vector&lt;Reference&gt; unresolved_;           // 開いたライブラリの中になかったもの
++    std::deque&lt;Reference&gt; pending_;      // 見つけた順に処理する
++    std::vector&lt;Reference&gt; unresolved_;  // 開いたライブラリの中になかったもの
++    std::map&lt;std::string, std::string, std::less&lt;&gt;&gt; alternate_names_;
+     std::vector&lt;std::string&gt; default_libraries_;  // 指定された順
+     std::size_t opened_default_libraries_ = 0;    // このうち、開き終えた数
+     std::set&lt;std::string&gt; unknown_directives_;    // 警告済みのもの</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -31,7 +31,6 @@ void Resolver::require(const std::string&amp; name, const std::string&amp; requester) {
+ 
+ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library) {
+     const ObjectDirectives embedded = read_directives(*object, diagnostics_);
+-    apply_directives(embedded.directives);
+     for (const std::string&amp; arg : embedded.unknown) {
+         std::string name(split_option(arg).name);
+         std::ranges::transform(name, name.begin(), to_upper_ascii);
+@@ -45,13 +44,18 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+     for (const Symbol&amp; symbol : object-&gt;symbols) {
+         if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number == 0 &amp;&amp;
+             symbol.value == 0) {
+-            pending_.push_back({&amp;symbol, object.get(), first_library});
++            pending_.push_back({symbol.name, object.get(), first_library});
+         }
+     }
+     objects_.push_back(std::move(object));
++    apply_directives(embedded.directives, objects_.back()-&gt;path);
+ }
+ 
+-void Resolver::apply_directives(const Directives&amp; directives) {
++void Resolver::apply_directives(const Directives&amp; directives, const std::string&amp; source) {
++    for (const AlternateName&amp; alternate : directives.alternate_names) {
++        alternate_names_.try_emplace(alternate.name, alternate.substitute);
++    }
++    for (const std::string&amp; name : directives.includes) require(name, "/INCLUDE in " + source);
+     for (const std::string&amp; name : directives.default_libraries) {
+         const auto same = [&amp;](const std::string&amp; other) { return equals_ignore_case(name, other); };
+         if (options_.directives.no_default_library ||
+@@ -82,12 +86,37 @@ bool Resolver::open_default_libraries() {
+ }
+ 
+ void Resolver::load_members() {
+-    apply_directives(options_.directives);
++    apply_directives(options_.directives, "the command line");
+     open_default_libraries();
++    do {
++        load_pending();
++    } while (use_alternate_names());
++}
++
++// 代わりの名前を使うのは、すべてのライブラリを探しても見つからなかったときだけ。
++bool Resolver::use_alternate_names() {
++    bool added = false;
++    for (const Reference&amp; reference : std::exchange(unresolved_, {})) {
++        if (symbols_.find(reference.name)) continue;
++        const auto it = alternate_names_.find(reference.name);
++        if (it == alternate_names_.end()) {
++            unresolved_.push_back(reference);  // 後から指示が見つかることがある
++            continue;
++        }
++        diagnostics_.verbose(
++            [&amp;] { return std::format("using '{}' for '{}'", it-&gt;second, it-&gt;first); });
++        symbols_.add_alias(it-&gt;first, it-&gt;second);
++        pending_.push_back({it-&gt;second, reference.object, reference.first_library});
++        added = true;
++    }
++    return added;
++}
++
++void Resolver::load_pending() {
+     while (!pending_.empty()) {
+         const Reference reference = pending_.front();
+         pending_.pop_front();
+-        if (!symbols_.find(reference.symbol-&gt;name) &amp;&amp; !load(reference)) {
++        if (!symbols_.find(reference.name) &amp;&amp; !load(reference)) {
+             unresolved_.push_back(reference);
+         }
+         // 取り込んだメンバーが、新しい既定のライブラリを指定していることがある。
+@@ -101,7 +130,7 @@ bool Resolver::load(const Reference&amp; reference) {
+     for (std::size_t i = 0; i &lt; libraries_.size(); ++i) {
+         const std::size_t number = (reference.first_library + i) % libraries_.size();
+         Library&amp; library = libraries_[number];
+-        const ArchiveSymbol* found = library.archive-&gt;find(reference.symbol-&gt;name);
++        const ArchiveSymbol* found = library.archive-&gt;find(reference.name);
+         if (!found || library.loaded[found-&gt;member_index]) continue;
+         library.loaded[found-&gt;member_index] = true;
+ 
+@@ -112,8 +141,7 @@ bool Resolver::load(const Reference&amp; reference) {
+                         std::string_view(member.name).substr(member.name.find_last_of("/\\") + 1));
+         diagnostics_.verbose([&amp;] {
+             return std::format("loaded {}\n    for {}\n    referenced by {}", path,
+-                               diagnostics_.display_name(reference.symbol-&gt;name),
+-                               reference.object-&gt;path);
++                               diagnostics_.display_name(reference.name), reference.object-&gt;path);
+         });
+         if (identify_file(member.data) == FileKind::ShortImport) {
+             if (auto import = parse_import(path, member.data, diagnostics_)) {</pre>
+
+<p><code>load_members</code>は、「待ち行列が空になるまで取り込む」と「代わりの名前を使う」を、変化がなくなるまで交互に行います。</p>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -29,6 +29,9 @@ constexpr const char* kHelp =
+     "  /DEFAULTLIB:name  search this library after the others\n"
+     "  /NODEFAULTLIB[:name]\n"
+     "                    ignore default libraries\n"
++    "  /INCLUDE:symbol   load the library member that defines this symbol\n"
++    "  /ALTERNATENAME:name=substitute\n"
++    "                    use the substitute if the name is not defined\n"
+     "  /DUMP             print the contents of object files\n"
+     "  /VERBOSE          show which library members are loaded and why\n"
+     "  /NOLOGO           accepted for compatibility\n"</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/symbol_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/symbol_table_test.cpp">
+@@ -101,5 +101,29 @@ TEST(SymbolTable, LargestComdatReplacesDefinition) {
+     EXPECT_EQ(table.find("table")-&gt;object_index, 1u);
+ }
+ 
++TEST(SymbolTable, AliasIsUsedOnlyWithoutDefinition) {
++    auto make_object = [](const char* name) {
++        ObjBuilder builder;
++        const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++        builder.add_symbol(name, 0, text, coff::kClassExternal);
++        Diagnostics diagnostics;
++        return parse_object("a.obj", builder.build(), diagnostics).value();
++    };
++    ObjectFile a = make_object("a");
++    ObjectFile c = make_object("c");
++    Diagnostics diagnostics;
++    SymbolTable table;
++    table.add_alias("a", "b");
++    table.add_alias("b", "c");
++    table.add_alias("loop1", "loop2");
++    table.add_alias("loop2", "loop1");
++    EXPECT_EQ(table.find("a"), nullptr);
++    EXPECT_EQ(table.find("loop1"), nullptr);
++    table.add_object(0, c, diagnostics);
++    EXPECT_EQ(table.find("a")-&gt;symbol-&gt;name, "c");
++    table.add_object(1, a, diagnostics);
++    EXPECT_EQ(table.find("a")-&gt;symbol-&gt;name, "a");
++}
++
+ }  // namespace
+ }  // namespace minilink</pre>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -93,6 +93,22 @@ TEST_F(ResolverTest, LooksAgainInLibraryFoundLater) {
+     EXPECT_EQ(loaded(), (Names{"L.lib(a)", "D.lib(x)"}));
+ }
+ 
++TEST_F(ResolverTest, SubstituteIsLoadedOnlyIfNameIsMissing) {
++    add_library("L.lib", {{"b", {"b"}, {}}, {"c", {"c"}, {}}, {"d", {"d"}, {}}});
++    options.directives.alternate_names = {{"a", "b"}, {"c", "d"}};
++    add_object({"a", "c"});
++    EXPECT_EQ(loaded(), (Names{"L.lib(c)", "L.lib(b)"}));
++    EXPECT_EQ(resolver.symbols().find("a")-&gt;symbol-&gt;name, "b");
++    EXPECT_EQ(resolver.symbols().find("c")-&gt;symbol-&gt;name, "c");
++}
++
++TEST_F(ResolverTest, IncludeLoadsMember) {
++    add_library("L.lib", {{"a", {"a"}, {}}, {"b", {"b"}, {}}});
++    options.directives.includes = {"b"};
++    add_object({});
++    EXPECT_EQ(loaded(), (Names{"/INCLUDE in the command line", "L.lib(b)"}));
++}
++
+ TEST_F(ResolverTest, WrapsAroundToFirstLibrary) {
+     add_library("L1.lib", {{"a", {"a"}, {}}});
+     add_library("L2.lib", {{"b", {"b"}, {"a"}}});</pre>
+
+<p><code>SubstituteIsLoadedOnlyIfNameIsMissing</code>では、<code>c</code>に代わりの<code>d</code>が指定されていますが、<code>c</code>がライブラリにあるので<code>d</code>は取り込まれません。</p>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -57,6 +57,16 @@ TEST_F(CommandLineTest, AcceptsLibraryOptions) {
+     EXPECT_TRUE(parse({"a.obj", "/NODEFAULTLIB"}).directives.no_default_library);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsAlternateNameAndInclude) {
++    const Directives d = parse({"a.obj", "/alternatename:x=y=z", "/INCLUDE:w"}).directives;
++    ASSERT_EQ(d.alternate_names.size(), 1u);
++    EXPECT_EQ(d.alternate_names[0].name, "x");
++    EXPECT_EQ(d.alternate_names[0].substitute, "y=z");
++    EXPECT_EQ(d.includes, Strings{"w"});
++    parse({"a.obj", "/ALTERNATENAME:x=", "/ALTERNATENAME:=x", "/ALTERNATENAME:x", "/INCLUDE"});
++    EXPECT_EQ(diagnostics.error_count(), 4u);
++}
++
+ TEST_F(CommandLineTest, RejectsBadEntryAndSubsystem) {
+     parse({"a.obj", "/ENTRY:", "/SUBSYSTEM:NATIVE", "/SUBSYSTEM"});
+     EXPECT_EQ(codes(), (std::vector{DiagCode::MissingOptionValue, DiagCode::InvalidOptionValue,</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 24</pre>
+
+<pre data-log="ch24#default">
+&gt; minilink hook.obj /ENTRY:entry /VERBOSE; .\hook.exe
+using 'default_hook' for 'hook'
+[exit code: 42]</pre>
+
+<p>オブジェクトで<code>hook</code>を定義しても、ライブラリに入れても、そちらが優先されます。</p>
+
+<p class="file">samples/ch24/my_hook.cpp</p>
+<pre data-src="samples/ch24/my_hook.cpp">
+extern "C" int hook() {
+    return 7;
+}</pre>
+
+<pre data-log="ch24#object">
+&gt; minilink hook.obj my_hook.obj /ENTRY:entry /OUT:mine.exe; .\mine.exe
+[exit code: 7]</pre>
+
+<pre data-log="ch24#library">
+&gt; minilink hook.obj my.lib /ENTRY:entry /OUT:mine2.exe; .\mine2.exe
+[exit code: 7]</pre>
+
+<p><code>/INCLUDE</code>は、使われていないメンバーを取り込みます。見つからなければ、未定義のエラーになります。</p>
+
+<pre data-log="ch24#include">
+&gt; minilink plain.obj my.lib /INCLUDE:hook /ENTRY:entry /VERBOSE
+loaded my.lib(my_hook.obj)
+    for 'hook'
+    referenced by /INCLUDE in the command line
+[exit code: 0]</pre>
+
+<pre data-log="ch24#include-missing">
+&gt; minilink plain.obj my.lib /INCLUDE:nothing /ENTRY:entry
+minilink: error ML3004: undefined symbol 'nothing'
+    referenced by /INCLUDE in the command line
+[exit code: 1]</pre>
+
+<h3><code>main</code>の残り</h3>
+
+<p>前章の<code>ret42.cpp</code>です。</p>
+
+<pre data-log="ch24#crt-names">
+&gt; (minilink ret42.obj /VERBOSE 2&gt;$null) -match "^using"; $global:LASTEXITCODE = 0
+using '__scrt_stub_for_acrt_initialize' for '__vcrt_initialize'
+using '__scrt_stub_for_acrt_uninitialize' for '__vcrt_uninitialize'
+using '__scrt_stub_for_acrt_uninitialize_critical' for '__vcrt_uninitialize_critical'
+using '__scrt_stub_for_acrt_thread_attach' for '__vcrt_thread_attach'
+using '__scrt_stub_for_acrt_thread_detach' for '__vcrt_thread_detach'
+using '__scrt_stub_for_is_c_termination_complete' for '_is_c_termination_complete'
+using '__scrt_stub_for_acrt_initialize' for '__acrt_initialize'
+using '__scrt_stub_for_acrt_uninitialize' for '__acrt_uninitialize'
+using '__scrt_stub_for_acrt_uninitialize_critical' for '__acrt_uninitialize_critical'
+using '__scrt_stub_for_acrt_thread_attach' for '__acrt_thread_attach'
+using '__scrt_stub_for_acrt_thread_detach' for '__acrt_thread_detach'
+using '__scrt_stub_for_initialize_mta' for '__scrt_exe_initialize_mta'
+[exit code: 0]</pre>
+
+<p>12個の名前が、すべて「何もしない関数」などに置き換わりました。</p>
+
+<pre data-log="ch24#crt">
+&gt; minilink ret42.obj
+minilink: warning ML2007: MSVCRT.lib(initsect.obj): ignored unsupported directive '/MERGE:.rtc=.rdata'
+minilink: warning ML2007: MSVCRT.lib(initializers.obj): ignored unsupported directive '/disallowlib:msvcrtd.lib'
+minilink: error ML3004: undefined symbol '__ImageBase'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_is_nonwritable_in_current_image'
+[exit code: 1]</pre>
+
+<p>残る未定義シンボルは、<code>__ImageBase</code>だけです。これは次章で解決します。</p>
+
+<p>テストは累計124件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch24#link-default">
+&gt; link /nologo hook.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms.exe; .\ms.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch24#link-library">
+&gt; link /nologo hook.obj my.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms2.exe; .\ms2.exe
+[exit code: 7]</pre>
+
+<p><code>link.exe</code>でも同じ結果になりました。ただし、<code>/ALTERNATENAME</code>はMicrosoftの文書に載っていません。CRTのソースと、<code>dumpbin /directives</code>の出力から分かる機能です。文書にない機能は、将来の版で変わる可能性があります。自分のプログラムで使うのは避けるほうが安全です。</p>
+
+<p>ELFの世界には、同じ目的の<b>弱いシンボル（weak symbol）</b>があります。COFFにも似たものがあり、第26章で扱います。</p>
+
+<p>LLDも<code>/alternatename</code>に対応しています。MSVCのCRTをリンクするには欠かせないからです。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li><code>/ALTERNATENAME</code>は、差し替えできる既定の実装を作る</li>
+<li>代わりを使うのは、すべてのライブラリを探した後</li>
+<li><code>/INCLUDE</code>は、参照されないメンバーを取り込ませる</li>
+</ul>
+
+<ol>
+<li><code>hook</code>と<code>default_hook</code>の両方を利用者が定義すると、どうなりますか。</li>
+<li><code>/ALTERNATENAME</code>で、第14章の<code>__chkstk</code>や<code>_fltused</code>の問題を隠すことはできますか。それは良い方法ですか。</li>
+<li>ライブラリに入れたグローバルコンストラクターが動かないとき、<code>/INCLUDE</code>以外にどんな対処がありますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch24">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/include-force-symbol-references">/INCLUDE</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/preprocessor/comment-c-cpp">pragma comment</a>（Microsoft）：「linker」</li>
+</ul>
+
+<footer><a href="ch23.html">← 第23章 <code>.drectve</code> と既定のライブラリ</a> ／ <a href="index.html">目次</a> ／ <a href="ch25.html">第25章 リンカーが定義するシンボル →</a></footer>
+</body>
+</html>

@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第36章 同じコードをまとめる - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch35.html">← 第35章</a> ／ <a href="index.html">目次</a> ／ <a href="ch37.html">第37章 →</a></nav>
+<p class="part">第8部 小さく、速く</p>
+<h1>第36章 同じコードをまとめる</h1>
+
+<p>テンプレートは便利ですが、型の数だけ関数が作られます。中身がまったく同じ機械語になることも多く、その分だけEXEが大きくなります。この章では、同じ関数を1つにまとめます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch36/same.cpp</p>
+<pre data-src="samples/ch36/same.cpp">
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+template &lt;typename T&gt;
+__declspec(noinline) T* find(std::vector&lt;T*&gt;&amp; items, T* value) {
+    for (T* item : items) {
+        if (item == value) return item;
+    }
+    return nullptr;
+}
+
+template &lt;int N&gt;
+struct Item {};
+
+template &lt;int N&gt;
+int test() {
+    static Item&lt;N&gt; a, b;
+    std::vector&lt;Item&lt;N&gt;*&gt; items = {&amp;a, &amp;b};
+    return find(items, &amp;b) == &amp;b;
+}
+
+__declspec(noinline) int first(int x) {
+    return x * 3 + 1;
+}
+
+__declspec(noinline) int second(int x) {
+    return x * 3 + 1;
+}
+
+int main() {
+    std::printf("found: %d\n", test&lt;1&gt;() + test&lt;2&gt;() + test&lt;3&gt;() + test&lt;4&gt;());
+    std::printf("%d %d, same address: %d\n", first(1), second(1), &amp;first == &amp;second);
+
+    int (*volatile p)(int) = first;
+    int (*volatile q)(int) = second;
+    std::printf("same address through pointers: %d\n", p == q);
+}</pre>
+
+<p><code>find</code>は、<code>Item&lt;1&gt;</code>から<code>Item&lt;4&gt;</code>までの4種類で使われています。ポインターを比べるだけなので、機械語は4つとも同じです。</p>
+
+<pre data-log="ch36-before#link">
+&gt; &amp; { minilink same.obj; .\same.exe }
+found: 4
+4 4, same address: 0
+same address through pointers: 0
+[exit code: 0]</pre>
+
+<p><code>link.exe</code>のマップファイルを見ると、4つの<code>find</code>がすべて同じ番地になっています。</p>
+
+<pre data-log="ch36-before#link-ms" data-lines="1-9">
+&gt; &amp; { link /nologo same.obj /OUT:ms.exe /MAP; .\ms.exe; (Get-Content ms.map) -match "find|first|second" }
+found: 4
+4 4, same address: 1
+same address through pointers: 1
+ 0001:00000000       ??$find@U?$Item@$00@@@@YAPEAU?$Item@$00@@AEAV?$vector@PEAU?$Item@$00@@V?$allocator@PEAU?$Item@$00@@@std@@@std@@PEAU0@@Z 0000000140001000 f i same.obj
+ 0001:00000000       ??$find@U?$Item@$01@@@@YAPEAU?$Item@$01@@AEAV?$vector@PEAU?$Item@$01@@V?$allocator@PEAU?$Item@$01@@@std@@@std@@PEAU0@@Z 0000000140001000 f i same.obj
+ 0001:00000000       ??$find@U?$Item@$02@@@@YAPEAU?$Item@$02@@AEAV?$vector@PEAU?$Item@$02@@V?$allocator@PEAU?$Item@$02@@@std@@@std@@PEAU0@@Z 0000000140001000 f i same.obj
+ 0001:00000000       ??$find@U?$Item@$03@@@@YAPEAU?$Item@$03@@AEAV?$vector@PEAU?$Item@$03@@V?$allocator@PEAU?$Item@$03@@@std@@@std@@PEAU0@@Z 0000000140001000 f i same.obj
+ 0001:00000190       ?first@@YAHH@Z             0000000140001190 f   same.obj</pre>
+
+<p><code>first</code>と<code>second</code>もまとめられました。それだけではありません。<b>プログラムの表示が変わっています。</b> <code>same address</code>が0から1になりました。これは、後で考えます。</p>
+
+<h2>2. 仕組み</h2>
+
+<p>この最適化を<b>ICF（identical COMDAT folding、同一コードのまとめ）</b>と呼びます。</p>
+
+<h3>「同じ」とは</h3>
+
+<p>機械語が1バイトずつ同じでも、同じ関数とは限りません。<code>call</code>の行き先は、再配置で決まるからです。次の3つがすべて同じときに、同じとみなします。</p>
+
+<ol>
+<li>属性と中身</li>
+<li>再配置の位置と種類と、<b>参照先</b></li>
+<li>道連れの<code>.pdata</code>と<code>.xdata</code>。例外の処理が違えば、別の関数</li>
+</ol>
+
+<h3>参照先も「同じ」ものになる</h3>
+
+<p>難しいのは、2の参照先も、まとめられるかもしれないことです。</p>
+
+<pre>calls_x    → x
+calls_same → same_as_x   （x と同じ中身）</pre>
+
+<p><code>x</code>と<code>same_as_x</code>をまとめるなら、<code>calls_x</code>と<code>calls_same</code>もまとめられます。では、<code>a</code>と<code>b</code>、<code>c</code>と<code>d</code>が互いに呼び合っているときは、どちらから先に調べればよいでしょうか。</p>
+
+<p>「同じと分かったものをまとめていく」方法では、互いに相手を待ってしまい、始められません。反対に、<b>全部が同じかもしれない</b>というところから始め、違うと分かったものを分けていきます。</p>
+
+<ol>
+<li>属性と中身と再配置の位置が同じものに、同じ色を塗る</li>
+<li>「自分の色と、参照先の色の並び」が同じものだけを、新しく同じ色に塗る</li>
+<li>色の数が増えなくなるまで、2を繰り返す</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 740 154" role="img" aria-label="呼び合う関数を塗り分ける">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="48" y="31" text-anchor="end">1回目</text>
+  <rect class="hot" x="58" y="8" width="131" height="36"/><text x="123" y="31" text-anchor="middle">a（色1）</text>
+  <rect class="box" x="189" y="8" width="108" height="36"/><text x="243" y="31" text-anchor="middle">b（色2）</text>
+  <rect class="hot" x="297" y="8" width="131" height="36"/><text x="362" y="31" text-anchor="middle">c（色1）</text>
+  <rect class="box" x="428" y="8" width="108" height="36"/><text x="482" y="31" text-anchor="middle">d（色2）</text>
+  <text x="48" y="81" text-anchor="end">参照先</text>
+  <rect class="box" x="58" y="58" width="87" height="36"/><text x="101" y="81" text-anchor="middle">bは色2</text>
+  <rect class="box" x="145" y="58" width="87" height="36"/><text x="188" y="81" text-anchor="middle">aは色1</text>
+  <rect class="box" x="232" y="58" width="87" height="36"/><text x="275" y="81" text-anchor="middle">dは色2</text>
+  <rect class="box" x="319" y="58" width="87" height="36"/><text x="362" y="81" text-anchor="middle">cは色1</text>
+  <text x="48" y="131" text-anchor="end">2回目</text>
+  <rect class="hot" x="58" y="108" width="131" height="36"/><text x="123" y="131" text-anchor="middle">a（色1）</text>
+  <rect class="box" x="189" y="108" width="108" height="36"/><text x="243" y="131" text-anchor="middle">b（色2）</text>
+  <rect class="hot" x="297" y="108" width="131" height="36"/><text x="362" y="131" text-anchor="middle">c（色1）</text>
+  <rect class="box" x="428" y="108" width="108" height="36"/><text x="482" y="131" text-anchor="middle">d（色2）</text>
+</svg>
+<figcaption>図36-1　呼び合う関数を塗り分ける</figcaption>
+</figure>
+
+<p>2回目で色の数が増えないので、終わりです。<code>a</code>と<code>c</code>、<code>b</code>と<code>d</code>をまとめられます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/icf.h</p>
+<pre data-src="src/minilink_core/icf.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// 「このセクションの代わりに、あのセクションを使う」という記録。
+struct Fold {
+    std::size_t object_index = 0;
+    std::size_t section_index = 0;
+    std::size_t into_object = 0;
+    std::size_t into_section = 0;
+};
+
+// 中身も参照先も同じCOMDATの関数を見つけ、1つを残して、ほかの live を false にする。
+std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                                           Diagnostics&amp; diagnostics);
+
+// まとめた関数への参照が、残した関数へ向くようにする。
+void apply_folds(const std::vector&lt;Fold&gt;&amp; folds, Layout&amp; layout);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/icf.cpp</p>
+<pre data-src="src/minilink_core/icf.cpp">
+#include "minilink_core/icf.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;map&gt;
+#include &lt;string_view&gt;
+#include &lt;tuple&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/coff.h"
+#include "minilink_core/comdat.h"
+
+namespace minilink {
+namespace {
+
+// 比べる対象になるセクション。関数と、その道連れ（.pdata と .xdata）。
+struct Node {
+    std::size_t object_index = 0;
+    std::size_t section_index = 0;
+    bool is_function = false;
+    std::string_view name;               // 代表シンボル。診断に使う
+    std::vector&lt;std::size_t&gt; followers;  // 道連れの、nodes_ での番号
+    std::size_t color = 0;               // 同じ値なら、今のところ区別できない
+};
+
+class Folder {
+public:
+    Folder(const ObjectList&amp; objects, const SymbolTable&amp; symbols)
+        : objects_(objects), symbols_(symbols) {
+        for (std::size_t i = 0; i &lt; objects.size(); ++i) add_nodes(i);
+    }
+
+    std::vector&lt;Fold&gt; run(Diagnostics&amp; diagnostics) {
+        std::size_t count = paint_by_contents();
+        // 参照先の色も含めて塗り直す。色の数が増えなくなったら、もう分かれない。
+        for (std::size_t previous = 0; previous != count;) {
+            previous = count;
+            count = paint_by_references();
+        }
+
+        std::vector&lt;Fold&gt; folds;
+        std::map&lt;std::size_t, const Node*&gt; kept;  // 色ごとに、最初に見つけた関数
+        for (const Node&amp; node : nodes_) {
+            if (!node.is_function) continue;
+            const auto [it, added] = kept.try_emplace(node.color, &amp;node);
+            if (added) continue;
+            const Node&amp; into = *it-&gt;second;
+            section(node).live = false;
+            for (const std::size_t follower : node.followers)
+                section(nodes_[follower]).live = false;
+            folds.push_back(
+                {node.object_index, node.section_index, into.object_index, into.section_index});
+            diagnostics.verbose([&amp;] {
+                return std::format("folded {}\n    into {}", diagnostics.display_name(node.name),
+                                   diagnostics.display_name(into.name));
+            });
+        }
+        return folds;
+    }
+
+private:
+    void add_nodes(std::size_t object_index) {
+        ObjectFile&amp; object = *objects_[object_index];
+        node_of_.emplace_back(object.sections.size(), kNone);
+        const std::vector&lt;Comdat&gt; comdats = find_comdats(object);
+        for (const Comdat&amp; comdat : comdats) {
+            const Section&amp; s = object.sections[comdat.section_index];
+            const bool is_function = (s.characteristics &amp; coff::kSectionExecute) != 0;
+            const bool is_follower =
+                comdat.selection == coff::kSelectAssociative &amp;&amp; !s.name.starts_with(".debug$");
+            if (!s.live || (!is_function &amp;&amp; !is_follower)) continue;
+            node_of_.back()[comdat.section_index] = nodes_.size();
+            nodes_.push_back({.object_index = object_index,
+                              .section_index = comdat.section_index,
+                              .is_function = is_function &amp;&amp; !is_follower,
+                              .name = comdat.leader ? comdat.leader-&gt;name : s.name});
+        }
+        for (const Comdat&amp; comdat : comdats) {
+            const std::size_t follower = node_of_.back()[comdat.section_index];
+            if (follower == kNone || comdat.selection != coff::kSelectAssociative) continue;
+            const std::size_t parent = node_of_.back()[comdat.associated_section - 1];
+            if (parent != kNone) nodes_[parent].followers.push_back(follower);
+        }
+    }
+
+    Section&amp; section(const Node&amp; node) const {
+        return objects_[node.object_index]-&gt;sections[node.section_index];
+    }
+
+    // 最初の色：属性、中身、再配置の位置と種類で決める。参照先は見ない。
+    std::size_t paint_by_contents() {
+        using Places = std::vector&lt;std::pair&lt;std::uint32_t, std::uint16_t&gt;&gt;;
+        std::map&lt;std::tuple&lt;std::uint32_t, std::uint32_t, std::string_view, Places&gt;, std::size_t&gt;
+            colors;
+        for (Node&amp; node : nodes_) {
+            const Section&amp; s = section(node);
+            Places places;
+            for (const Relocation&amp; r : s.relocations) places.emplace_back(r.offset, r.type);
+            const std::string_view data(reinterpret_cast&lt;const char*&gt;(s.data.data()),
+                                        s.data.size());
+            node.color = colors
+                             .try_emplace({s.characteristics, s.size, data, std::move(places)},
+                                          colors.size())
+                             .first-&gt;second;
+        }
+        return colors.size();
+    }
+
+    // 今の色と、参照先と道連れの色の並びから、新しい色を決める。
+    std::size_t paint_by_references() {
+        std::map&lt;std::vector&lt;std::uint64_t&gt;, std::size_t&gt; colors;
+        std::vector&lt;std::size_t&gt; next;
+        for (const Node&amp; node : nodes_) {
+            std::vector&lt;std::uint64_t&gt; key = {node.color};
+            for (const std::size_t follower : node.followers) {
+                key.push_back(nodes_[follower].color);
+            }
+            for (const Relocation&amp; r : section(node).relocations) append_target(node, r, key);
+            next.push_back(colors.try_emplace(std::move(key), colors.size()).first-&gt;second);
+        }
+        for (std::size_t i = 0; i &lt; nodes_.size(); ++i) nodes_[i].color = next[i];
+        return colors.size();
+    }
+
+    void append_target(const Node&amp; node, const Relocation&amp; relocation,
+                       std::vector&lt;std::uint64_t&gt;&amp; key) const {
+        const ObjectFile&amp; object = *objects_[node.object_index];
+        const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
+        const Definition definition = resolve(node.object_index, object, symbol, symbols_);
+        const std::int32_t number = definition.symbol ? definition.symbol-&gt;section_number : 0;
+        const std::uint64_t value = definition.symbol ? definition.symbol-&gt;value : 0;
+        if (number &gt; 0) {
+            const std::size_t target = node_of_[definition.object_index][number - 1];
+            if (target != kNone) {
+                key.insert(key.end(), {0, nodes_[target].color, value});
+                return;
+            }
+        }
+        // 比べる対象ではないものは、まったく同じ場所のときだけ等しい。
+        key.insert(key.end(),
+                   {1, definition.object_index, static_cast&lt;std::uint32_t&gt;(number), value});
+    }
+
+    static constexpr std::size_t kNone = SIZE_MAX;
+
+    const ObjectList&amp; objects_;
+    const SymbolTable&amp; symbols_;
+    std::vector&lt;Node&gt; nodes_;
+    std::vector&lt;std::vector&lt;std::size_t&gt;&gt; node_of_;  // [オブジェクト][セクション] の番号
+};
+
+}  // namespace
+
+std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                                           Diagnostics&amp; diagnostics) {
+    return Folder(objects, symbols).run(diagnostics);
+}
+
+void apply_folds(const std::vector&lt;Fold&gt;&amp; folds, Layout&amp; layout) {
+    for (const Fold&amp; fold : folds) {
+        layout.placements[fold.object_index][fold.section_index] =
+            layout.placements[fold.into_object][fold.into_section];
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>まとめる対象は、<b>COMDATの関数だけ</b>にしました。読み取り専用のデータはまとめません。これは本書の判断です。</p>
+
+<p>まとめた関数への参照は、配置が終わった後に、残した関数の場所へ向けます。シンボル表を書き換える必要はありません。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -14,6 +14,7 @@
+ #include "minilink_core/entry_point.h"
+ #include "minilink_core/export.h"
+ #include "minilink_core/gc.h"
++#include "minilink_core/icf.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
+@@ -195,9 +196,12 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     if (options.discard_unreferenced) {
+         discard_unreferenced(objects, symbols, resolver.roots(), diagnostics);
+     }
++    std::vector&lt;Fold&gt; folds;
++    if (options.fold_identical) folds = fold_identical_functions(objects, symbols, diagnostics);
+ 
+-    const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
++    std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+     if (!layout) return std::nullopt;
++    apply_folds(folds, *layout);
+     std::optional&lt;std::uint32_t&gt; entry_rva = 0;
+     if (!entry-&gt;name.empty()) entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
+     if (!entry_rva) return std::nullopt;</pre>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -25,6 +25,7 @@ struct Options {
+     std::optional&lt;std::uint64_t&gt; image_base;   // /BASE
+     bool dynamic_base = true;                  // /DYNAMICBASE。/FIXED なら false
+     bool discard_unreferenced = true;          // /OPT:REF
++    bool fold_identical = true;                // /OPT:ICF
+     std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
+     Directives directives;                     // オブジェクトにも書ける指示
+     bool verbose = false;                      // /VERBOSE</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -62,9 +62,13 @@ void parse_opt(const std::string&amp; arg, std::string_view value, Options&amp; options,
+             options.discard_unreferenced = true;
+         } else if (equals_ignore_case(word, "NOREF")) {
+             options.discard_unreferenced = false;
++        } else if (equals_ignore_case(word, "ICF")) {
++            options.fold_identical = true;
++        } else if (equals_ignore_case(word, "NOICF")) {
++            options.fold_identical = false;
+         } else {
+             diagnostics.error(DiagCode::InvalidOptionValue,
+-                              std::format("option '{}' accepts REF and NOREF", arg));
++                              std::format("option '{}' accepts REF, NOREF, ICF and NOICF", arg));
+         }
+     }
+ }</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -37,6 +37,7 @@ constexpr const char* kHelp =
+     "  /DYNAMICBASE[:NO] allow (default) or forbid loading at a random address\n"
+     "  /FIXED            same as /DYNAMICBASE:NO\n"
+     "  /OPT:REF|NOREF    discard (default) or keep unreferenced functions\n"
++    "  /OPT:ICF|NOICF    merge (default) or keep identical functions\n"
+     "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
+     "  /DEFAULTLIB:name  search this library after the others\n"
+     "  /NODEFAULTLIB[:name]\n"</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -52,6 +52,8 @@
+     &lt;ClCompile Include="file_system.cpp" /&gt;
+     &lt;ClCompile Include="gc.cpp" /&gt;
+     &lt;ClInclude Include="gc.h" /&gt;
++    &lt;ClCompile Include="icf.cpp" /&gt;
++    &lt;ClInclude Include="icf.h" /&gt;
+     &lt;ClInclude Include="image.h" /&gt;
+     &lt;ClCompile Include="image.cpp" /&gt;
+     &lt;ClCompile Include="import.cpp" /&gt;</pre>
+
+<p>使わない関数を捨てた後に行います。捨てるものを比べても無駄になるからです。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/icf_test.cpp</p>
+<pre data-src="tests/icf_test.cpp">
+#include "minilink_core/icf.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;memory&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/object_file.h"
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kCode =
+    coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead | coff::kSectionComdat;
+constexpr std::uint32_t kData =
+    coff::kSectionInitializedData | coff::kSectionRead | coff::kSectionComdat;
+
+class IcfTest : public testing::Test {
+protected:
+    // 関数を加え、セクションの番号とシンボルの番号を返す。
+    std::pair&lt;int, std::uint32_t&gt; add_function(const std::string&amp; name, const std::string&amp; code) {
+        const int section = builder.add_section(".text$mn", kCode, code);
+        builder.add_comdat_symbol(section, coff::kSelectAny);
+        return {section, builder.add_symbol(name, 0, section, coff::kClassExternal)};
+    }
+
+    // まとめた関数の数を返す。
+    std::size_t fold() {
+        objects.clear();
+        SymbolTable symbols;
+        objects.push_back(std::make_unique&lt;ObjectFile&gt;(
+            parse_object("t.obj", builder.build(), diagnostics).value()));
+        symbols.add_object(0, *objects[0], diagnostics);
+        folds = fold_identical_functions(objects, symbols, diagnostics);
+        return folds.size();
+    }
+
+    bool live(int section) const { return objects[0]-&gt;sections[section - 1].live; }
+
+    ObjBuilder builder;
+    Diagnostics diagnostics;
+    ObjectList objects;
+    std::vector&lt;Fold&gt; folds;
+};
+
+TEST_F(IcfTest, FoldsSameContents) {
+    const int a = add_function("a", "1234").first;
+    const int b = add_function("b", "1234").first;
+    const int c = add_function("c", "1235").first;
+    EXPECT_EQ(fold(), 1u);
+    EXPECT_TRUE(live(a) &amp;&amp; !live(b) &amp;&amp; live(c));
+    EXPECT_EQ(folds[0].section_index, static_cast&lt;std::size_t&gt;(b - 1));
+    EXPECT_EQ(folds[0].into_section, static_cast&lt;std::size_t&gt;(a - 1));
+}
+
+TEST_F(IcfTest, ComparesTargets) {
+    const auto [x, x_symbol] = add_function("x", "xxxx");
+    const auto [y, y_symbol] = add_function("y", "yyyy");
+    const auto [same_as_x, same_symbol] = add_function("same_as_x", "xxxx");
+    const int calls_x = add_function("calls_x", "0000").first;
+    const int calls_y = add_function("calls_y", "0000").first;
+    const int calls_same = add_function("calls_same", "0000").first;
+    builder.add_relocation(calls_x, 0, x_symbol, coff::kRelRel32);
+    builder.add_relocation(calls_y, 0, y_symbol, coff::kRelRel32);
+    builder.add_relocation(calls_same, 0, same_symbol, coff::kRelRel32);
+    EXPECT_EQ(fold(), 2u);
+    EXPECT_FALSE(live(same_as_x));
+    EXPECT_TRUE(live(calls_x) &amp;&amp; live(calls_y));
+    EXPECT_FALSE(live(calls_same));
+}
+
+TEST_F(IcfTest, FoldsMutualRecursion) {
+    // a と b、c と d が、それぞれ互いに呼び合う。
+    const auto [a, a_symbol] = add_function("a", "1111");
+    const auto [b, b_symbol] = add_function("b", "2222");
+    const auto [c, c_symbol] = add_function("c", "1111");
+    const auto [d, d_symbol] = add_function("d", "2222");
+    builder.add_relocation(a, 0, b_symbol, coff::kRelRel32);
+    builder.add_relocation(b, 0, a_symbol, coff::kRelRel32);
+    builder.add_relocation(c, 0, d_symbol, coff::kRelRel32);
+    builder.add_relocation(d, 0, c_symbol, coff::kRelRel32);
+    EXPECT_EQ(fold(), 2u);
+    EXPECT_TRUE(live(a) &amp;&amp; live(b) &amp;&amp; !live(c) &amp;&amp; !live(d));
+}
+
+TEST_F(IcfTest, ComparesUnwindInformation) {
+    int functions[3] = {};
+    int unwinds[3] = {};
+    const char* const info[] = {"same", "same", "diff"};
+    for (int i = 0; i &lt; 3; ++i) {
+        functions[i] = add_function("f" + std::to_string(i), "code").first;
+        unwinds[i] = builder.add_section(".xdata", kData, info[i]);
+        builder.add_comdat_symbol(unwinds[i], coff::kSelectAssociative, functions[i]);
+    }
+    EXPECT_EQ(fold(), 1u);
+    EXPECT_FALSE(live(functions[1]) || live(unwinds[1]));
+    EXPECT_TRUE(live(functions[2]) &amp;&amp; live(unwinds[2]) &amp;&amp; live(unwinds[0]));
+}
+
+TEST_F(IcfTest, KeepsDataAndOrdinarySections) {
+    for (const char* name : {"d1", "d2"}) {
+        const int section = builder.add_section(".rdata", kData, "data");
+        builder.add_comdat_symbol(section, coff::kSelectAny);
+        builder.add_symbol(name, 0, section, coff::kClassExternal);
+    }
+    builder.add_section(".text", kCode &amp; ~coff::kSectionComdat, "code");
+    builder.add_section(".text", kCode &amp; ~coff::kSectionComdat, "code");
+    EXPECT_EQ(fold(), 0u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -82,6 +82,8 @@ TEST_F(CommandLineTest, AcceptsOpt) {
+     EXPECT_TRUE(parse({"a.obj"}).discard_unreferenced);
+     EXPECT_FALSE(parse({"a.obj", "/OPT:NOREF"}).discard_unreferenced);
+     EXPECT_TRUE(parse({"a.obj", "/OPT:NOREF,ref"}).discard_unreferenced);
++    EXPECT_TRUE(parse({"a.obj"}).fold_identical);
++    EXPECT_FALSE(parse({"a.obj", "/OPT:REF,NOICF"}).fold_identical);
+     EXPECT_FALSE(diagnostics.has_errors());
+     parse({"a.obj", "/OPT:FAST"});
+     EXPECT_EQ(diagnostics.error_count(), 1u);</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -23,6 +23,7 @@
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="export_test.cpp" /&gt;
++    &lt;ClCompile Include="icf_test.cpp" /&gt;
+     &lt;ClCompile Include="import_library_test.cpp" /&gt;
+     &lt;ClCompile Include="import_table_test.cpp" /&gt;
+     &lt;ClCompile Include="import_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 36</pre>
+
+<pre data-log="ch36#link">
+&gt; &amp; { minilink same.obj; .\same.exe }
+found: 4
+4 4, same address: 1
+same address through pointers: 1
+[exit code: 0]</pre>
+
+<p><code>first</code>と<code>second</code>が同じ番地になり、<code>link.exe</code>と同じ結果になりました。<code>/OPT:NOICF</code>を付けると、別々のままです。</p>
+
+<pre data-log="ch36#noicf">
+&gt; &amp; { minilink same.obj /OPT:NOICF /OUT:noicf.exe; .\noicf.exe }
+found: 4
+4 4, same address: 0
+same address through pointers: 0
+[exit code: 0]</pre>
+
+<p>大きさを比べます。</p>
+
+<pre data-log="ch36#size">
+&gt; &amp; { minilink mt.obj; .\mt.exe | Select-Object -First 1; minilink mt.obj /OPT:NOICF /OUT:mt_noicf.exe; link /nologo mt.obj /OUT:mt_ms.exe; Show-Size mt_noicf.exe, mt.exe, mt_ms.exe }
+found: 4
+mt_noicf.exe    144896 bytes,   434 functions
+mt.exe          143872 bytes,   429 functions
+mt_ms.exe       141824 bytes,   419 functions
+[exit code: 0]</pre>
+
+<p>効果は1KBほどです。このプログラムには、同じ関数がそれほど多くありません。第35章のプログラムも測り直します。</p>
+
+<pre data-log="ch36#ch35">
+&gt; &amp; { Copy-Item "$root\samples\ch35\unused.cpp" .; cl /nologo /c /O2 /MT unused.cpp; minilink unused.obj user32.lib; link /nologo unused.obj user32.lib /OUT:unused_ms.exe; Show-Size unused.exe, unused_ms.exe }
+unused.cpp
+unused.exe      112128 bytes,   365 functions
+unused_ms.exe   111104 bytes,   355 functions
+[exit code: 0]</pre>
+
+<p>368個が365個に減りましたが、<code>link.exe</code>の355個とは、まだ10個の差があります。第35章の予想は、半分しか当たっていませんでした。次の章でマップファイルを作り、残りの理由を調べます。</p>
+
+<p>第27章から第30章のプログラムも、正しく動きます。</p>
+
+<pre data-log="ch36#features">
+&gt; &amp; { foreach ($c in "27 order", "28 tls", "29 throw", "30 println") { $n, $s = $c -split " "; Copy-Item "$root\samples\ch$n\$s.cpp" .; cl /nologo /c /MT /EHsc /O2 /std:c++latest "$s.cpp" | Out-Null; minilink "$s.obj"; "--- $s"; &amp; ".\$s.exe" }; $global:LASTEXITCODE = 0 }
+--- order
+constructor
+main
+atexit
+destructor
+--- tls
+main  : counter = 8, buffer = "aligned", aligned = 1
+thread: counter = 8, buffer = "aligned", aligned = 1
+main  : counter = 9, buffer = "aligned", aligned = 1
+--- throw
+destructor
+caught: something failed
+--- println
+sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<p>テストは累計155件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>C++の規格では、違う関数の番地は違わなければなりません。ICFは、この約束を破ります。関数の番地を「目印」として比べるコードは、動きが変わるおそれがあります。</p>
+
+<pre>if (handler == &amp;on_click) ...
+else if (handler == &amp;on_key) ...   // on_click と同じ中身なら、ここに来ない</pre>
+
+<p><code>link.exe</code>では、<code>/OPT:REF</code>が有効なら<code>/OPT:ICF</code>も有効になり、<code>/DEBUG</code>を付けると既定では無効になります。minilinkの既定は、これに合わせました。リリース版だけで起こる不具合の原因になり得ます。疑わしいときは、<code>/OPT:NOICF</code>を付けて結果を比べます。</p>
+
+<p>LLDには、番地が大事な関数を除く<code>/OPT:SAFEICF</code>があります。Clangが<code>-faddrsig</code>で出力する「番地が大事なシンボルの一覧」を使います。<code>cl</code>はこの一覧を出力しません。<code>same.obj</code>を<code>lld-link</code> 22.1.3でリンクすると、<code>/OPT:ICF</code>では番地が同じになり、<code>/OPT:SAFEICF</code>では別々のままでした。</p>
+
+<p>デバッガーで、<code>second</code>にブレークポイントを置いたはずなのに<code>first</code>で止まることがあります。これもICFが原因です。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ICFは、中身も参照先も同じ関数を1つにまとめる</li>
+<li>「全部同じ」から始めて分けていくと、互いに呼び合う関数も扱える</li>
+<li>違う関数の番地が同じになるので、C++の規則に反する</li>
+</ul>
+
+<ol>
+<li><code>find</code>の4つの機械語が同じになったのはなぜですか。<code>T*</code>を返す代わりに<code>T</code>を返す関数だったら、どうなりますか。</li>
+<li>自分自身を呼ぶ同じ中身の関数<code>f</code>と<code>g</code>は、この章の方法でまとめられますか。</li>
+<li>番地が違うことを保証したい関数があります。<code>/OPT:NOICF</code>以外に、どんな方法がありますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch36">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/opt-optimizations">/OPT (Optimizations)</a>（Microsoft）</li>
+<li><a href="https://clang.llvm.org/docs/ClangCommandLineReference.html">Clang command line argument reference</a>（LLVM）：「-faddrsig」</li>
+</ul>
+
+<footer><a href="ch35.html">← 第35章 使わないコードを捨てる</a> ／ <a href="index.html">目次</a> ／ <a href="ch37.html">第37章 マップファイルで大きさを調べる →</a></footer>
+</body>
+</html>

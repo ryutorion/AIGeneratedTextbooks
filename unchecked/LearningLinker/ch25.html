@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第25章 リンカーが定義するシンボル - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch24.html">← 第24章</a> ／ <a href="index.html">目次</a> ／ <a href="ch26.html">第26章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第25章 リンカーが定義するシンボル</h1>
+
+<p>第4部でテンプレートとinline関数を、第5部でDLLを扱えるようになりました。この章で最後の未定義シンボルを解決し、<b>本物のCRTを使った<code>printf</code></b>を動かします。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>前章で、<code>main</code>だけのプログラムに残った未定義シンボルは1つでした。</p>
+
+<pre data-log="ch25-before#link">
+&gt; minilink ret42.obj
+minilink: warning ML2007: MSVCRT.lib(initsect.obj): ignored unsupported directive '/MERGE:.rtc=.rdata'
+minilink: warning ML2007: MSVCRT.lib(initializers.obj): ignored unsupported directive '/disallowlib:msvcrtd.lib'
+minilink: error ML3004: undefined symbol '__ImageBase'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_is_nonwritable_in_current_image'
+[exit code: 1]</pre>
+
+<p><code>__ImageBase</code>は、CRTがなくても必要になることがあります。</p>
+
+<p class="file">samples/ch25/switch.cpp</p>
+<pre data-src="samples/ch25/switch.cpp">
+// case が多い switch 文は、飛び先の表に変わる。
+static volatile int input = 5;
+
+extern "C" int entry() {
+    switch (input) {
+        case 0:
+            return 10;
+        case 1:
+            return 57;
+        case 2:
+            return 31;
+        case 3:
+            return 99;
+        case 4:
+            return 64;
+        case 5:
+            return 42;
+        case 6:
+            return 73;
+        case 7:
+            return 12;
+        default:
+            return 0;
+    }
+}</pre>
+
+<pre data-log="ch25-before#switch">
+&gt; minilink switch.obj /ENTRY:entry
+minilink: error ML3004: undefined symbol '__ImageBase'
+    referenced by switch.obj in 'entry'
+[exit code: 1]</pre>
+
+<p>ソースのどこにも<code>__ImageBase</code>とは書いていません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>リンカーだけが知っている番地</h3>
+
+<p><code>__ImageBase</code>は、<b>イメージの先頭の番地</b>を表すシンボルです。それを決めるのはリンカーなので、リンカーが定義します。</p>
+
+<p><code>switch</code>文で使われる理由は、飛び先の表にあります。</p>
+
+<pre data-log="ch25#switch-symbols">
+&gt; (minilink --dump switch.obj) -match "ImageBase|ADDR32NB"
+  15  00000000 UNDEF    0  external  __ImageBase
+  0000000F  REL32           0  #15 __ImageBase
+  00000016  ADDR32NB        0  #9 $LN14
+  00000054  ADDR32NB        0  #A $LN4
+  00000058  ADDR32NB        0  #B $LN5
+  0000005C  ADDR32NB        0  #C $LN6
+  00000060  ADDR32NB        0  #D $LN7
+  00000064  ADDR32NB        0  #E $LN8
+  00000068  ADDR32NB        0  #F $LN9
+  0000006C  ADDR32NB        0  #10 $LN10
+  00000070  ADDR32NB        0  #11 $LN11
+[exit code: 0]</pre>
+
+<p><code>ADDR32NB</code>は、第11章で見たRVA、つまりイメージの先頭からの距離を書く再配置です。コンパイラーは、<code>case</code>ごとの飛び先をRVAの表にします。4バイトで済み、イメージがどこに置かれても変わらないからです。飛ぶときは、「先頭の番地 + 表の値」を計算します。その先頭の番地が<code>__ImageBase</code>です。</p>
+
+<h3>ロード構成</h3>
+
+<p><code>MSVCRT.lib</code>には、<code>_load_config_used</code>という名前の構造体があります。<b>ロード構成（load configuration）</b>といって、OSのローダーに渡す安全のための設定が入っています。たとえば、スタックの破壊を見つける<code>/GS</code>が使う値（セキュリティクッキー）の場所です。ローダーは起動のたびに、ここを乱数で書き換えます。</p>
+
+<p>この構造体は、どこからも参照されていません。リンカーが自分から探し、データディレクトリーの10番に場所を書く約束です。</p>
+
+<p>構造体の中身は、さらに別のシンボルを参照します。</p>
+
+<pre data-log="ch25#undefined">
+&gt; (dumpbin /nologo /symbols "$env:VCToolsInstallDir\lib\x64\msvcrt.lib") -match "UNDEF .*(__guard_|__enclave|__volatile|__ImageBase)" -replace "^.*\| ", "" | Sort-Object -Unique
+__enclave_config
+__guard_check_icall_fptr
+__guard_dispatch_icall_fptr
+__guard_eh_cont_count
+__guard_eh_cont_table
+__guard_fids_count
+__guard_fids_table
+__guard_flags
+__guard_iat_count
+__guard_iat_table
+__guard_longjmp_count
+__guard_longjmp_table
+__guard_memcpy_fptr
+__guard_xfg_check_icall_fptr
+__guard_xfg_dispatch_icall_fptr
+__guard_xfg_table_dispatch_icall_fptr
+__ImageBase
+__volatile_metadata
+[exit code: 0]</pre>
+
+<p><code>__guard_</code>で始まる名前の多くは、<b>制御フローガード（CFG）</b>という保護機能のための表です。<code>/guard:cf</code>を付けてリンクすると、「間接呼び出しで飛んでよい関数」の一覧をリンカーが作り、その場所と件数をこれらの名前で定義します。</p>
+
+<p>minilinkは、この表を作りません。そこで、場所も件数も旗（<code>__guard_flags</code>）も0にします。「この機能には対応していない」という意味です。旗だけを立てて、表を作らないようなことはしません。守られていないのに、守られているように見えてしまうからです。</p>
+
+<p>一覧の中の<code>__guard_check_icall_fptr</code>などは、CRTの別のメンバーが定義しているので、リンカーが定義する必要はありません。どれを用意すべきかは、このように<b>実際の未定義を見て決める</b>のが確実です。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/linker_symbols.h</p>
+<pre data-src="src/minilink_core/linker_symbols.h">
+#pragma once
+
+#include &lt;memory&gt;
+#include &lt;span&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/layout.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/pe.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// リンカーが定義することになっている名前か。
+bool is_linker_symbol(std::string_view name);
+
+// names を定義するオブジェクトを作る。どれも is_linker_symbol が true のもの。
+std::unique_ptr&lt;ObjectFile&gt; define_linker_symbols(std::span&lt;const std::string_view&gt; names);
+
+// ロード構成の場所。_load_config_used がなければ、どちらも0。
+pe::DataDirectory find_load_config(const SymbolTable&amp; symbols, const Layout&amp; layout);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker_symbols.cpp</p>
+<pre data-src="src/minilink_core/linker_symbols.cpp">
+#include "minilink_core/linker_symbols.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/synthetic.h"
+
+namespace minilink {
+namespace {
+
+// 制御フローガード（CFG）などの表の場所と件数。
+// minilinkは表を作らないので、すべて「なし」を表す0にする。
+constexpr std::string_view kZeroSymbols[] = {
+    "__enclave_config",      "__guard_eh_cont_count", "__guard_eh_cont_table", "__guard_fids_count",
+    "__guard_fids_table",    "__guard_flags",         "__guard_iat_count",     "__guard_iat_table",
+    "__guard_longjmp_count", "__guard_longjmp_table", "__volatile_metadata",
+};
+
+}  // namespace
+
+bool is_linker_symbol(std::string_view name) {
+    return name == "__ImageBase" || std::ranges::contains(kZeroSymbols, name);
+}
+
+std::unique_ptr&lt;ObjectFile&gt; define_linker_symbols(std::span&lt;const std::string_view&gt; names) {
+    SyntheticObject object("minilink");
+    for (const std::string_view name : names) {
+        const bool is_image = name == "__ImageBase";
+        object.add_symbol(std::string(name), is_image ? kSymbolImage : coff::kSymbolAbsolute, 0);
+    }
+    return object.finish();
+}
+
+pe::DataDirectory find_load_config(const SymbolTable&amp; symbols, const Layout&amp; layout) {
+    const Definition* definition = symbols.find("_load_config_used");
+    if (!definition || definition-&gt;symbol-&gt;section_number &lt;= 0) return {};
+    const std::size_t index = definition-&gt;symbol-&gt;section_number - 1;
+    const Placement&amp; placement = layout.placements[definition-&gt;object_index][index];
+    const std::uint32_t offset = definition-&gt;symbol-&gt;value;
+    // 構造体の先頭の4バイトが、構造体の大きさ。
+    const auto size =
+        ByteReader(definition-&gt;object-&gt;sections[index].data).slice(offset, sizeof(std::uint32_t));
+    if (placement.section_number == 0 || !size) return {};
+    return {.rva = placement.rva + offset, .size = load_le&lt;std::uint32_t&gt;(*size, 0)};
+}
+
+}  // namespace minilink</pre>
+
+<p>件数や旗は、第18章の絶対シンボルとして作れます。<code>__ImageBase</code>は違います。番地なので、「RVAが0」と表さなければなりません。そこで、本書独自のセクション番号<code>kSymbolImage</code>を決めました。このシンボルはファイルからは読まれず、リンカーの中だけで使います。</p>
+
+<p class="file">src/minilink_core/synthetic.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/synthetic.h">
+@@ -11,6 +11,9 @@
+ 
+ namespace minilink {
+ 
++// シンボルのセクション番号に使う、本書独自の値。値がイメージの先頭からの距離（RVA）を表す。
++inline constexpr std::int32_t kSymbolImage = -100;
++
+ // リンカーが自分で作るオブジェクト。ファイルから読んだものと同じように、配置と再配置ができる。
+ class SyntheticObject {
+ public:</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;optional&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/synthetic.h"
+ 
+ namespace minilink {
+ 
+@@ -19,6 +20,11 @@ bool is_absolute(const Symbol&amp; symbol) {
+     return symbol.section_number == coff::kSymbolAbsolute;
+ }
+ 
++// セクションに属さない定義か。
++bool is_defined_without_section(const Symbol&amp; symbol) {
++    return symbol.is_common() || is_absolute(symbol) || symbol.section_number == kSymbolImage;
++}
++
+ // 登録済みの current を、新しい next で置き換えるべきか。どちらも残せないなら値を返さない。
+ std::optional&lt;bool&gt; should_replace(const Definition&amp; current, const Definition&amp; next) {
+     if (!is_live(current)) return true;  // LARGEST で、後のほうが選ばれた
+@@ -38,7 +44,7 @@ void SymbolTable::add_object(std::size_t object_index, ObjectFile&amp; object,
+     comdats_.add_object(object, diagnostics);
+     for (const Symbol&amp; symbol : object.symbols) {
+         if (symbol.storage_class != coff::kClassExternal) continue;
+-        if (symbol.section_number &lt;= 0 &amp;&amp; !symbol.is_common() &amp;&amp; !is_absolute(symbol)) continue;
++        if (symbol.section_number &lt;= 0 &amp;&amp; !is_defined_without_section(symbol)) continue;
+         const Definition definition{object_index, &amp;object, &amp;symbol};
+         if (!is_live(definition)) continue;
+ </pre>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -52,15 +52,16 @@ private:
+     // まだ定義が見つかっていない参照。
+     struct Reference {
+         std::string_view name;
+-        const ObjectFile* object;
+-        std::size_t first_library;  // 最初に探すライブラリの番号
++        std::string_view requester;  // 参照しているオブジェクトの名前
++        std::size_t first_library;   // 最初に探すライブラリの番号
+     };
+ 
+     void add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library);
+     void apply_directives(const Directives&amp; directives, const std::string&amp; source);
+     void load_pending();
+-    bool use_alternate_names();             // 新しく探すものがあれば true
+-    bool open_default_libraries();          // 新しく開いたものがあれば true
++    bool use_alternate_names();     // 新しく探すものがあれば true
++    bool open_default_libraries();  // 新しく開いたものがあれば true
++    void add_linker_symbols();
+     bool load(const Reference&amp; reference);  // 見つからなければ false
+ 
+     const Options&amp; options_;</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -9,6 +9,7 @@
+ #include "minilink_core/coff.h"
+ #include "minilink_core/file_kind.h"
+ #include "minilink_core/library_path.h"
++#include "minilink_core/linker_symbols.h"
+ #include "minilink_core/synthetic.h"
+ #include "minilink_core/text.h"
+ 
+@@ -44,7 +45,7 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+     for (const Symbol&amp; symbol : object-&gt;symbols) {
+         if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number == 0 &amp;&amp;
+             symbol.value == 0) {
+-            pending_.push_back({symbol.name, object.get(), first_library});
++            pending_.push_back({symbol.name, object-&gt;path, first_library});
+         }
+     }
+     objects_.push_back(std::move(object));
+@@ -88,9 +89,23 @@ bool Resolver::open_default_libraries() {
+ void Resolver::load_members() {
+     apply_directives(options_.directives, "the command line");
+     open_default_libraries();
++    // ロード構成はどこからも参照されないので、リンカーが探す。なくてもエラーにはしない。
++    pending_.push_back({"_load_config_used", "minilink", 0});
+     do {
+         load_pending();
+     } while (use_alternate_names());
++    add_linker_symbols();
++}
++
++// リンカーが定義すべき名前のうち、定義が見つからなかったものだけを定義する。
++void Resolver::add_linker_symbols() {
++    std::vector&lt;std::string_view&gt; names;
++    for (const Reference&amp; reference : unresolved_) {
++        if (is_linker_symbol(reference.name) &amp;&amp; !std::ranges::contains(names, reference.name)) {
++            names.push_back(reference.name);
++        }
++    }
++    if (!names.empty()) add_object(define_linker_symbols(names));
+ }
+ 
+ // 代わりの名前を使うのは、すべてのライブラリを探しても見つからなかったときだけ。
+@@ -106,7 +121,7 @@ bool Resolver::use_alternate_names() {
+         diagnostics_.verbose(
+             [&amp;] { return std::format("using '{}' for '{}'", it-&gt;second, it-&gt;first); });
+         symbols_.add_alias(it-&gt;first, it-&gt;second);
+-        pending_.push_back({it-&gt;second, reference.object, reference.first_library});
++        pending_.push_back({it-&gt;second, reference.requester, reference.first_library});
+         added = true;
+     }
+     return added;
+@@ -141,7 +156,7 @@ bool Resolver::load(const Reference&amp; reference) {
+                         std::string_view(member.name).substr(member.name.find_last_of("/\\") + 1));
+         diagnostics_.verbose([&amp;] {
+             return std::format("loaded {}\n    for {}\n    referenced by {}", path,
+-                               diagnostics_.display_name(reference.name), reference.object-&gt;path);
++                               diagnostics_.display_name(reference.name), reference.requester);
+         });
+         if (identify_file(member.data) == FileKind::ShortImport) {
+             if (auto import = parse_import(path, member.data, diagnostics_)) {</pre>
+
+<p>リンカーのシンボルは、<b>ほかに定義がないときだけ</b>作ります。先に全部作ると、必要のないものまで加わるうえに、CRT側に定義があったときに重複してしまいます。</p>
+
+<p><code>_load_config_used</code>は、「探すが、なくてもよい」シンボルです。待ち行列に直接加えると、見つからなくても未定義としては報告されません。第22章までのようにCRTを使わないプログラムでは、ロード構成はないままになります。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -9,7 +9,9 @@
+ #include "minilink_core/common.h"
+ #include "minilink_core/entry_point.h"
+ #include "minilink_core/layout.h"
++#include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
++#include "minilink_core/synthetic.h"
+ #include "minilink_core/undefined.h"
+ 
+ namespace minilink {
+@@ -66,6 +68,7 @@ std::optional&lt;std::uint32_t&gt; find_entry(const SymbolTable&amp; symbols, const Layout
+ // 定義の番地を求める。出力しないセクションにあるなら、値を返さない。
+ std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const Layout&amp; layout) {
+     const Symbol&amp; symbol = *definition.symbol;
++    if (symbol.section_number == kSymbolImage) return RelocationTarget{.rva = symbol.value};
+     if (symbol.section_number &lt; 0) {
+         // 絶対シンボルは番地そのものを表すので、イメージベースを引いてRVAにそろえる。
+         // 0より小さくなるときは、64ビットの2の補数で表す。
+@@ -149,6 +152,7 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+ 
+     Image image{.subsystem = entry-&gt;subsystem, .entry_rva = *entry_rva};
+     image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
++    image.directories[pe::kDirectoryLoadConfig] = find_load_config(symbols, *layout);
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));</pre>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -23,6 +23,7 @@ struct DataDirectory {
+ 
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
++inline constexpr std::size_t kDirectoryLoadConfig = 10;
+ inline constexpr std::size_t kDirectoryImportAddressTable = 12;
+ 
+ // 1つのDLLから取り込むものを表す。値はすべてRVA。最後に、すべて0のものを置く。</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -53,6 +53,8 @@
+     &lt;ClInclude Include="library_path.h" /&gt;
+     &lt;ClInclude Include="linker.h" /&gt;
+     &lt;ClCompile Include="linker.cpp" /&gt;
++    &lt;ClCompile Include="linker_symbols.cpp" /&gt;
++    &lt;ClInclude Include="linker_symbols.h" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+     &lt;ClCompile Include="object_file.cpp" /&gt;
+     &lt;ClInclude Include="pe.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -157,6 +157,37 @@ TEST_F(LinkerTest, AllocatesCommonAndUsesAbsoluteValue) {
+     EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 8), 42u);
+ }
+ 
++TEST_F(LinkerTest, DefinesLinkerSymbolsAndLoadConfig) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    const int config =
++        builder.add_section(".rdata", 0x40400040, {"....\x18\0\0\0................", 24});
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_symbol("_load_config_used", 4, config, coff::kClassExternal);
++    const auto base = builder.add_symbol("__ImageBase", 0, 0, coff::kClassExternal);
++    const auto count = builder.add_symbol("__guard_fids_count", 0, 0, coff::kClassExternal);
++    const int data = builder.add_section(".data", 0xC0300040, std::string(16, '\1'));
++    builder.add_relocation(data, 0, base, coff::kRelAddr32Nb);
++    builder.add_relocation(data, 8, count, coff::kRelAddr64);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[2].data, 0), 0x01010101u);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[2].data, 8), 0x0101010101010101u);
++    EXPECT_EQ(image-&gt;directories[10].rva, 0x2004u);
++    EXPECT_EQ(image-&gt;directories[10].size, 0x18u);
++}
++
++TEST_F(LinkerTest, KeepsUserDefinitionOfLinkerSymbol) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    const int data = builder.add_section(".data", 0xC0300040, std::string(8, '\0'));
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto flags = builder.add_symbol("__guard_flags", 0, 0, coff::kClassExternal);
++    builder.add_relocation(data, 0, flags, coff::kRelAddr64);
++    more.emplace_back().add_symbol("__guard_flags", 7, -1, coff::kClassExternal);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 7u);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 25</pre>
+
+<pre data-log="ch25#switch">
+&gt; minilink switch.obj /ENTRY:entry; .\switch.exe
+[exit code: 42]</pre>
+
+<p><code>switch</code>文が動きました。続いて、<code>main</code>です。</p>
+
+<pre data-log="ch25#link">
+&gt; minilink ret42.obj
+minilink: warning ML2007: MSVCRT.lib(initsect.obj): ignored unsupported directive '/MERGE:.rtc=.rdata'
+minilink: warning ML2007: MSVCRT.lib(initializers.obj): ignored unsupported directive '/disallowlib:msvcrtd.lib'
+[exit code: 0]</pre>
+
+<pre data-log="ch25#run">
+&gt; .\ret42.exe
+[exit code: 42]</pre>
+
+<p><b>何のオプションも付けずに、普通のC++のプログラムをリンクできました。</b> <code>printf</code>も動きます。</p>
+
+<p class="file">samples/ch25/hello.cpp</p>
+<pre data-src="samples/ch25/hello.cpp">
+#include &lt;cstdio&gt;
+
+int main() {
+    std::printf("Hello from printf: %d\n", 42);
+}</pre>
+
+<pre data-log="ch25#printf">
+&gt; minilink hello.obj 2&gt;$null; .\hello.exe
+Hello from printf: 42
+[exit code: 0]</pre>
+
+<p>第1章で「リンカーを自分で作る」と決めてから、25章かかりました。ここまでに実装したものは、どれか1つでも欠けると動きません。<code>ADDR64</code>の再配置、<code>$</code>の整列（CRTの初期化関数の表）、COMMON、絶対シンボル、インポート、別名のすべてを、この短いプログラムが使っています。</p>
+
+<p>ロード構成も確かめます。</p>
+
+<pre data-log="ch25#config">
+&gt; (dumpbin /nologo /headers /loadconfig hello.exe) -match "Load Configuration Dir|^ +[0-9A-F]{8} size$|Security Cookie|Guard (CF|Flags)|CF Instr"
+            6020 [     140] RVA [size] of Load Configuration Directory
+            00000140 size
+    000000014000A040 Security Cookie
+    000000014000C000 Guard CF address of check-function pointer
+    000000014000C010 Guard CF address of dispatch-function pointer
+    0000000000000000 Guard CF function table
+                   0 Guard CF function count
+            00000000 Guard Flags
+    0000000000000000 Guard CF address taken IAT entry table
+                   0 Guard CF address taken IAT entry count
+    0000000000000000 Guard CF long jump target table
+                   0 Guard CF long jump target count
+[exit code: 0]</pre>
+
+<p><code>/MERGE</code>と<code>/disallowlib</code>には対応していないので、警告が出ています。第27章と第30章で対応します。例外の表もまだないので、例外を投げるプログラムは動きません（第29章）。</p>
+
+<p>テストは累計126件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch25#members">
+&gt; "minilink: $(Get-Members "minilink hello.obj /VERBOSE")"; "link: $(Get-Members "link /nologo hello.obj /OUT:ms.exe /VERBOSE:LIB /VERBOSE:REF /VERBOSE")"
+minilink: 72
+link: 87
+[exit code: 0]</pre>
+
+<p><code>link.exe</code>のほうが15個多く取り込んでいます。差を調べると、すべて<code>kernel32.lib</code>などのインポートライブラリのメンバーでした。<code>link.exe</code>は、第21章で見たディスクリプターの入ったメンバーを、DLLごとに2つと、全体で1つ取り込みます。DLLは7つなので、2 × 7 + 1 = 15です。それ以外のメンバーは、種類も数も一致しました。</p>
+
+<pre data-log="ch25#config-ms">
+&gt; link /nologo hello.obj /OUT:ms.exe; (dumpbin /nologo /loadconfig ms.exe) -match "Guard Flags|CF Instr|Security Cookie"
+    0000000140003040 Security Cookie
+            00000100 Guard Flags
+                       CF instrumented
+[exit code: 0]</pre>
+
+<p><code>link.exe</code>は、<code>/guard:cf</code>を付けなくても<code>Guard Flags</code>に<code>100</code>（CF instrumented）を入れています。minilinkは0にしました。これは本書の判断です。</p>
+
+<pre data-log="ch25#size">
+&gt; Get-ChildItem hello.exe, ms.exe | ForEach-Object { "$($_.Name) $($_.Length)" }
+hello.exe 14336
+ms.exe 9728
+[exit code: 0]</pre>
+
+<p>minilinkのEXEのほうが大きいのは、似たセクションを統合していないことと、使わないコードを捨てていないことが主な理由です。第27章と第35章で小さくします。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li><code>__ImageBase</code>はイメージの先頭。<code>switch</code>文の飛び先の表などが使う</li>
+<li><code>_load_config_used</code>は、リンカーが自分から探してローダーに知らせる</li>
+<li>対応していない保護機能は、対応していないと正直に書く</li>
+</ul>
+
+<ol>
+<li><code>extern "C" char __ImageBase;</code>と宣言して、<code>&amp;__ImageBase</code>を表示すると、minilinkで作ったEXEでは何が表示されますか。</li>
+<li><code>__ImageBase</code>を、値が<code>140000000</code>の絶対シンボルとして作ると、どんな問題が起きますか。（<code>Symbol</code>の値の型を見てください）</li>
+<li>CRTを使わないEXEに、ロード構成がないと何が困りますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch25">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The Load Configuration Structure」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/guard-enable-guard-checks">/GUARD</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/secbp/control-flow-guard">Control Flow Guard</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch24.html">← 第24章 別名と強制参照</a> ／ <a href="index.html">目次</a> ／ <a href="ch26.html">第26章 弱い外部シンボルと静的CRT →</a></footer>
+</body>
+</html>

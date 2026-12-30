@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第9章 セクションの配置 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch08.html">← 第8章</a> ／ <a href="index.html">目次</a> ／ <a href="ch10.html">第10章 →</a></nav>
+<p class="part">第3部 最初のEXE</p>
+<h1>第9章 セクションの配置</h1>
+
+<p>前章のEXEには、機械語だけが入っていました。普通のプログラムには、定数、初期値のある変数、初期値のない変数もあります。それらは性質が違うので、別々のセクションに分かれています。</p>
+
+<p>この章では、入力のセクションを種類ごとにまとめ、それぞれの番地を決めます。リンカーの中心になる仕事の1つ、<b>配置（layout）</b>です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch09/sections.cpp</p>
+<pre data-src="samples/ch09/sections.cpp">
+extern "C" const int primes[] = {2, 3, 5, 7};
+extern "C" int counter = 5;
+extern "C" char buffer[0x3000] = {};
+
+extern "C" int twice(int x) {
+    return x * 2;
+}
+
+extern "C" int entry() {
+    return 42;
+}</pre>
+
+<p>オブジェクトには、8つのセクションがあります。</p>
+
+<pre data-log="ch09#dump" data-lines="4-13">
+sections: 8
+   #  name                 size   offset align  flags
+   1  .drectve                3      154     1  info remove
+   2  .debug$S               98      157     1  data discard read
+   3  .rdata                 10      1EF     8  data read
+   4  .data                   4      1FF     4  data read write
+   5  .bss                 3000        0    16  bss read write
+   6  .text$mn                6      203     4  code comdat execute read
+   7  .text$mn                4      209     4  code comdat execute read
+   8  .chks64                40      20D     0  info remove</pre>
+
+<p>前章のminilinkでリンクしてみます。</p>
+
+<pre data-log="ch09-before#link">
+&gt; minilink sections.obj /ENTRY:entry; (dumpbin /nologo /headers sections.exe) -match "number of sections| name$"
+               1 number of sections
+   .text name
+[exit code: 0]</pre>
+
+<p><b>エラーも警告も出ません。</b> しかし、できたEXEには<code>.text</code>しかありません。変数はどこにも入っておらず、関数<code>twice</code>も消えています。<code>entry</code>が変数を使わないので動いてしまいますが、これは運がよいだけです。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>まとめる</h3>
+
+<p>オブジェクトのセクションを<b>入力セクション</b>、EXEのセクションを<b>出力セクション</b>と呼びます。<code>.text$mn</code>のように<code>$</code>を含む名前は、<code>$</code>より前が出力セクションの名前になります。<code>$</code>より後ろは、並べる順番を決めるためのもので、第17章で扱います。この章では、見つけた順に並べます。</p>
+
+<p><code>.text$mn</code>が2つあるのは、<code>/O1</code>に含まれる<code>/Gy</code>の働きで、関数が1つずつ別のセクションに入っているからです。2つとも<code>.text</code>にまとめます。</p>
+
+<h3>捨てる</h3>
+
+<p>EXEに入れないものもあります。</p>
+
+<div class="table"><table>
+<tr><th>セクション</th><th>中身</th><th>捨てる根拠</th></tr>
+<tr><td><code>.drectve</code></td><td>リンカーへの指示</td><td>属性に<code>info</code>と<code>remove</code>がある</td></tr>
+<tr><td><code>.chks64</code></td><td>各セクションのチェックサムとみられる</td><td>属性に<code>info</code>と<code>remove</code>がある</td></tr>
+<tr><td><code>.debug$S</code></td><td>デバッグ情報</td><td>名前。EXEではなくPDBに入れるもの（第41章）</td></tr>
+</table></div>
+
+<p><code>remove</code>は、「PE Format」で<code>IMAGE_SCN_LNK_REMOVE</code>と呼ばれる属性です。「実行可能ファイルの一部にならない」と定められています。<code>.chks64</code>は「PE Format」に説明がなく、中身は名前と大きさからの推測です。しかし、属性に従えば、正体を知らなくても正しく扱えます。</p>
+
+<h3>2種類の間隔</h3>
+
+<p>前章で見たとおり、メモリー上では<code>1000</code>、ファイル上では<code>200</code>ごとに区切ります。</p>
+
+<p>メモリーの間隔が<code>1000</code>なのは、保護をページ単位でしか設定できないからです。定数は読み取り専用、変数は書き込み可能、機械語は実行可能にしたいので、同じページに混ぜることはできません。</p>
+
+<p>ファイルのほうは、保護と関係がありません。<code>1000</code>ごとに区切ると、すき間の分だけファイルが大きくなるので、もっと細かく区切ります。</p>
+
+<p>その結果、<b>同じデータでも、ファイル上の位置とメモリー上の位置は違います</b>。</p>
+
+<figure>
+<svg viewBox="0 0 740 350" role="img" aria-label="左がファイル、右がメモリー。ファイルの200の.rdataがRVA1000へ、400の.dataが2000へ、600の.textが6000へ対応する。.bssはファイルになく、メモリーの3000から6000を占める">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="170" y="18" text-anchor="middle">ファイル（オフセット）</text><text x="540" y="18" text-anchor="middle">メモリー（RVA）</text>
+  <rect class="box" x="80" y="30" width="180" height="34"/><text x="170" y="52" text-anchor="middle">ヘッダー</text>
+  <rect class="box" x="80" y="64" width="180" height="34"/><text class="mono" x="170" y="86" text-anchor="middle">.rdata</text>
+  <rect class="box" x="80" y="98" width="180" height="34"/><text class="mono" x="170" y="120" text-anchor="middle">.data</text>
+  <rect class="box" x="80" y="132" width="180" height="34"/><text class="mono" x="170" y="154" text-anchor="middle">.text</text>
+  <text class="mono" x="70" y="42" text-anchor="end">0</text><text class="mono" x="70" y="76" text-anchor="end">200</text><text class="mono" x="70" y="110" text-anchor="end">400</text><text class="mono" x="70" y="144" text-anchor="end">600</text><text class="mono" x="70" y="172" text-anchor="end">800</text>
+  <rect class="box" x="450" y="30" width="180" height="42"/><text x="540" y="56" text-anchor="middle">ヘッダー</text>
+  <rect class="box" x="450" y="72" width="180" height="42"/><text class="mono" x="540" y="98" text-anchor="middle">.rdata</text>
+  <rect class="box" x="450" y="114" width="180" height="42"/><text class="mono" x="540" y="140" text-anchor="middle">.data</text>
+  <rect class="hot" x="450" y="156" width="180" height="126"/><text class="mono" x="540" y="216" text-anchor="middle">.bss</text><text class="sub" x="540" y="236" text-anchor="middle">Windowsが0で埋める</text>
+  <rect class="box" x="450" y="282" width="180" height="42"/><text class="mono" x="540" y="308" text-anchor="middle">.text</text>
+  <text class="mono" x="640" y="42">0</text><text class="mono" x="640" y="84">1000</text><text class="mono" x="640" y="126">2000</text><text class="mono" x="640" y="168">3000</text><text class="mono" x="640" y="294">6000</text><text class="mono" x="640" y="328">7000</text>
+  <path class="arrow" marker-end="url(#a)" d="M260 47L446 51"/>
+  <path class="arrow" marker-end="url(#a)" d="M260 81L446 93"/>
+  <path class="arrow" marker-end="url(#a)" d="M260 115L446 135"/>
+  <path class="arrow" marker-end="url(#a)" d="M260 149L446 303"/>
+</svg>
+<figcaption>図9-1　<code>sections.exe</code>の、ファイル上とメモリー上の配置</figcaption>
+</figure>
+
+<h3><code>.bss</code>はファイルにない</h3>
+
+<p><code>.bss</code>は、初期値のない（すべて0の）変数です。<code>buffer</code>は12,288バイト（16進数で<code>3000</code>）ありますが、0が並ぶだけなので、ファイルに入れる必要はありません。セクションヘッダーの「メモリー上の大きさ」だけを<code>3000</code>にし、「ファイル上の大きさ」を0にすると、Windowsが0で埋めてくれます。</p>
+
+<h3>手で計算する</h3>
+
+<p>出力セクションは4つです。ヘッダーの終わりを前章と同じように求めます。</p>
+
+<pre>148 + 28 × 4 = 1E8  →  200の倍数に切り上げて  200</pre>
+
+<p>メモリーでは、次のページ<code>1000</code>から始めます。それぞれの始まりは、前のセクションの終わりを<code>1000</code>の倍数に切り上げた位置です。</p>
+
+<div class="table"><table>
+<tr><th>セクション</th><th>大きさ</th><th>RVA</th><th>終わり</th><th>ファイル上の大きさ</th><th>ファイル上の位置</th></tr>
+<tr><td><code>.rdata</code></td><td>10</td><td>1000</td><td>1010</td><td>200</td><td>200</td></tr>
+<tr><td><code>.data</code></td><td>4</td><td>2000</td><td>2004</td><td>200</td><td>400</td></tr>
+<tr><td><code>.bss</code></td><td>3000</td><td>3000</td><td>6000</td><td>0</td><td>なし</td></tr>
+<tr><td><code>.text</code></td><td>C</td><td>6000</td><td>600C</td><td>200</td><td>600</td></tr>
+</table></div>
+
+<p><code>.text</code>の大きさは、6バイトの関数と4バイトの関数なので、合計は<code>A</code>のはずです。<code>C</code>になるのは、2つ目の関数が4バイトのアラインメントを求めているからです。</p>
+
+<pre>1つ目の終わり 6006  →  4の倍数に切り上げて  6008  →  終わりは 6008 + 4 = 600C</pre>
+
+<p>イメージの大きさは、<code>600C</code>を切り上げた<code>7000</code>、ファイルの大きさは<code>600 + 200 = 800</code>です。エントリーポイントのRVAは、<code>entry</code>が<code>.text</code>の先頭なので<code>6000</code>です。</p>
+
+<h2>3. 実装</h2>
+
+<h3>配置</h3>
+
+<p>配置の結果を表す型と、それを決める関数を作ります。</p>
+
+<p class="file">src/minilink_core/layout.h</p>
+<pre data-src="src/minilink_core/layout.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// 出力セクションの中に置いた、1つの入力セクション。
+struct PlacedSection {
+    const Section* section = nullptr;
+    std::size_t object_index = 0;
+    std::size_t section_index = 0;
+    std::uint32_t offset = 0;  // 出力セクションの先頭からの距離
+};
+
+struct OutputSection {
+    std::string name;
+    std::uint32_t characteristics = 0;
+    std::uint32_t rva = 0;
+    std::uint32_t virtual_size = 0;
+    std::vector&lt;PlacedSection&gt; inputs;
+};
+
+struct Layout {
+    std::vector&lt;OutputSection&gt; sections;
+    // section_rvas[オブジェクトの番号][セクション番号 - 1]。出力しないセクションは0。
+    std::vector&lt;std::vector&lt;std::uint32_t&gt;&gt; section_rvas;
+};
+
+// 入力セクションを名前ごとにまとめ、番地を決める。objects は結果より長く残しておく。
+std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/layout.cpp</p>
+<pre data-src="src/minilink_core/layout.cpp">
+#include "minilink_core/layout.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/align.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/image.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint64_t kMaxImageSize = 0x80000000;  // 2GB
+constexpr std::size_t kMaxSections = 96;             // Windowsのローダーの上限
+
+constexpr std::uint32_t kAccessMask =
+    coff::kSectionExecute | coff::kSectionRead | coff::kSectionWrite;
+constexpr std::uint32_t kContentMask =
+    coff::kSectionCode | coff::kSectionInitializedData | coff::kSectionUninitializedData;
+
+// 実行時に必要なセクションだけを出力する。
+bool is_needed(const Section&amp; section) {
+    if (section.characteristics &amp; (coff::kSectionInfo | coff::kSectionRemove)) return false;
+    if (section.name.starts_with(".debug$")) return false;
+    return section.size != 0;
+}
+
+// ".text$mn" の "$" より前が、出力セクションの名前になる。
+std::string_view output_name(std::string_view name) {
+    return name.substr(0, name.find('$'));
+}
+
+// 名前と保護属性が同じ出力セクションを探す。なければ作る。
+OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp; input) {
+    const std::string_view name = output_name(input.name);
+    const std::uint32_t access = input.characteristics &amp; kAccessMask;
+    const auto it = std::ranges::find_if(sections, [&amp;](const OutputSection&amp; s) {
+        return s.name == name &amp;&amp; (s.characteristics &amp; kAccessMask) == access;
+    });
+    if (it != sections.end()) return *it;
+    return sections.emplace_back(OutputSection{.name = std::string(name)});
+}
+
+}  // namespace
+
+std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnostics&amp; diagnostics) {
+    // 出力しないセクションの番地は、0のまま残る。
+    Layout layout;
+    for (const ObjectFile&amp; object : objects) {
+        layout.section_rvas.emplace_back(object.sections.size());
+    }
+
+    // 1. 入力セクションを、見つけた順にまとめる。
+    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+        for (std::size_t j = 0; j &lt; objects[i].sections.size(); ++j) {
+            const Section&amp; input = objects[i].sections[j];
+            if (!is_needed(input)) continue;
+            OutputSection&amp; output = find_or_add(layout.sections, input);
+            output.characteristics |= input.characteristics &amp; (kAccessMask | kContentMask);
+            output.inputs.push_back({.section = &amp;input, .object_index = i, .section_index = j});
+        }
+    }
+    if (layout.sections.size() &gt; kMaxSections) {
+        diagnostics.error(DiagCode::TooManySections,
+                          std::format("the output would have {} sections; Windows allows {}",
+                                      layout.sections.size(), kMaxSections));
+        return std::nullopt;
+    }
+
+    // 2. 前から順に番地を割り当てる。計算は64ビットで行い、上限を超えたら止める。
+    std::uint64_t rva = first_section_rva(layout.sections.size());
+    for (OutputSection&amp; output : layout.sections) {
+        output.rva = static_cast&lt;std::uint32_t&gt;(rva);
+        for (PlacedSection&amp; input : output.inputs) {
+            const std::uint32_t alignment = input.section-&gt;alignment();
+            rva = align_up(rva, alignment == 0 ? 16 : alignment);
+            input.offset = static_cast&lt;std::uint32_t&gt;(rva - output.rva);
+            layout.section_rvas[input.object_index][input.section_index] =
+                static_cast&lt;std::uint32_t&gt;(rva);
+            rva += input.section-&gt;size;
+            if (rva &gt; kMaxImageSize) {
+                diagnostics.error(
+                    DiagCode::ImageTooLarge,
+                    std::format("the output is larger than 2 GB (in section '{}')", output.name));
+                return std::nullopt;
+            }
+        }
+        output.virtual_size = static_cast&lt;std::uint32_t&gt;(rva - output.rva);
+        rva = align_up(rva, kSectionAlignment);
+    }
+
+    return layout;
+}
+
+}  // namespace minilink</pre>
+
+<p>設計上の判断を3つ説明します。</p>
+
+<p><b>保護属性が違うものは、名前が同じでもまとめません。</b> まとめると、読み取り専用のデータが書き込めるようになってしまいます。</p>
+
+<p><b>番地そのものをアラインメントに合わせます。</b> セクションの先頭からの距離だけを合わせると、<code>2000</code>のアラインメントを求めるデータが、<code>1000</code>から始まる出力セクションに置かれたとき、正しい番地になりません。</p>
+
+<p><b>途中の計算を64ビットで行います。</b> <code>.bss</code>は、中身がなくても大きさだけで4GB近くまで書けます。32ビットで足していくと、あふれて小さな番地に戻り、ほかのセクションと重なります。</p>
+
+<p>上限の2GBは本書の判断です。x64の命令の多くは、前後2GBまでの距離しか表せないので、これより大きいと、第10章の再配置で届かない組み合わせが出てきます。セクションの数の上限96個は、「PE Format」に書かれたローダーの制限です。</p>
+
+<p><code>section_rvas</code>は、入力セクションから番地を引くための表です。次章の再配置で使います。</p>
+
+<h3>リンク</h3>
+
+<p><code>linker.cpp</code>は、前章の簡略版をほぼ書き直したので、全文を載せます。</p>
+
+<p class="file">src/minilink_core/linker.cpp</p>
+<pre data-src="src/minilink_core/linker.cpp">
+#include "minilink_core/linker.h"
+
+#include &lt;format&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/coff.h"
+#include "minilink_core/layout.h"
+
+namespace minilink {
+namespace {
+
+const Symbol* find_definition(const ObjectFile&amp; object, const std::string&amp; name) {
+    for (const Symbol&amp; symbol : object.symbols) {
+        if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number &gt; 0 &amp;&amp;
+            symbol.name == name) {
+            return &amp;symbol;
+        }
+    }
+    return nullptr;
+}
+
+// 入力セクションの中身を、決められた位置に並べる。
+ImageSection make_image_section(const OutputSection&amp; output) {
+    ImageSection result{.name = output.name,
+                        .characteristics = output.characteristics,
+                        .rva = output.rva,
+                        .virtual_size = output.virtual_size};
+    // コードのすき間は int 3 で埋める。誤って実行したら、そこで止まる。
+    const std::byte padding{output.characteristics &amp; coff::kSectionCode ? std::uint8_t{0xCC}
+                                                                        : std::uint8_t{0}};
+    for (const PlacedSection&amp; input : output.inputs) {
+        if (input.section-&gt;data.empty()) continue;  // 初期値のない変数は、ファイルに置かない
+        result.data.resize(input.offset, padding);
+        result.data.append_range(input.section-&gt;data);
+    }
+    return result;
+}
+
+// エントリーポイントのRVAを求める。
+std::optional&lt;std::uint32_t&gt; find_entry(const ObjectFile&amp; object, const Layout&amp; layout,
+                                        const std::string&amp; name, Diagnostics&amp; diagnostics) {
+    const Symbol* entry = find_definition(object, name);
+    if (!entry) {
+        diagnostics.error(DiagCode::InvalidEntryPoint,
+                          std::format("entry point '{}' is not defined", name));
+        return std::nullopt;
+    }
+    const std::size_t index = entry-&gt;section_number - 1;
+    const Section&amp; section = object.sections[index];
+    const std::uint32_t section_rva = layout.section_rvas[0][index];
+    if (section_rva == 0 || !(section.characteristics &amp; coff::kSectionExecute) ||
+        entry-&gt;value &gt;= section.data.size()) {
+        diagnostics.error(DiagCode::InvalidEntryPoint,
+                          std::format("entry point '{}' is not in executable code", name));
+        return std::nullopt;
+    }
+    return section_rva + entry-&gt;value;
+}
+
+bool has_relocations(const Layout&amp; layout) {
+    for (const OutputSection&amp; output : layout.sections) {
+        for (const PlacedSection&amp; input : output.inputs) {
+            if (!input.section-&gt;relocations.empty()) return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
+                                  Diagnostics&amp; diagnostics) {
+    if (objects.size() != 1) {
+        diagnostics.error(DiagCode::NotImplemented,
+                          "linking more than one object file is not implemented yet");
+        return std::nullopt;
+    }
+    const ObjectFile&amp; object = objects.front();
+
+    const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+    if (!layout) return std::nullopt;
+    const auto entry_rva = find_entry(object, *layout, options.entry, diagnostics);
+    if (!entry_rva) return std::nullopt;
+
+    if (has_relocations(*layout)) {
+        diagnostics.warning(DiagCode::RelocationsNotApplied,
+                            std::format("{}: relocations are not applied yet; the program will "
+                                        "not work correctly",
+                                        object.path));
+    }
+
+    Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};
+    for (const OutputSection&amp; output : layout-&gt;sections) {
+        image.sections.push_back(make_image_section(output));
+    }
+    return image;
+}
+
+}  // namespace minilink</pre>
+
+<p>機械語のすき間は、0ではなく<code>CC</code>で埋めます。<code>CC</code>は、デバッガーのブレークポイントに使われる<code>int 3</code>命令です。誤ってすき間を実行しても、その場で止まるので、原因を見つけやすくなります。</p>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -67,6 +67,8 @@ pe::OptionalHeader make_optional_header(const Image&amp; image) {
+             header.size_of_code += raw_size;
+         } else if (section.characteristics &amp; coff::kSectionInitializedData) {
+             header.size_of_initialized_data += raw_size;
++        } else if (section.characteristics &amp; coff::kSectionUninitializedData) {
++            header.size_of_uninitialized_data += align32(section.virtual_size, kFileAlignment);
+         }
+         end = std::uint64_t{section.rva} + section.virtual_size;
+     }</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -24,6 +24,8 @@ enum class DiagCode {
+     UnsupportedMachine = 2003,
+     UnsupportedFileKind = 2004,
+     InvalidEntryPoint = 3001,
++    ImageTooLarge = 3002,
++    TooManySections = 3003,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+     RelocationsNotApplied = 9002,  // 第11章でなくなる</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -35,6 +35,8 @@
+     &lt;ClCompile Include="file_system.cpp" /&gt;
+     &lt;ClInclude Include="image.h" /&gt;
+     &lt;ClCompile Include="image.cpp" /&gt;
++    &lt;ClInclude Include="layout.h" /&gt;
++    &lt;ClCompile Include="layout.cpp" /&gt;
+     &lt;ClInclude Include="linker.h" /&gt;
+     &lt;ClCompile Include="linker.cpp" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/layout_test.cpp</p>
+<pre data-src="tests/layout_test.cpp">
+#include "minilink_core/layout.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kText = 0x60000020;   // code execute read
+constexpr std::uint32_t kRData = 0x40000040;  // data read
+constexpr std::uint32_t kData = 0xC0000040;   // data read write
+constexpr std::uint32_t kAlign1 = 0x00100000;
+constexpr std::uint32_t kAlign16 = 0x00500000;
+constexpr std::uint32_t kAlign8192 = 0x00E00000;
+
+class LayoutTest : public testing::Test {
+protected:
+    // 入力を加える。parse_object の結果は objects に残る。
+    void add(const ObjBuilder&amp; builder) {
+        objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
+    }
+
+    std::vector&lt;ObjectFile&gt; objects;
+    Diagnostics diagnostics;
+};
+
+TEST_F(LayoutTest, MergesByNameBeforeDollar) {
+    ObjBuilder a;
+    a.add_section(".text$mn", kText | kAlign16, "\xC3");
+    a.add_section(".data", kData | kAlign1, "abc");
+    a.add_section(".text$x", kText | kAlign16, "\xC3");
+    add(a);
+    const auto layout = make_layout(objects, diagnostics);
+
+    ASSERT_TRUE(layout.has_value());
+    ASSERT_EQ(layout-&gt;sections.size(), 2u);
+    EXPECT_EQ(layout-&gt;sections[0].name, ".text");
+    EXPECT_EQ(layout-&gt;sections[0].rva, 0x1000u);
+    EXPECT_EQ(layout-&gt;sections[0].virtual_size, 0x11u);
+    EXPECT_EQ(layout-&gt;sections[1].name, ".data");
+    EXPECT_EQ(layout-&gt;sections[1].rva, 0x2000u);
+    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x1010}));
+}
+
+TEST_F(LayoutTest, KeepsInputOrderAcrossObjects) {
+    for (int i = 0; i &lt; 2; ++i) {
+        ObjBuilder builder;
+        builder.add_section(".text", kText | kAlign1, "\xC3");
+        add(builder);
+    }
+    const auto layout = make_layout(objects, diagnostics);
+    ASSERT_TRUE(layout.has_value());
+    EXPECT_EQ(layout-&gt;section_rvas[0][0], 0x1000u);
+    EXPECT_EQ(layout-&gt;section_rvas[1][0], 0x1001u);
+}
+
+TEST_F(LayoutTest, DropsSectionsNotNeededAtRunTime) {
+    ObjBuilder builder;
+    builder.add_section(".drectve", coff::kSectionInfo | coff::kSectionRemove, "x");
+    builder.add_section(".debug$S", 0x42100040, "x");
+    builder.add_section(".text", kText, "");
+    builder.add_section(".rdata", kRData, "x");
+    add(builder);
+    const auto layout = make_layout(objects, diagnostics);
+    ASSERT_TRUE(layout.has_value());
+    ASSERT_EQ(layout-&gt;sections.size(), 1u);
+    EXPECT_EQ(layout-&gt;sections[0].name, ".rdata");
+    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0, 0, 0, 0x1000}));
+}
+
+TEST_F(LayoutTest, NeverMergesDifferentAccess) {
+    ObjBuilder builder;
+    builder.add_section(".mine", kRData, "x");
+    builder.add_section(".mine", kData, "x");
+    add(builder);
+    const auto layout = make_layout(objects, diagnostics);
+    ASSERT_TRUE(layout.has_value());
+    ASSERT_EQ(layout-&gt;sections.size(), 2u);
+    EXPECT_EQ(layout-&gt;sections[0].characteristics, kRData);
+}
+
+TEST_F(LayoutTest, AlignsAddressEvenAbovePageSize) {
+    ObjBuilder builder;
+    builder.add_section(".data", kData | kAlign1, "x");
+    builder.add_section(".data", kData | kAlign8192, "x");
+    builder.add_section(".data", kData, "x");  // 指定がなければ16
+    add(builder);
+    const auto layout = make_layout(objects, diagnostics);
+    ASSERT_TRUE(layout.has_value());
+    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x2010}));
+}
+
+TEST_F(LayoutTest, RejectsTooLargeImage) {
+    ObjBuilder fits;
+    fits.add_bss(".bss", 0x80000000 - 0x1000);
+    add(fits);
+    EXPECT_TRUE(make_layout(objects, diagnostics).has_value());
+
+    ObjBuilder more;
+    more.add_bss(".bss", 1);
+    add(more);
+    EXPECT_FALSE(make_layout(objects, diagnostics).has_value());
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::ImageTooLarge);
+}
+
+TEST_F(LayoutTest, RejectsTooManySections) {
+    ObjBuilder builder;
+    for (int i = 0; i &lt; 96; ++i) builder.add_section("s" + std::to_string(i), kData, "x");
+    add(builder);
+    const auto layout = make_layout(objects, diagnostics);
+    ASSERT_TRUE(layout.has_value());
+    EXPECT_EQ(layout-&gt;sections[0].rva, 0x2000u);  // ヘッダーが1ページに入らない
+
+    ObjBuilder one_more;
+    one_more.add_section("last", kData, "x");
+    add(one_more);
+    EXPECT_FALSE(make_layout(objects, diagnostics).has_value());
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::TooManySections);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>RejectsTooLargeImage</code>は、上限にちょうど収まる場合と、1バイト超える場合を試します。<code>.bss</code>は中身を持たないので、2GBのテストでもメモリーは使いません。</p>
+
+<p><code>RejectsTooManySections</code>では、96個のときに最初の番地が<code>2000</code>になることも確かめています。ヘッダーが<code>1000</code>バイトに入りきらなくなるためです。最初のセクションを<code>1000</code>に固定していたら、ヘッダーと重なっていました。</p>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -34,6 +34,25 @@ TEST_F(LinkerTest, EntryPointIsRvaOfSymbol) {
+     EXPECT_TRUE(diagnostics.items().empty());
+ }
+ 
++TEST_F(LinkerTest, FillsGapsAndOmitsUninitializedData) {
++    const int text = builder.add_section(".text$mn", kCode | 0x00300000, "\xC3");
++    builder.add_section(".data", 0xC0300040, "a");
++    builder.add_bss(".bss", 0x3000);
++    builder.add_section(".text$mn", kCode | 0x00300000, "\xC3");
++    builder.add_section(".data", 0xC0300040, "b");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    ASSERT_EQ(image-&gt;sections.size(), 3u);
++    constexpr std::byte kInt3{0xCC};
++    EXPECT_EQ(image-&gt;sections[0].data,
++              (std::vector{std::byte{0xC3}, kInt3, kInt3, kInt3, std::byte{0xC3}}));
++    EXPECT_EQ(image-&gt;sections[1].data, (std::vector{std::byte{'a'}, std::byte{0}, std::byte{0},
++                                                    std::byte{0}, std::byte{'b'}}));
++    EXPECT_TRUE(image-&gt;sections[2].data.empty());
++    EXPECT_EQ(image-&gt;sections[2].virtual_size, 0x3000u);
++}
++
+ TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+     const int text = builder.add_section(".text$mn", kCode, "\xC3");
+     const int data = builder.add_section(".data", coff::kSectionInitializedData, "\xC3");</pre>
+
+<p class="file">tests/image_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/image_test.cpp">
+@@ -60,6 +60,31 @@ TEST(WriteImage, IsDeterministic) {
+     EXPECT_EQ(write_image(one_section_image()), write_image(one_section_image()));
+ }
+ 
++TEST(WriteImage, LaysOutSeveralSections) {
++    Image image = one_section_image();
++    image.sections.push_back({.name = ".bss",
++                              .characteristics = coff::kSectionUninitializedData,
++                              .rva = 0x2000,
++                              .virtual_size = 0x3000});
++    image.sections.push_back({.name = ".data",
++                              .characteristics = coff::kSectionInitializedData,
++                              .rva = 0x5000,
++                              .virtual_size = 0x201,
++                              .data = std::vector&lt;std::byte&gt;(0x201, std::byte{7})});
++    const std::vector&lt;std::byte&gt; bytes = write_image(image);
++    EXPECT_EQ(bytes.size(), 0x800u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, kOptional + 56), 0x6000u);  // イメージの大きさ
++
++    const std::size_t bss = kSections + 40;
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, bss + 8), 0x3000u);  // メモリー上の大きさ
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, bss + 16), 0u);      // ファイル上の大きさ
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, bss + 20), 0u);      // ファイル上の位置
++    const std::size_t data = bss + 40;
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, data + 16), 0x400u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, data + 20), 0x400u);
++    EXPECT_EQ(bytes[0x600], std::byte{7});
++}
++
+ TEST(HeadersSize, GrowsWithSectionCount) {
+     EXPECT_EQ(headers_size(1), 0x200u);
+     EXPECT_EQ(headers_size(4), 0x200u);  // 328 + 40 × 4 = 488</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -28,6 +28,7 @@
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
+     &lt;ClInclude Include="obj_builder.h" /&gt;
+     &lt;ClCompile Include="image_test.cpp" /&gt;
++    &lt;ClCompile Include="layout_test.cpp" /&gt;
+     &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 9</pre>
+
+<p><code>dumpbin</code>の出力から、配置に関する値を抜き出します。</p>
+
+<pre data-log="ch09#sections" data-lines="2-5">
+.rdata   size    10  rva  1000  raw size  200  raw offset  200  flags 40000040
+.data    size     4  rva  2000  raw size  200  raw offset  400  flags C0000040
+.bss     size  3000  rva  3000  raw size    0  raw offset    0  flags C0000080
+.text    size     C  rva  6000  raw size  200  raw offset  600  flags 60000020</pre>
+
+<p><b>手計算と、すべて一致しました。</b> そのほかの値も確かめます。</p>
+
+<pre data-log="ch09#image-size" data-lines="2-7">
+             200 size of code
+             400 size of initialized data
+            3000 size of uninitialized data
+            6000 entry point (0000000140006000)
+            7000 size of image
+             200 size of headers</pre>
+
+<p><code>.text</code>には2つの関数が入り、間が<code>CC</code>で埋まっています。</p>
+
+<pre data-log="ch09#text" data-lines="2-7">
+  0000000140006000: B8 2A 00 00 00     mov         eax,2Ah
+  0000000140006005: C3                 ret
+  0000000140006006: CC                 int         3
+  0000000140006007: CC                 int         3
+  0000000140006008: 8D 04 09           lea         eax,[rcx+rcx]
+  000000014000600B: C3                 ret</pre>
+
+<p>ファイルの中身です。<code>200</code>に素数が4つ、<code>400</code>に<code>counter</code>の5、<code>600</code>に機械語があります。</p>
+
+<pre data-log="ch09#rawdata" data-lines="2-4">
+00000200 02 00 00 00 03 00 00 00 05 00 00 00 07 00 00 00
+00000400 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000600 B8 2A 00 00 00 C3 CC CC 8D 04 09 C3 00 00 00 00</pre>
+
+<h3>大きな入力で試す</h3>
+
+<p>第7章で作った、7万個の関数を持つソースも使ってみます。最後の関数<code>f79999</code>をエントリーポイントにします。</p>
+
+<pre data-log="ch09#many-link">
+&gt; minilink many_functions.obj "/ENTRY:?f79999@@YAHXZ" /OUT:many.exe; Show-Sections many.exe
+.text    size 1116F6  rva  1000  raw size 111800  raw offset  200  flags 60000020
+[exit code: 0]</pre>
+
+<pre data-log="ch09#many-run">
+&gt; .\many.exe
+[exit code: 498073]</pre>
+
+<p>この関数は<code>0x79999</code>、10進数で498,073を返します。7万個のセクションを並べた最後の番地が、1バイトもずれていないことが分かります。</p>
+
+<p>2GBを超える変数は、エラーになります。</p>
+
+<pre data-log="ch09#huge">
+&gt; minilink huge.obj /ENTRY:entry
+minilink: error ML3002: the output is larger than 2 GB (in section '.bss')
+[exit code: 1]</pre>
+
+<h3>まだできないこと</h3>
+
+<p>変数の番地が決まり、中身もEXEに入りました。では、変数を読むプログラムは動くでしょうか。第6章の<code>read_second</code>は、<code>numbers[1]</code>の20を返す関数でした。</p>
+
+<pre data-log="ch09#reloc">
+&gt; minilink addend.obj "/ENTRY:?read_second@@YAHXZ"
+minilink: warning ML9002: addend.obj: relocations are not applied yet; the program will not work correctly
+[exit code: 0]</pre>
+
+<pre data-log="ch09#reloc-run" data-lines="2-2">
+expected 20, got -858993460</pre>
+
+<p>20ではなく、−858993460になりました。16進数で書くと<code>CCCCCCCC</code>です。命令の空欄を書き換えていないので、<code>numbers</code>ではなく、すぐ後ろの<b>すき間に埋めた<code>CC</code></b>を読んだのです。</p>
+
+<p>番地を決めただけでは、命令はそれを知りません。次章で、決めた番地を命令に書き込みます。</p>
+
+<p>テストは累計80件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>同じオブジェクトを<code>link.exe</code>でリンクした結果です。</p>
+
+<pre data-log="ch09#link-exe" data-lines="2-4">
+.text    size     C  rva  1000  raw size  200  raw offset  400  flags 60000020
+.rdata   size    BC  rva  2000  raw size  200  raw offset  600  flags 40000040
+.data    size  3010  rva  3000  raw size  200  raw offset  800  flags C0000040</pre>
+
+<p>minilinkとの違いが3つ見えます。</p>
+
+<ul>
+<li><code>.text</code>が先頭にある。minilinkは見つけた順に並べるので、最後になった</li>
+<li><code>.bss</code>がない。<code>.data</code>の大きさが<code>3010</code>で、ファイル上の大きさは<code>200</code>。初期値のない変数を<code>.data</code>の<b>後ろ</b>にまとめ、足りない分を0で埋めさせている</li>
+<li>ファイル上の位置が<code>400</code>から始まる。MS-DOS用の小さなプログラムなどが前に入り、ヘッダーの終わりが<code>238</code>になるため、<code>200</code>には収まらない</li>
+</ul>
+
+<p>LLDでも試します。</p>
+
+<pre data-log="ch09#lld" data-lines="2-4">
+.text    size     A  rva  1000  raw size  200  raw offset  400  flags 60000020
+.rdata   size    10  rva  2000  raw size  200  raw offset  600  flags 40000040
+.data    size  3010  rva  3000  raw size  200  raw offset  800  flags C0000040</pre>
+
+<p><code>.text</code>の大きさまで違います。LLDは4バイトの関数を先に置いたので、すき間が要らなかったのです。</p>
+
+<p>どの配置でも、RVAとヘッダーのつじつまが合っていれば動きます。順番を決めているのは仕様ではなく、リンカーです。セクションを減らすと、すき間が減ってファイルもメモリーも小さくなります。minilinkでは、説明と確認がしやすいように、<code>.bss</code>を独立させておきます。</p>
+
+<p>大きすぎるイメージについては、<code>link.exe</code>はこう報告しました。</p>
+
+<pre data-log="ch09#huge-link" data-lines="2-2">
+LINK : fatal error LNK1248: image size (100002FFF) exceeds maximum allowable size (FFFFFFFF)</pre>
+
+<p>この版の上限は4GBのようです。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>入力セクションを、名前の<code>$</code>より前の部分と、保護属性ごとにまとめる</li>
+<li>メモリーは<code>1000</code>、ファイルは<code>200</code>ごとに区切るので、RVAとファイル上の位置は一致しない</li>
+<li>初期値のない変数は、大きさだけを書く。中身はWindowsが0で埋める</li>
+<li>番地の計算は、広い型で行ってから上限と比べる</li>
+</ul>
+
+<ol>
+<li><code>sections.exe</code>のRVA<code>2002</code>は、ファイルの何バイト目にありますか。RVA<code>3500</code>はどうですか。</li>
+<li><code>primes</code>の要素を200個に増やすと、<code>.rdata</code>から<code>.text</code>までのRVAとファイル上の位置は、それぞれどうなりますか。1つの要素は4バイトです。</li>
+<li><code>buffer</code>の初期値を<code>= {1}</code>に変えると、EXEの大きさはどう変わりますか。理由も説明してください。</li>
+<li><code>counter</code>を、保護属性を無視して<code>.rdata</code>にまとめるリンカーがあったとします。どんなプログラムで問題が起きますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch09">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Section Table (Section Headers)」「Section Flags」「Grouped Sections (Object Only)」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/align-section-alignment">/ALIGN</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/merge-combine-sections">/MERGE</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/gy-enable-function-level-linking">/Gy</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch08.html">← 第8章 最小のPEを書く</a> ／ <a href="index.html">目次</a> ／ <a href="ch10.html">第10章 REL32を適用する →</a></footer>
+</body>
+</html>

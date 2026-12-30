@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第4章 COFFヘッダーとセクション - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch03.html">← 第3章</a> ／ <a href="index.html">目次</a> ／ <a href="ch05.html">第5章 →</a></nav>
+<p class="part">第2部 オブジェクトを読む</p>
+<h1>第4章 COFFヘッダーとセクション</h1>
+
+<p>第2部では、コンパイラーが作った<code>.obj</code>を読み解きます。この章で読むのは、ファイルの先頭にある見出しと、セクションの一覧です。</p>
+
+<p>形式を知るだけなら、仕様書の表を写せば済みます。難しいのは、<b>壊れたファイルを渡されても正しく失敗すること</b>です。先にその失敗を見ておきましょう。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>第1章の<code>main.obj</code>の先頭100バイトだけを残した、<code>cut.obj</code>を作ります。コピーが途中で止まったファイルのようなものです。前章のminilinkに渡すと、「100バイト」と表示するだけで、壊れていることに気付きません。</p>
+
+<p>次に、よく見かける書き方で中身を読んでみます。Windows SDKの構造体に、読み込んだバイト列を直接重ねる方法です。</p>
+
+<p class="file">samples/ch04/naive.cpp</p>
+<pre data-src="samples/ch04/naive.cpp">
+// 悪い例：ファイルの内容を検査せずに構造体として参照する。
+#include &lt;windows.h&gt;
+
+#include &lt;fstream&gt;
+#include &lt;iterator&gt;
+#include &lt;print&gt;
+#include &lt;vector&gt;
+
+int main(int argc, char** argv) {
+    if (argc &lt; 2) return 2;
+    std::ifstream file(argv[1], std::ios::binary);
+    std::vector&lt;char&gt; bytes((std::istreambuf_iterator&lt;char&gt;(file)), {});
+
+    auto* header = reinterpret_cast&lt;const IMAGE_FILE_HEADER*&gt;(bytes.data());
+    auto* sections = reinterpret_cast&lt;const IMAGE_SECTION_HEADER*&gt;(header + 1);
+    for (int i = 0; i &lt; header-&gt;NumberOfSections; ++i) {
+        std::println("{}: size {:X}", i + 1, sections[i].SizeOfRawData);
+    }
+}</pre>
+
+<pre data-log="ch04#naive-run">
+&gt; .\naive.exe cut.obj
+1: size 2F
+2: size 94
+3: size 0
+4: size FCA5
+5: size 7FF7
+6: size 0
+[exit code: 0]</pre>
+
+<p>もっともらしい一覧が出て、終了コードは0です。しかし、100バイトのファイルに入っているセクションヘッダーは、ちょうど2つ分です。3行目以降はファイルの中身ではなく、<b>その後ろにたまたまあったメモリーの値</b>です。実行するたびに変わることもあります。</p>
+
+<p>AddressSanitizerを付けてビルドすると、不正な読み取りの場所が分かります。</p>
+
+<pre data-log="ch04#asan-run" data-lines="2-5">
+ERROR: AddressSanitizer: container-overflow on address 0x... at pc 0x... bp 0x... sp 0x...
+READ of size 4 at 0x... thread T0
+    #6 0x... in main build\samples\ch04\naive.cpp:17
+0x... is located 116 bytes inside of 141-byte region [0x...,0x...)</pre>
+
+<p>クラッシュしないので、テストをすり抜けます。そして、こうして読んだ値を大きさや位置として使う後の処理が、離れた場所で壊れます。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>オブジェクトファイルの全体像</h3>
+
+<p>Windowsの<code>.obj</code>の形式を、COFF（Common Object File Format）と呼びます。</p>
+
+<figure>
+<svg viewBox="0 0 760 250" role="img" aria-label="COFFオブジェクトの並び。先頭20バイトがファイルヘッダー、続いて40バイトのセクションヘッダーが6つ、その後にセクションの中身と再配置、最後にシンボル表と文字列テーブルが並ぶ">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="hot" x="110" y="10" width="330" height="34"/><text x="275" y="32" text-anchor="middle">ファイルヘッダー（20バイト）</text>
+  <rect class="hot" x="110" y="44" width="330" height="46"/><text x="275" y="72" text-anchor="middle">セクションヘッダー（40バイト×6）</text>
+  <rect class="box" x="110" y="90" width="330" height="70"/><text x="275" y="130" text-anchor="middle">セクションの中身と再配置</text>
+  <rect class="box" x="110" y="160" width="330" height="38"/><text x="275" y="184" text-anchor="middle">シンボル表</text>
+  <rect class="box" x="110" y="198" width="330" height="38"/><text x="275" y="222" text-anchor="middle">文字列テーブル</text>
+  <text class="mono" x="100" y="22" text-anchor="end">0</text><text class="mono" x="100" y="50" text-anchor="end">14</text><text class="mono" x="100" y="97" text-anchor="end">104</text><text class="mono" x="100" y="167" text-anchor="end">24B</text>
+  <path class="arrow" marker-end="url(#a)" d="M440 68H480V124H444"/><text x="490" y="100">中身の位置と大きさ</text>
+  <path class="arrow" marker-end="url(#a)" d="M440 27H650V179H444"/><text x="490" y="22">シンボル表の位置と個数</text>
+  <text class="sub" x="490" y="222">第5章で読む</text>
+</svg>
+<figcaption>図4-1　<code>main.obj</code>の構成。左の数値はファイルの先頭からの位置（16進数）。枠を強調した部分がこの章の範囲</figcaption>
+</figure>
+
+<p>ファイルヘッダーとセクションヘッダーは、決まった大きさの表です。ほかの部分は、これらに書かれた<b>位置</b>と<b>大きさ</b>をたどって見つけます。</p>
+
+<h3>バイト列を読む</h3>
+
+<p><code>main.obj</code>の先頭を16進数で見ます。</p>
+
+<pre data-log="ch04#hex" data-lines="2-11">
+0000000000000000 64 86 06 00 D0 8C 34 6B 4B 02 00 00 13 00 00 00
+0000000000000010 00 00 00 00 2E 64 72 65 63 74 76 65 00 00 00 00
+0000000000000020 00 00 00 00 2F 00 00 00 04 01 00 00 00 00 00 00
+0000000000000030 00 00 00 00 00 00 00 00 00 0A 10 00 2E 64 65 62
+0000000000000040 75 67 24 53 00 00 00 00 00 00 00 00 94 00 00 00
+0000000000000050 33 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0000000000000060 40 00 10 42 2E 74 65 78 74 24 6D 6E 00 00 00 00
+0000000000000070 00 00 00 00 18 00 00 00 C7 01 00 00 DF 01 00 00
+0000000000000080 00 00 00 00 01 00 00 00 20 00 50 60 2E 78 64 61
+0000000000000090 74 61 00 00</pre>
+
+<p>最初の20バイトがファイルヘッダーです。x64のWindowsでは、複数バイトの整数を下位のバイトから並べます。先頭の<code>64 86</code>は<code>0x8664</code>です。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>バイト列</th><th>値</th><th>意味</th></tr>
+<tr><td><code>00</code></td><td><code>64 86</code></td><td><code>8664</code></td><td>機種。x64を表す</td></tr>
+<tr><td><code>02</code></td><td><code>06 00</code></td><td>6</td><td>セクションの数</td></tr>
+<tr><td><code>04</code></td><td>4バイト</td><td>—</td><td>作成時刻。コンパイルするたびに変わる</td></tr>
+<tr><td><code>08</code></td><td><code>4B 02 00 00</code></td><td><code>24B</code></td><td>シンボル表の位置</td></tr>
+<tr><td><code>0C</code></td><td><code>13 00 00 00</code></td><td><code>13</code>（19）</td><td>シンボル表の項目数</td></tr>
+<tr><td><code>10</code></td><td><code>00 00</code></td><td>0</td><td>追加のヘッダーの大きさ。オブジェクトでは通常0</td></tr>
+<tr><td><code>12</code></td><td><code>00 00</code></td><td>0</td><td>属性</td></tr>
+</table></div>
+
+<p>セクションヘッダーは<code>14</code>（10進数の20）から始まります。3番目の<code>.text$mn</code>の位置は<code>14 + 28 × 2 = 64</code>（16進数。<code>28</code>は10進数の40）です。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>バイト列</th><th>値</th><th>意味</th></tr>
+<tr><td><code>64</code></td><td><code>2E 74 65 78 74 24 6D 6E</code></td><td><code>.text$mn</code></td><td>名前</td></tr>
+<tr><td><code>74</code></td><td><code>18 00 00 00</code></td><td><code>18</code></td><td>中身の大きさ</td></tr>
+<tr><td><code>78</code></td><td><code>C7 01 00 00</code></td><td><code>1C7</code></td><td>中身の位置</td></tr>
+<tr><td><code>88</code></td><td><code>20 00 50 60</code></td><td><code>60500020</code></td><td>属性</td></tr>
+</table></div>
+
+<p>名前欄は8バイトです。<code>.text$mn</code>は8文字ちょうどなので、<b>終わりを示すNULがありません</b>。普通の文字列として読むと、次の欄まで読み進んでしまいます。</p>
+
+<h3>位置を検算する</h3>
+
+<p>ヘッダーの終わりは<code>20 + 40 × 6 = 260</code>、16進数で<code>104</code>です。最初のセクションの位置<code>104</code>と一致します。その大きさは<code>2F</code>なので、次は<code>104 + 2F = 133</code>。<code>.debug$S</code>の位置も<code>133</code>です。中身が隙間なく並んでいることが分かります。</p>
+
+<div class="note"><b>数値が違うとき</b>　<code>.debug$S</code>には<code>.obj</code>の保存先のパスが入るので、大きさはフォルダーによって変わります。それより後ろの位置もずれます。計算の方法は変わりません。</div>
+
+<h3>属性</h3>
+
+<p>属性の<code>60500020</code>は、ビットごとの意味の組み合わせです。</p>
+
+<ul>
+<li><code>00000020</code>：コードを含む</li>
+<li><code>20000000</code>と<code>40000000</code>：実行できる、読み取れる</li>
+<li><code>00500000</code>：要求するアラインメント。4ビットの値が5で、2の(5−1)乗、つまり16バイト</li>
+</ul>
+
+<p><code>.drectve</code>や<code>.chks64</code>には、「出力に含めない」という属性（<code>remove</code>）が付いています。<code>.bss</code>のように初期値が0のデータは、大きさだけを持ち、中身はファイルにありません。この場合に位置を調べると、存在しない中身を読もうとしてしまいます。</p>
+
+<h3>範囲を正しく検査する</h3>
+
+<p>位置<code>offset</code>から<code>size</code>バイトを読めるかどうかを、次のように書きたくなります。</p>
+
+<pre>if (offset + size <= file_size)   // 誤り</pre>
+
+<p><code>offset</code>が2で、<code>size</code>が64ビットの最大値だったらどうでしょう。足し算は桁あふれして1になり、検査を通ってしまいます。足さずに、残りの大きさと比べます。</p>
+
+<pre>if (offset <= file_size && size <= file_size - offset)</pre>
+
+<p>先に<code>offset &lt;= file_size</code>を確かめるので、引き算が負になることはありません。</p>
+
+<h2>3. 実装</h2>
+
+<h3>検査付きの読み取り</h3>
+
+<p class="file">src/minilink_core/byte_reader.h</p>
+<pre data-src="src/minilink_core/byte_reader.h">
+#pragma once
+
+#include &lt;bit&gt;
+#include &lt;cassert&gt;
+#include &lt;concepts&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstring&gt;
+#include &lt;expected&gt;
+#include &lt;span&gt;
+
+namespace minilink {
+
+// ファイルの外を読もうとしたことを表す。
+struct OutOfRange {
+    std::uint64_t offset;
+    std::uint64_t size;
+};
+
+// リトルエンディアンの整数を取り出す。範囲は呼び出す側が検査しておく。
+template &lt;std::unsigned_integral T&gt;
+T load_le(std::span&lt;const std::byte&gt; bytes, std::size_t offset) {
+    assert(offset &lt;= bytes.size() &amp;&amp; sizeof(T) &lt;= bytes.size() - offset);
+    T value;
+    std::memcpy(&amp;value, bytes.data() + offset, sizeof(T));
+    if constexpr (std::endian::native == std::endian::big) value = std::byteswap(value);
+    return value;
+}
+
+// 信頼できないバイト列から、範囲を検査しながら一部を取り出す。
+class ByteReader {
+public:
+    explicit ByteReader(std::span&lt;const std::byte&gt; bytes) : bytes_(bytes) {}
+
+    std::uint64_t size() const { return bytes_.size(); }
+
+    std::expected&lt;std::span&lt;const std::byte&gt;, OutOfRange&gt; slice(std::uint64_t offset,
+                                                                std::uint64_t size) const {
+        // offset + size は桁あふれし得るので、引き算で比べる。
+        if (offset &gt; bytes_.size() || size &gt; bytes_.size() - offset) {
+            return std::unexpected(OutOfRange{offset, size});
+        }
+        return bytes_.subspan(static_cast&lt;std::size_t&gt;(offset), static_cast&lt;std::size_t&gt;(size));
+    }
+
+private:
+    std::span&lt;const std::byte&gt; bytes_;
+};
+
+}  // namespace minilink</pre>
+
+<p>検査と読み取りを2段階に分けました。<code>ByteReader::slice</code>が「ヘッダー20バイト」のようなまとまりを1回で検査し、<code>load_le</code>がその中から整数を取り出します。欄を1つ読むたびに検査するより、コードもエラーも単純になります。</p>
+
+<p><code>load_le</code>は<code>std::memcpy</code>で写し取ります。<code>reinterpret_cast</code>で整数や構造体として直接参照しない理由は2つあります。COFFの中身は、整数に適した境界に置かれているとは限りません。また、バイト列を別の型のオブジェクトとして読むことは、C++の規則では原則として許されません。</p>
+
+<p><code>std::byteswap</code>はバイトの並びを逆にするC++23の関数です。Windowsでは使われませんが、並び順を仮定していることがコードから分かります。</p>
+
+<h3>ファイル上の形</h3>
+
+<p class="file">src/minilink_core/coff.h</p>
+<pre data-src="src/minilink_core/coff.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+
+// COFFオブジェクトのファイル上の形。大きさと位置を示すための定義で、
+// ファイルの内容をこの型として直接参照することはしない。
+namespace minilink::coff {
+
+struct FileHeader {
+    std::uint16_t machine;
+    std::uint16_t number_of_sections;
+    std::uint32_t time_date_stamp;
+    std::uint32_t pointer_to_symbol_table;
+    std::uint32_t number_of_symbols;
+    std::uint16_t size_of_optional_header;
+    std::uint16_t characteristics;
+};
+static_assert(sizeof(FileHeader) == 20);
+static_assert(offsetof(FileHeader, pointer_to_symbol_table) == 8);
+static_assert(offsetof(FileHeader, size_of_optional_header) == 16);
+
+struct SectionHeader {
+    char name[8];
+    std::uint32_t virtual_size;
+    std::uint32_t virtual_address;
+    std::uint32_t size_of_raw_data;
+    std::uint32_t pointer_to_raw_data;
+    std::uint32_t pointer_to_relocations;
+    std::uint32_t pointer_to_line_numbers;
+    std::uint16_t number_of_relocations;
+    std::uint16_t number_of_line_numbers;
+    std::uint32_t characteristics;
+};
+static_assert(sizeof(SectionHeader) == 40);
+static_assert(offsetof(SectionHeader, size_of_raw_data) == 16);
+static_assert(offsetof(SectionHeader, number_of_relocations) == 32);
+static_assert(offsetof(SectionHeader, characteristics) == 36);
+
+inline constexpr std::uint16_t kMachineAmd64 = 0x8664;
+
+// セクションの属性（characteristics）
+inline constexpr std::uint32_t kSectionCode = 0x00000020;
+inline constexpr std::uint32_t kSectionInitializedData = 0x00000040;
+inline constexpr std::uint32_t kSectionUninitializedData = 0x00000080;
+inline constexpr std::uint32_t kSectionInfo = 0x00000200;
+inline constexpr std::uint32_t kSectionRemove = 0x00000800;
+inline constexpr std::uint32_t kSectionComdat = 0x00001000;
+inline constexpr std::uint32_t kSectionAlignMask = 0x00F00000;
+inline constexpr std::uint32_t kSectionDiscardable = 0x02000000;
+inline constexpr std::uint32_t kSectionExecute = 0x20000000;
+inline constexpr std::uint32_t kSectionRead = 0x40000000;
+inline constexpr std::uint32_t kSectionWrite = 0x80000000;
+
+}  // namespace minilink::coff</pre>
+
+<p><code>static_assert</code>で、大きさと位置が仕様どおりであることをコンパイル時に確かめます。この型の変数は作りません。<code>offsetof</code>で欄の位置を得るための、いわば実行できる仕様書です。</p>
+
+<h3>解析</h3>
+
+<p class="file">src/minilink_core/object_file.h</p>
+<pre data-src="src/minilink_core/object_file.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+
+namespace minilink {
+
+struct Section {
+    std::string name;
+    std::uint32_t size = 0;             // .bss のように、中身がなくても大きさはある
+    std::uint32_t file_offset = 0;      // 中身の位置。中身がなければ0
+    std::uint32_t characteristics = 0;  // coff::kSection... の組み合わせ
+    std::span&lt;const std::byte&gt; data;    // ObjectFile::bytes の一部を指す
+
+    // 要求するアラインメント。指定がなければ0。
+    std::uint32_t alignment() const;
+};
+
+// 解析済みのオブジェクトファイル。
+struct ObjectFile {
+    std::string path;
+    std::vector&lt;std::byte&gt; bytes;
+    std::vector&lt;Section&gt; sections;
+
+    ObjectFile() = default;
+    // data は bytes の中を指すので、複製を禁止する。移動しても中身の番地は変わらない。
+    ObjectFile(ObjectFile&amp;&amp;) = default;
+    ObjectFile&amp; operator=(ObjectFile&amp;&amp;) = default;
+};
+
+// bytes をCOFFオブジェクトとして解析する。形式に誤りがあれば diagnostics に加え、値を返さない。
+std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                       Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p><code>Section::data</code>は、中身の複製ではなく、<code>ObjectFile::bytes</code>の一部を指します。大きなファイルを二重に持たずに済む代わりに、<code>ObjectFile</code>を複製すると、複製先の<code>data</code>が元のファイルを指してしまいます。そのため、移動だけを許しています。<code>std::vector</code>を移動しても、要素の番地は変わりません。</p>
+
+<p class="file">src/minilink_core/object_file.cpp</p>
+<pre data-src="src/minilink_core/object_file.cpp">
+#include "minilink_core/object_file.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;string_view&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+// 8バイトの名前欄を読む。8文字ちょうどの名前には、終わりを示すNULがない。
+std::string read_short_name(std::span&lt;const std::byte&gt; field) {
+    std::string name;
+    for (const std::byte b : field) {
+        if (b == std::byte{0}) break;
+        name.push_back(std::to_integer&lt;char&gt;(b));
+    }
+    return name;
+}
+
+class ObjectParser {
+public:
+    ObjectParser(ObjectFile&amp; object, Diagnostics&amp; diagnostics)
+        : object_(object), reader_(object.bytes), diagnostics_(diagnostics) {}
+
+    bool parse() { return parse_file_header() &amp;&amp; parse_sections(); }
+
+private:
+    bool parse_file_header() {
+        const auto header = read(0, sizeof(coff::FileHeader), "file header");
+        if (!header) return false;
+
+        const auto machine = load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, machine));
+        if (machine != coff::kMachineAmd64) {
+            diagnostics_.error(DiagCode::UnsupportedMachine,
+                               std::format("{}: machine type 0x{:04X} is not supported (expected "
+                                           "x64, 0x8664)",
+                                           object_.path, machine));
+            return false;
+        }
+        section_count_ =
+            load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, number_of_sections));
+        optional_header_size_ =
+            load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, size_of_optional_header));
+        return true;
+    }
+
+    bool parse_sections() {
+        const std::uint64_t table_offset = sizeof(coff::FileHeader) + optional_header_size_;
+        const auto table =
+            read(table_offset, section_count_ * sizeof(coff::SectionHeader), "section table");
+        if (!table) return false;
+
+        bool ok = true;
+        for (std::size_t i = 0; i &lt; section_count_; ++i) {
+            const auto header =
+                table-&gt;subspan(i * sizeof(coff::SectionHeader), sizeof(coff::SectionHeader));
+            ok = parse_section(header, i + 1) &amp;&amp; ok;
+        }
+        return ok;
+    }
+
+    bool parse_section(std::span&lt;const std::byte&gt; header, std::size_t number) {
+        auto u32 = [&amp;](std::size_t offset) { return load_le&lt;std::uint32_t&gt;(header, offset); };
+
+        Section section;
+        section.name = read_short_name(header.first(sizeof(coff::SectionHeader::name)));
+        section.size = u32(offsetof(coff::SectionHeader, size_of_raw_data));
+        section.characteristics = u32(offsetof(coff::SectionHeader, characteristics));
+
+        if (!(section.characteristics &amp; coff::kSectionUninitializedData) &amp;&amp; section.size != 0) {
+            section.file_offset = u32(offsetof(coff::SectionHeader, pointer_to_raw_data));
+            const auto data = read(section.file_offset, section.size,
+                                   std::format("section #{} ({})", number, section.name));
+            if (!data) return false;
+            section.data = *data;
+        }
+        object_.sections.push_back(std::move(section));
+        return true;
+    }
+
+    // ファイルの一部を取り出す。範囲外なら、何を読もうとしたかを報告する。
+    std::optional&lt;std::span&lt;const std::byte&gt;&gt; read(std::uint64_t offset, std::uint64_t size,
+                                                   std::string_view what) {
+        const auto bytes = reader_.slice(offset, size);
+        if (bytes) return *bytes;
+        diagnostics_.error(
+            DiagCode::MalformedObject,
+            std::format("{}: {} is outside the file (offset 0x{:X}, size 0x{:X}, file size 0x{:X})",
+                        object_.path, what, bytes.error().offset, bytes.error().size,
+                        reader_.size()));
+        return std::nullopt;
+    }
+
+    ObjectFile&amp; object_;
+    ByteReader reader_;
+    Diagnostics&amp; diagnostics_;
+    std::uint16_t section_count_ = 0;
+    std::uint16_t optional_header_size_ = 0;
+};
+
+}  // namespace
+
+std::uint32_t Section::alignment() const {
+    // 4ビットの値nが、2の(n-1)乗バイトを表す。0は指定なし、15は未定義。
+    const std::uint32_t n = (characteristics &amp; coff::kSectionAlignMask) &gt;&gt; 20;
+    return n == 0 || n == 15 ? 0 : 1u &lt;&lt; (n - 1);
+}
+
+std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                       Diagnostics&amp; diagnostics) {
+    ObjectFile object;
+    object.path = std::move(path);
+    object.bytes = std::move(bytes);
+    if (!ObjectParser(object, diagnostics).parse()) return std::nullopt;
+    return object;
+}
+
+}  // namespace minilink</pre>
+
+<p>セクションヘッダーの表が読めなければ、そこで止まります。一方、1つのセクションの中身が範囲外でも、ほかのセクションは調べられるので、最後まで進んでまとめて報告します。</p>
+
+<p>セクションの数は16ビットなので、<code>section_count_ * 40</code>が桁あふれすることはありません。</p>
+
+<h3>表示</h3>
+
+<p class="file">src/minilink_core/dump.h</p>
+<pre data-src="src/minilink_core/dump.h">
+#pragma once
+
+#include &lt;string&gt;
+
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// /DUMP の表示を作る。
+std::string dump_object(const ObjectFile&amp; object);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/dump.cpp</p>
+<pre data-src="src/minilink_core/dump.cpp">
+#include "minilink_core/dump.h"
+
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;iterator&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+std::string section_flags(std::uint32_t characteristics) {
+    static constexpr std::pair&lt;std::uint32_t, const char*&gt; kNames[] = {
+        {coff::kSectionCode, "code"},
+        {coff::kSectionInitializedData, "data"},
+        {coff::kSectionUninitializedData, "bss"},
+        {coff::kSectionInfo, "info"},
+        {coff::kSectionRemove, "remove"},
+        {coff::kSectionComdat, "comdat"},
+        {coff::kSectionDiscardable, "discard"},
+        {coff::kSectionExecute, "execute"},
+        {coff::kSectionRead, "read"},
+        {coff::kSectionWrite, "write"},
+    };
+    std::string text;
+    for (const auto&amp; [bit, name] : kNames) {
+        if (!(characteristics &amp; bit)) continue;
+        if (!text.empty()) text += ' ';
+        text += name;
+    }
+    return text;
+}
+
+void dump_sections(const ObjectFile&amp; object, std::string&amp; out) {
+    auto it = std::back_inserter(out);
+    std::format_to(it, "\nsections: {}\n", object.sections.size());
+    std::format_to(it, "{:&gt;4}  {:&lt;16} {:&gt;8} {:&gt;8} {:&gt;5}  {}\n", "#", "name", "size", "offset",
+                   "align", "flags");
+    for (std::size_t i = 0; i &lt; object.sections.size(); ++i) {
+        const Section&amp; section = object.sections[i];
+        std::format_to(it, "{:&gt;4X}  {:&lt;16} {:&gt;8X} {:&gt;8X} {:&gt;5}  {}\n", i + 1, section.name,
+                       section.size, section.file_offset, section.alignment(),
+                       section_flags(section.characteristics));
+    }
+}
+
+}  // namespace
+
+std::string dump_object(const ObjectFile&amp; object) {
+    std::string out =
+        std::format("{}: x64 COFF object, {} bytes\n", object.path, object.bytes.size());
+    dump_sections(object, out);
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<h3>つなぎ込み</h3>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -2,9 +2,13 @@
+ 
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
++#include &lt;utility&gt;
++#include &lt;vector&gt;
+ 
+ #include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/dump.h"
++#include "minilink_core/object_file.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -12,9 +16,28 @@ namespace {
+ constexpr const char* kHelp =
+     "usage: minilink [options] files... [@response-file]\n"
+     "  /OUT:file   output file name\n"
++    "  /DUMP       print the contents of object files\n"
+     "  /NOLOGO     accepted for compatibility\n"
+     "  /HELP, /?   show this help\n";
+ 
++// 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
++std::vector&lt;ObjectFile&gt; load_objects(const Options&amp; options, FileSystem&amp; files,
++                                     Diagnostics&amp; diagnostics) {
++    std::vector&lt;ObjectFile&gt; objects;
++    for (const std::string&amp; path : options.inputs) {
++        auto bytes = files.read(path);
++        if (!bytes) {
++            diagnostics.error(DiagCode::CannotReadFile,
++                              std::format("cannot read '{}': {}", path, describe(bytes.error())));
++            continue;
++        }
++        if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
++            objects.push_back(std::move(*object));
++        }
++    }
++    return objects;
++}
++
+ RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+     std::string errors;
+     for (const Diagnostic&amp; diagnostic : diagnostics.items()) {
+@@ -30,21 +53,20 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files) {
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+-    std::string output;
+-    for (const std::string&amp; path : options.inputs) {
+-        const auto bytes = files.read(path);
+-        if (!bytes) {
+-            diagnostics.error(DiagCode::CannotReadFile,
+-                              std::format("cannot read '{}': {}", path, describe(bytes.error())));
+-            continue;
++    const std::vector&lt;ObjectFile&gt; objects = load_objects(options, files, diagnostics);
++    if (options.dump) {
++        std::string output;
++        for (const ObjectFile&amp; object : objects) {
++            if (!output.empty()) output += '\n';
++            output += dump_object(object);
+         }
+-        std::format_to(std::back_inserter(output), "{}: {} bytes\n", path, bytes-&gt;size());
++        return finish(std::move(output), diagnostics);
+     }
+ 
+     if (!diagnostics.has_errors()) {
+         diagnostics.error(DiagCode::NotImplemented, "linking is not implemented yet");
+     }
+-    return finish(std::move(output), diagnostics);
++    return finish("", diagnostics);
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -14,6 +14,7 @@ struct Options {
+     std::vector&lt;std::string&gt; inputs;  // 指定された順
+     std::string output;               // /OUT。指定がなければ空
+     bool show_help = false;           // /HELP または /?
++    bool dump = false;                // /DUMP または --dump
+ };
+ 
+ // 応答ファイルの中身を引数に分ける。空白で区切り、" で囲んだ部分の空白は残す。</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -20,7 +20,7 @@ bool is_space(char c) {
+ }
+ 
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+-    const std::string_view body = std::string_view(arg).substr(1);
++    const std::string_view body = std::string_view(arg).substr(arg.starts_with("--") ? 2 : 1);
+     const std::size_t colon = body.find(':');
+     const std::string_view name = body.substr(0, colon);
+     const std::string_view value =
+@@ -37,6 +37,8 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+     } else if (equals_ignore_case(body, "HELP") || body == "?") {
+         options.show_help = true;
++    } else if (equals_ignore_case(body, "DUMP")) {
++        options.dump = true;
+     } else {
+         diagnostics.error(DiagCode::UnknownOption, std::format("unknown option '{}'", arg));
+     }</pre>
+
+<p><code>/DUMP</code>のほか、<code>--dump</code>とも書けるようにしました。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -18,6 +18,8 @@ enum class DiagCode {
+     NestedResponseFile = 1005,
+     UnsupportedEncoding = 1006,
+     CannotReadFile = 2001,
++    MalformedObject = 2002,
++    UnsupportedMachine = 2003,
+     NotImplemented = 9001,
+ };
+ </pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -19,14 +19,20 @@
+   &lt;ItemGroup&gt;
+     &lt;ClInclude Include="align.h" /&gt;
+     &lt;ClCompile Include="align.cpp" /&gt;
++    &lt;ClInclude Include="byte_reader.h" /&gt;
++    &lt;ClInclude Include="coff.h" /&gt;
+     &lt;ClInclude Include="command_line.h" /&gt;
+     &lt;ClCompile Include="command_line.cpp" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;
+     &lt;ClCompile Include="diagnostics.cpp" /&gt;
+     &lt;ClInclude Include="driver.h" /&gt;
++    &lt;ClInclude Include="dump.h" /&gt;
++    &lt;ClCompile Include="dump.cpp" /&gt;
+     &lt;ClCompile Include="driver.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;
+     &lt;ClCompile Include="file_system.cpp" /&gt;
++    &lt;ClInclude Include="object_file.h" /&gt;
++    &lt;ClCompile Include="object_file.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p>壊れた<code>.obj</code>を<code>cl</code>に作らせることはできません。そこで、COFFのバイト列を組み立てる<code>ObjBuilder</code>を用意します。これからの章で少しずつ育てる、大切な道具です。</p>
+
+<p class="file">tests/obj_builder.h</p>
+<pre data-src="tests/obj_builder.h">
+#pragma once
+
+#include &lt;concepts&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+
+// テスト用に、COFFオブジェクトのバイト列を組み立てる。
+class ObjBuilder {
+public:
+    std::uint16_t machine = coff::kMachineAmd64;
+
+    // セクションを加え、1から始まる番号を返す。
+    int add_section(std::string name, std::uint32_t characteristics, std::string_view data) {
+        sections_.push_back({std::move(name), characteristics, std::string(data),
+                             static_cast&lt;std::uint32_t&gt;(data.size())});
+        return static_cast&lt;int&gt;(sections_.size());
+    }
+
+    // 中身を持たず、大きさだけがあるセクションを加える。
+    int add_bss(std::string name, std::uint32_t size) {
+        sections_.push_back(
+            {std::move(name),
+             coff::kSectionUninitializedData | coff::kSectionRead | coff::kSectionWrite, "", size});
+        return static_cast&lt;int&gt;(sections_.size());
+    }
+
+    std::vector&lt;std::byte&gt; build() const {
+        std::vector&lt;std::byte&gt; out;
+        put(out, machine);
+        put(out, static_cast&lt;std::uint16_t&gt;(sections_.size()));
+        put(out, std::uint32_t{0});  // time_date_stamp
+        put(out, std::uint32_t{0});  // pointer_to_symbol_table
+        put(out, std::uint32_t{0});  // number_of_symbols
+        put(out, std::uint16_t{0});  // size_of_optional_header
+        put(out, std::uint16_t{0});  // characteristics
+
+        std::size_t data_offset =
+            sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
+        for (const Entry&amp; s : sections_) {
+            put_name(out, s.name);
+            put(out, std::uint32_t{0});  // virtual_size
+            put(out, std::uint32_t{0});  // virtual_address
+            put(out, s.size);
+            put(out, static_cast&lt;std::uint32_t&gt;(s.data.empty() ? 0 : data_offset));
+            put(out, std::uint32_t{0});  // pointer_to_relocations
+            put(out, std::uint32_t{0});  // pointer_to_line_numbers
+            put(out, std::uint16_t{0});  // number_of_relocations
+            put(out, std::uint16_t{0});  // number_of_line_numbers
+            put(out, s.characteristics);
+            data_offset += s.data.size();
+        }
+        for (const Entry&amp; s : sections_) put_bytes(out, s.data);
+        return out;
+    }
+
+private:
+    struct Entry {
+        std::string name;
+        std::uint32_t characteristics;
+        std::string data;
+        std::uint32_t size;
+    };
+
+    template &lt;std::unsigned_integral T&gt;
+    static void put(std::vector&lt;std::byte&gt;&amp; out, T value) {
+        for (std::size_t i = 0; i &lt; sizeof(T); ++i) {
+            out.push_back(static_cast&lt;std::byte&gt;(value &gt;&gt; (8 * i)));
+        }
+    }
+
+    static void put_bytes(std::vector&lt;std::byte&gt;&amp; out, std::string_view text) {
+        for (const char c : text) out.push_back(static_cast&lt;std::byte&gt;(c));
+    }
+
+    static void put_name(std::vector&lt;std::byte&gt;&amp; out, std::string_view name) {
+        std::string field(name.substr(0, 8));
+        field.resize(8, '\0');
+        put_bytes(out, field);
+    }
+
+    std::vector&lt;Entry&gt; sections_;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">tests/byte_reader_test.cpp</p>
+<pre data-src="tests/byte_reader_test.cpp">
+#include "minilink_core/byte_reader.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;array&gt;
+#include &lt;limits&gt;
+
+namespace minilink {
+namespace {
+
+constexpr std::array kBytes = {std::byte{0x64}, std::byte{0x86}, std::byte{0x06}, std::byte{0x00}};
+
+TEST(LoadLe, PutsLowByteFirst) {
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(kBytes, 0), 0x8664);
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(kBytes, 0), 0x00068664u);
+}
+
+TEST(ByteReader, ReturnsRequestedPart) {
+    const auto part = ByteReader(kBytes).slice(1, 2);
+    ASSERT_TRUE(part.has_value());
+    EXPECT_EQ(part-&gt;size(), 2u);
+    EXPECT_EQ((*part)[0], std::byte{0x86});
+}
+
+TEST(ByteReader, AllowsEmptyPartAtEnd) {
+    EXPECT_TRUE(ByteReader(kBytes).slice(4, 0).has_value());
+}
+
+TEST(ByteReader, RejectsPartPastEnd) {
+    EXPECT_FALSE(ByteReader(kBytes).slice(0, 5).has_value());
+    EXPECT_FALSE(ByteReader(kBytes).slice(4, 1).has_value());
+    EXPECT_FALSE(ByteReader(kBytes).slice(5, 0).has_value());
+}
+
+TEST(ByteReader, RejectsSumThatOverflows) {
+    constexpr std::uint64_t kMax = std::numeric_limits&lt;std::uint64_t&gt;::max();
+    EXPECT_FALSE(ByteReader(kBytes).slice(2, kMax).has_value());
+    EXPECT_FALSE(ByteReader(kBytes).slice(kMax, 2).has_value());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/object_file_test.cpp</p>
+<pre data-src="tests/object_file_test.cpp">
+#include "minilink_core/object_file.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kCode = coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
+
+class ObjectFileTest : public testing::Test {
+protected:
+    std::optional&lt;ObjectFile&gt; parse(std::vector&lt;std::byte&gt; bytes) {
+        diagnostics = {};
+        return parse_object("t.obj", std::move(bytes), diagnostics);
+    }
+
+    ObjBuilder builder;
+    Diagnostics diagnostics;
+};
+
+TEST_F(ObjectFileTest, ReadsSections) {
+    builder.add_section(".text$mn", kCode | 0x00500000, "\xC3");
+    builder.add_section(".data", coff::kSectionInitializedData, "abc");
+    const auto object = parse(builder.build());
+
+    ASSERT_TRUE(object.has_value());
+    ASSERT_EQ(object-&gt;sections.size(), 2u);
+    EXPECT_EQ(object-&gt;sections[0].name, ".text$mn");  // 8文字ちょうど
+    EXPECT_EQ(object-&gt;sections[0].alignment(), 16u);
+    EXPECT_EQ(object-&gt;sections[0].data[0], std::byte{0xC3});
+    EXPECT_EQ(object-&gt;sections[1].name, ".data");
+    EXPECT_EQ(object-&gt;sections[1].data.size(), 3u);
+    EXPECT_EQ(object-&gt;sections[1].alignment(), 0u);
+}
+
+TEST_F(ObjectFileTest, BssHasSizeButNoData) {
+    builder.add_bss(".bss", 0x1000);
+    const auto object = parse(builder.build());
+    ASSERT_TRUE(object.has_value());
+    EXPECT_EQ(object-&gt;sections[0].size, 0x1000u);
+    EXPECT_TRUE(object-&gt;sections[0].data.empty());
+}
+
+TEST_F(ObjectFileTest, DataStaysValidAfterMove) {
+    builder.add_section(".data", coff::kSectionInitializedData, "abc");
+    auto object = parse(builder.build());
+    ASSERT_TRUE(object.has_value());
+    const ObjectFile moved = std::move(*object);
+    EXPECT_EQ(moved.sections[0].data.data(), moved.bytes.data() + 0x3C);
+}
+
+TEST_F(ObjectFileTest, RejectsOtherMachines) {
+    builder.machine = 0x014C;  // x86
+    EXPECT_FALSE(parse(builder.build()).has_value());
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UnsupportedMachine);
+}
+
+TEST_F(ObjectFileTest, RejectsEveryTruncatedFile) {
+    builder.add_section(".text$mn", kCode, "\xC3");
+    builder.add_section(".data", coff::kSectionInitializedData, "abc");
+    const std::vector&lt;std::byte&gt; whole = builder.build();
+    ASSERT_TRUE(parse(whole).has_value());
+
+    for (std::size_t size = 0; size &lt; whole.size(); ++size) {
+        SCOPED_TRACE(size);
+        EXPECT_FALSE(parse({whole.begin(), whole.begin() + size}).has_value());
+        EXPECT_TRUE(diagnostics.has_errors());
+    }
+}
+
+TEST_F(ObjectFileTest, ReportsEveryBrokenSection) {
+    builder.add_section(".a", 0, "1");
+    builder.add_section(".b", 0, "2");
+    std::vector&lt;std::byte&gt; bytes = builder.build();
+    bytes[20 + 16 + 3] = std::byte{0xFF};       // 1番目のセクションの大きさ
+    bytes[20 + 40 + 20 + 3] = std::byte{0xFF};  // 2番目のセクションの位置
+    EXPECT_FALSE(parse(bytes).has_value());
+    EXPECT_EQ(diagnostics.error_count(), 2u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>RejectsEveryTruncatedFile</code>は、正しいファイルを0バイトから1バイトずつ伸ばし、すべての長さで失敗を返すことを確かめます。どの欄の検査を忘れても、いずれかの長さで見つかります。</p>
+
+<p>既存のテストにも、<code>--dump</code>の確認を加えました。</p>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -5,6 +5,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "memory_file_system.h"
++#include "obj_builder.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -23,15 +24,33 @@ TEST(Driver, ReportsEveryUnreadableInput) {
+               "minilink: error ML2001: cannot read 'y.obj': file not found\n");
+ }
+ 
+-TEST(Driver, ReadsInputsAndSaysLinkingIsMissing) {
++TEST(Driver, SaysLinkingIsMissing) {
+     MemoryFileSystem files;
+-    files.add("a.obj", "12345");
++    files.add("a.obj", ObjBuilder().build());
+     const RunResult result = run_with(files, {"a.obj"});
+-    EXPECT_EQ(result.output, "a.obj: 5 bytes\n");
+     EXPECT_EQ(result.errors, "minilink: error ML9001: linking is not implemented yet\n");
+     EXPECT_EQ(result.exit_code, 1);
+ }
+ 
++TEST(Driver, DumpsValidInputsAndReportsBrokenOnes) {
++    ObjBuilder builder;
++    builder.add_section(".text$mn", 0x60500020, "\xC3");
++    MemoryFileSystem files;
++    files.add("good.obj", builder.build());
++    files.add("bad.obj", "12345");
++    const RunResult result = run_with(files, {"--dump", "bad.obj", "good.obj"});
++    EXPECT_EQ(result.output,
++              "good.obj: x64 COFF object, 61 bytes\n"
++              "\n"
++              "sections: 1\n"
++              "   #  name                 size   offset align  flags\n"
++              "   1  .text$mn                1       3C    16  code execute read\n");
++    EXPECT_EQ(result.errors,
++              "minilink: error ML2002: bad.obj: file header is outside the file "
++              "(offset 0x0, size 0x14, file size 0x5)\n");
++    EXPECT_EQ(result.exit_code, 1);
++}
++
+ TEST(Driver, HelpSucceeds) {
+     MemoryFileSystem files;
+     const RunResult result = run_with(files, {"/HELP"});</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -62,6 +62,13 @@ TEST_F(CommandLineTest, HelpNeedsNoInput) {
+     EXPECT_FALSE(diagnostics.has_errors());
+ }
+ 
++TEST_F(CommandLineTest, DumpMayBeWrittenThreeWays) {
++    EXPECT_TRUE(parse({"/DUMP", "a.obj"}).dump);
++    EXPECT_TRUE(parse({"-dump", "a.obj"}).dump);
++    EXPECT_TRUE(parse({"--dump", "a.obj"}).dump);
++    EXPECT_FALSE(parse({"a.obj"}).dump);
++}
++
+ TEST_F(CommandLineTest, ExpandsResponseFileInPlace) {
+     files.add("args.rsp", "\xEF\xBB\xBF/OUT:x.exe\r\n\"my file.obj\"\tb.obj\n");
+     const Options options = parse({"a.obj", "@args.rsp", "c.obj"});</pre>
+
+<p class="file">tests/memory_file_system.h（前章からの差分）</p>
+<pre data-diff="tests/memory_file_system.h">
+@@ -16,6 +16,9 @@ public:
+         std::vector&lt;std::byte&gt; bytes(text.size());
+         std::ranges::transform(text, bytes.begin(),
+                                [](char c) { return static_cast&lt;std::byte&gt;(c); });
++        add(path, std::move(bytes));
++    }
++    void add(const std::string&amp; path, std::vector&lt;std::byte&gt; bytes) {
+         files_[path] = std::move(bytes);
+     }
+ </pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -20,10 +20,13 @@
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;
++    &lt;ClCompile Include="byte_reader_test.cpp" /&gt;
+     &lt;ClCompile Include="command_line_test.cpp" /&gt;
+     &lt;ClCompile Include="driver_test.cpp" /&gt;
+     &lt;ClCompile Include="file_system_test.cpp" /&gt;
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
++    &lt;ClInclude Include="obj_builder.h" /&gt;
++    &lt;ClCompile Include="object_file_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 4</pre>
+
+<pre data-log="ch04#dump">
+&gt; minilink --dump main.obj
+main.obj: x64 COFF object, 972 bytes
+
+sections: 6
+   #  name                 size   offset align  flags
+   1  .drectve               2F      104     1  info remove
+   2  .debug$S               94      133     1  data discard read
+   3  .text$mn               18      1C7    16  code execute read
+   4  .xdata                  8      1E9     4  data read
+   5  .pdata                  C      1F1     4  data read
+   6  .chks64                30      21B     0  info remove
+[exit code: 0]</pre>
+
+<p>表の数値は16進数、<code>align</code>だけは10進数です。同じセクションを<code>dumpbin</code>で表示します。</p>
+
+<pre data-log="ch04#dumpbin" data-lines="2-14">
+.text$mn name
+       0 physical address
+       0 virtual address
+      18 size of raw data
+     1C7 file pointer to raw data (000001C7 to 000001DE)
+     1DF file pointer to relocation table
+       0 file pointer to line numbers
+       1 number of relocations
+       0 number of line numbers
+60500020 flags
+         Code
+         16 byte align
+         Execute Read</pre>
+
+<p>大きさ<code>18</code>、位置<code>1C7</code>、アラインメント16、属性が一致しました。冒頭の壊れたファイルはどうでしょうか。</p>
+
+<pre data-log="ch04#dump-cut">
+&gt; minilink --dump cut.obj
+minilink: error ML2002: cut.obj: section table is outside the file (offset 0x14, size 0xF0, file size 0x64)
+[exit code: 1]</pre>
+
+<p><code>14</code>から<code>F0</code>（240）バイトを読もうとしたが、ファイルは<code>64</code>（100）バイトしかない。何が足りないのかまで分かります。前章までと合わせて、35件のテストが通ります。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>dumpbin</code>は、<code>link.exe</code>の一部を呼び出すコマンドです。同じ形式を読むので、minilinkの答え合わせに使えます。</p>
+
+<p>LLDはLLVMのオブジェクトファイル用ライブラリを使い、範囲を検査してから構造体として参照します。構造体の整数を、境界を仮定しない専用の型で定義しているため、安全に重ねられます。minilinkは、仕組みが見えるように1つずつ取り出す方法を選びました。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>COFFは、固定長のヘッダーから、位置と大きさをたどって読む</li>
+<li>ファイルの値を信用せず、<code>offset + size</code>を計算せずに範囲を検査する</li>
+<li>8文字の名前にはNULがない。<code>.bss</code>には中身がない</li>
+<li>壊れた入力は、クラッシュしなくても誤った値として現れる</li>
+</ul>
+
+<ol>
+<li>セクションが9個あるオブジェクトで、最初のセクションの中身が置かれる、最も小さい位置を16進数で求めてください。</li>
+<li>属性<code>C0300040</code>のセクションは、どんなアラインメントを要求しますか。書き込みはできますか。</li>
+<li><code>naive.cpp</code>に「ファイルが20バイト以上か」という検査だけを加えました。<code>cut.obj</code>の問題は防げますか。</li>
+<li><code>RejectsEveryTruncatedFile</code>のテストで、セクションの中身がすべて空だったら、何が確かめられなくなりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch04">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COFF File Header (Object and Image)」「Section Table (Section Headers)」「Section Flags」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/sanitizers/asan">AddressSanitizer</a>（Microsoft）</li>
+<li><a href="https://en.cppreference.com/w/cpp/numeric/byteswap">std::byteswap</a>（cppreference）</li>
+</ul>
+
+<footer><a href="ch03.html">← 第3章 エラー報告とコマンドライン</a> ／ <a href="index.html">目次</a> ／ <a href="ch05.html">第5章 シンボルと文字列テーブル →</a></footer>
+</body>
+</html>

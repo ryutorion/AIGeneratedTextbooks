@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第17章 $ とセクションの整列 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch16.html">← 第16章</a> ／ <a href="index.html">目次</a> ／ <a href="ch18.html">第18章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第17章 <code>$</code> とセクションの整列</h1>
+
+<p>C++では、グローバル変数のコンストラクターが<code>main</code>より前に呼ばれます。誰が、どうやって呼ぶのでしょうか。答えは、リンカーがセクションを<b>名前順に並べる</b>ことにあります。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>CRTを使わずに、グローバルコンストラクターを呼ぶプログラムを書きます。</p>
+
+<p class="file">samples/ch17/startup.cpp</p>
+<pre data-src="samples/ch17/startup.cpp">
+// CRTの代わりに、グローバルコンストラクターを呼んでから main を呼ぶ。
+using Initializer = void (*)();
+
+#pragma section(".CRT$XCA", long, read)
+#pragma section(".CRT$XCZ", long, read)
+extern "C" __declspec(allocate(".CRT$XCA")) Initializer initializers_begin[] = {nullptr};
+extern "C" __declspec(allocate(".CRT$XCZ")) Initializer initializers_end[] = {nullptr};
+
+int main();
+
+extern "C" int entry() {
+    for (Initializer* p = initializers_begin; p &lt; initializers_end; ++p) {
+        if (*p) (*p)();
+    }
+    return main();
+}</pre>
+
+<p class="file">samples/ch17/main.cpp</p>
+<pre data-src="samples/ch17/main.cpp">
+struct Counter {
+    int value;
+    explicit Counter(int start) : value(start) {}
+};
+
+int read_start();
+
+// main より前に、コンストラクターの呼び出しが必要。
+Counter counter(read_start());
+
+int main() {
+    return counter.value;
+}</pre>
+
+<p class="file">samples/ch17/start.cpp</p>
+<pre data-src="samples/ch17/start.cpp">
+int read_start() {
+    return 42;
+}</pre>
+
+<p><code>main</code>は<code>counter.value</code>を返すだけなので、コンストラクターが呼ばれていれば42になるはずです。</p>
+
+<pre data-log="ch17-before#startup-first">
+&gt; minilink startup.obj main.obj start.obj /ENTRY:entry; .\startup.exe
+[exit code: 0]</pre>
+
+<pre data-log="ch17-before#main-first">
+&gt; minilink main.obj startup.obj start.obj /ENTRY:entry; .\main.exe
+[exit code: 0]</pre>
+
+<p>どちらの順番でも0です。コンストラクターは呼ばれていません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>初期化関数の表</h3>
+
+<p>コンパイラーは、<code>main.cpp</code>に「<code>counter</code>を初期化する関数」を作り、そのポインターを<code>.CRT$XCU</code>という名前のセクションに置きます。</p>
+
+<pre data-log="ch17-before#dump" data-lines="2-8">
+   3  .CRT$XCA                8      1EF     8  data read
+   4  .CRT$XCZ                8      1F7     8  data read
+   6  00000000     3    0  static    .CRT$XCA
+   9  00000000     4    0  static    .CRT$XCZ
+   9  .CRT$XCU                8      2B0     8  data read
+  19  00000000     9    0  static    .CRT$XCU
+relocations of #9 .CRT$XCU: 1</pre>
+
+<p>ソースファイルがいくつあっても、それぞれが<code>.CRT$XCU</code>にポインターを1つずつ置きます。これらを1か所に集めれば、呼ぶべき関数の表ができます。</p>
+
+<p>問題は、表の始まりと終わりです。ポインターがいくつ集まるかは、リンクするまで分かりません。そこで、両端に<b>番兵（sentinel）</b>を置きます。<code>startup.cpp</code>の<code>initializers_begin</code>は<code>.CRT$XCA</code>に、<code>initializers_end</code>は<code>.CRT$XCZ</code>にあります。</p>
+
+<figure>
+<svg viewBox="0 0 740 54" role="img" aria-label="名前順に並べると、番兵の間にすべてのポインターが入る">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="38" y="31" text-anchor="end">.CRT</text>
+  <rect class="box" x="48" y="8" width="181" height="36"/><text x="138" y="31" text-anchor="middle">$XCA（始まりの番兵）</text>
+  <rect class="hot" x="229" y="8" width="157" height="36"/><text x="307" y="31" text-anchor="middle">$XCU：main.obj</text>
+  <rect class="hot" x="386" y="8" width="170" height="36"/><text x="471" y="31" text-anchor="middle">$XCU：ほかの.obj</text>
+  <rect class="box" x="555" y="8" width="181" height="36"/><text x="646" y="31" text-anchor="middle">$XCZ（終わりの番兵）</text>
+</svg>
+<figcaption>図17-1　名前順に並べると、番兵の間にすべてのポインターが入る</figcaption>
+</figure>
+
+<p><code>$</code>より後ろをアルファベット順に並べれば、<code>A</code>、<code>U</code>、<code>Z</code>の順になります。あとは、始まりから終わりまで順に呼ぶだけです。</p>
+
+<h3>何が起きていたか</h3>
+
+<p>前章までのminilinkは、見つけた順に並べていました。</p>
+
+<pre data-log="ch17-before#crt" data-lines="4-5">
+  0000000140001000: 0000000000000000 0000000000000000   ................
+  0000000140001010: 0000000140002044                    D .@....</pre>
+
+<p>先頭の2つが0、つまり番兵2つが隣り合っていて、初期化関数のポインター<code>0000000140002044</code>は、終わりの番兵の後ろにあります。<code>main.obj</code>を先に渡すと、今度は始まりの番兵より前に置かれます。どちらでも、<code>for</code>文の範囲に入りません。</p>
+
+<h3>規則</h3>
+
+<p>「PE Format」の「Grouped Sections」には、次の規則が書かれています。</p>
+
+<ul>
+<li>出力のセクション名は、<code>$</code>より前の部分になる</li>
+<li><code>$</code>より後ろの文字で、並ぶ順番が決まる</li>
+</ul>
+
+<p>名前が同じセクション同士の順番は、書かれていません。minilinkは、入力の順番を保ちます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -69,6 +69,14 @@ std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnosti
+         return std::nullopt;
+     }
+ 
++    // 名前順に並べる。".CRT$XCA" と ".CRT$XCZ" の間に、".CRT$XCU" が入る。
++    // 名前が同じものは、見つけた順を保つ。
++    for (OutputSection&amp; output : layout.sections) {
++        std::ranges::stable_sort(output.inputs, {}, [](const PlacedSection&amp; input) {
++            return std::string_view(input.section-&gt;name);
++        });
++    }
++
+     // 2. 前から順に番地を割り当てる。計算は64ビットで行い、上限を超えたら止める。
+     std::uint64_t rva = first_section_rva(layout.sections.size());
+     std::uint16_t number = 0;</pre>
+
+<p>変更は数行です。<code>std::ranges::stable_sort</code>の「stable（安定）」は、等しいものの順番を変えないという意味です。<code>std::ranges::sort</code>を使うと、同じ名前のセクションの順番が保証されず、コンストラクターの呼ばれる順番が、ライブラリの実装によって変わるおそれがあります。</p>
+
+<p>比べているのは名前全体です。同じ出力セクションに入るものは<code>$</code>より前が等しいので、結果は<code>$</code>より後ろの比較と同じになります。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -50,6 +50,24 @@ TEST_F(LayoutTest, MergesByNameBeforeDollar) {
+     EXPECT_EQ(rvas(*layout), (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x1010}));
+ }
+ 
++TEST_F(LayoutTest, SortsByNameAfterDollar) {
++    // 入力の順に、置かれるはずの番地を書く。
++    const std::pair&lt;const char*, std::uint32_t&gt; cases[] = {
++        {".CRT$XCZ", 0x1005}, {".CRT$XCU", 0x1002}, {".CRT$XCA", 0x1001},
++        {".CRT$XCU", 0x1003}, {".CRT", 0x1000},     {".CRT$XCUa", 0x1004}};
++    std::vector&lt;std::uint32_t&gt; expected;
++    ObjBuilder builder;
++    for (const auto&amp; [name, rva] : cases) {
++        builder.add_section(name, kRData | kAlign1, "x");
++        expected.push_back(rva);
++    }
++    add(builder);
++    const auto layout = make_layout(objects, diagnostics);
++    ASSERT_TRUE(layout.has_value());
++    EXPECT_EQ(layout-&gt;sections.size(), 1u);
++    EXPECT_EQ(rvas(*layout), expected);
++}
++
+ TEST_F(LayoutTest, KeepsInputOrderAcrossObjects) {
+     for (int i = 0; i &lt; 2; ++i) {
+         ObjBuilder builder;</pre>
+
+<p><code>$</code>のない<code>.CRT</code>が先頭に来ること、同じ<code>.CRT$XCU</code>が2つあれば入力の順になることも確かめています。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 17</pre>
+
+<pre data-log="ch17#startup-first">
+&gt; minilink startup.obj main.obj start.obj /ENTRY:entry; .\startup.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch17#main-first">
+&gt; minilink main.obj startup.obj start.obj /ENTRY:entry; .\main.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch17#start-first">
+&gt; minilink start.obj main.obj startup.obj /ENTRY:entry; .\start.exe
+[exit code: 42]</pre>
+
+<p>オブジェクトをどの順番で渡しても、42になりました。</p>
+
+<pre data-log="ch17#crt" data-lines="2-3">
+  0000000140001000: 0000000000000000 0000000140002000   ......... .@....
+  0000000140001010: 0000000000000000                    ........</pre>
+
+<p>0の番兵の間に、ポインターが1つ入っています。</p>
+
+<p>テストは累計98件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>同じオブジェクトを<code>link.exe</code>でリンクし、マップファイル（第37章）で並び順を見ます。</p>
+
+<pre data-log="ch17#map">
+&gt; (Get-Content ms.map) -match "CRT\$"
+ 0005:00000000 00000008H .CRT$XCA                DATA
+ 0005:00000008 00000008H .CRT$XCU                DATA
+ 0005:00000010 00000008H .CRT$XCZ                DATA
+[exit code: 0]</pre>
+
+<p><code>link.exe</code>でも同じ順番です。</p>
+
+<p>本物のCRTも、この仕組みをそのまま使っています。CRTの番兵の名前も<code>.CRT$XCA</code>と<code>.CRT$XCZ</code>です。<code>C</code>はC++の初期化を表し、<code>XI</code>はCの初期化、<code>XP</code>と<code>XT</code>は終了処理に使われます。第25章で本物のCRTをリンクすると、これらが同じ<code>.CRT</code>に集まります。</p>
+
+<p>名前順の仕組みは、ほかの場所にも現れます。<code>.text$mn</code>は普通の関数、<code>.text$x</code>は例外処理の関数です。インポートライブラリの<code>.idata$2</code>などの数字も、表を順番に並べるためのものです。</p>
+
+<p>なお、異なるソースファイルにあるグローバル変数の初期化順は、C++の規格では決まっていません。実際にはリンカーに渡す順番で変わるので、別のファイルのグローバル変数に頼るコンストラクターは避けます。</p>
+
+<p><code>link.exe</code>は警告LNK4210も出しました。「<code>.CRT</code>セクションがあるのに、CRTの入口を使っていない」という意味です。自分で表をたどらないプログラムなら、まさにこの章の冒頭と同じ不具合になるので、親切な警告です。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li><code>$</code>より後ろの文字で並べると、離れたオブジェクトのデータを1つの表に集められる</li>
+<li>両端に番兵を置けば、件数を知らなくても表をたどれる</li>
+<li>グローバルコンストラクターは、<code>.CRT$XCU</code>に置かれたポインターとして呼ばれる</li>
+<li>同じ名前のセクションは、入力の順番を保つ</li>
+</ul>
+
+<ol>
+<li><code>.CRT$XCT</code>にポインターを置くと、普通のグローバルコンストラクターより先に呼ばれますか、後に呼ばれますか。</li>
+<li><code>startup.cpp</code>の<code>for</code>文で、<code>if (*p)</code>の確認を外すとどうなりますか。</li>
+<li><code>.data$b</code>、<code>.data</code>、<code>.data$a</code>は、どの順番で並びますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch17">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Grouped Sections (Object Only)」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-initialization">CRT initialization</a>（Microsoft）：「Linker features for initialization」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-warning-lnk4210">Linker Tools Warning LNK4210</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch16.html">← 第16章 道連れになるセクション</a> ／ <a href="index.html">目次</a> ／ <a href="ch18.html">第18章 COMMONと絶対シンボル →</a></footer>
+</body>
+</html>

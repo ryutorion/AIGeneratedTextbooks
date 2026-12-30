@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第22章 IATとサンク：Hello, World! - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch21.html">← 第21章</a> ／ <a href="index.html">目次</a> ／ <a href="ch23.html">第23章 →</a></nav>
+<p class="part">第5部 ライブラリとDLLの利用</p>
+<h1>第22章 IATとサンク：Hello, World!</h1>
+
+<p>第5部の最後です。DLLの関数を呼べるEXEを作り、本物の<code>WriteFile</code>で<code>Hello, World!</code>を表示します。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch22/hello.cpp</p>
+<pre data-src="samples/ch22/hello.cpp">
+#include &lt;windows.h&gt;
+
+// dllimport を付けない宣言。windows.h の宣言には付いている。
+extern "C" void my_exit(unsigned code);
+
+extern "C" void entry() {
+    static const char message[] = "Hello, World!\r\n";
+    DWORD written;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, sizeof(message) - 1, &amp;written, nullptr);
+    my_exit(42);
+}</pre>
+
+<p class="file">samples/ch22/exit.cpp</p>
+<pre data-src="samples/ch22/exit.cpp">
+extern "C" void ExitProcess(unsigned code);  // dllimport なし
+
+extern "C" void my_exit(unsigned code) {
+    ExitProcess(code);
+}</pre>
+
+<p><code>WriteFile</code>などは<code>windows.h</code>の宣言を使うので、<code>dllimport</code>が付いています。<code>ExitProcess</code>は、わざと付けずに宣言しました。</p>
+
+<pre data-log="ch22-before#link">
+&gt; minilink hello.obj exit.obj kernel32.lib /ENTRY:entry
+minilink: error ML9001: import tables are not implemented yet
+[exit code: 1]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>ローダーとの約束</h3>
+
+<p>DLLの関数の番地は、実行するときに決まります。そこで、リンカーとローダーは次のように分担します。</p>
+
+<div class="table"><table>
+<tr><th>担当</th><th>仕事</th></tr>
+<tr><td>リンカー</td><td>必要なDLLと関数の一覧、それに番地を書き込んでもらう場所を、EXEに用意する</td></tr>
+<tr><td>ローダー</td><td>DLLを読み込み、関数の番地を調べ、その場所に書き込む</td></tr>
+<tr><td>プログラム</td><td>書き込まれた番地を使って呼ぶ</td></tr>
+</table></div>
+
+<p>番地を書き込む場所を<b>インポートアドレステーブル（IAT）</b>と呼びます。<code>__imp_WriteFile</code>は、IATの1つの項目のことです。</p>
+
+<h3>表の構造</h3>
+
+<p>一覧は、DLLごとに1つの<b>ディスクリプター</b>（20バイト）から始まります。</p>
+
+<figure>
+<svg viewBox="0 0 740 306" role="img" aria-label="インポートの表">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="118" y="31" text-anchor="end">ディスクリプター</text>
+  <rect class="box" x="128" y="8" width="112" height="36"/><text x="184" y="31" text-anchor="middle">ILTのRVA</text>
+  <rect class="box" x="240" y="8" width="64" height="36"/><text x="272" y="31" text-anchor="middle">時刻</text>
+  <rect class="box" x="304" y="8" width="64" height="36"/><text x="336" y="31" text-anchor="middle">転送</text>
+  <rect class="hot" x="368" y="8" width="156" height="36"/><text x="446" y="31" text-anchor="middle">DLL名のRVA</text>
+  <rect class="box" x="524" y="8" width="112" height="36"/><text x="580" y="31" text-anchor="middle">IATのRVA</text>
+  <text x="118" y="115" text-anchor="end">ILT</text>
+  <rect class="hot" x="128" y="92" width="184" height="36"/><text x="220" y="115" text-anchor="middle">GetStdHandle</text>
+  <rect class="box" x="312" y="92" width="126" height="36"/><text x="375" y="115" text-anchor="middle">WriteFile</text>
+  <rect class="box" x="438" y="92" width="149" height="36"/><text x="512" y="115" text-anchor="middle">ExitProcess</text>
+  <rect class="box" x="587" y="92" width="34" height="36"/><text x="603" y="115" text-anchor="middle">0</text>
+  <text x="118" y="199" text-anchor="end">IAT</text>
+  <rect class="hot" x="128" y="176" width="184" height="36"/><text x="220" y="199" text-anchor="middle">GetStdHandle</text>
+  <rect class="box" x="312" y="176" width="126" height="36"/><text x="375" y="199" text-anchor="middle">WriteFile</text>
+  <rect class="box" x="438" y="176" width="149" height="36"/><text x="512" y="199" text-anchor="middle">ExitProcess</text>
+  <rect class="box" x="587" y="176" width="34" height="36"/><text x="603" y="199" text-anchor="middle">0</text>
+  <text x="118" y="283" text-anchor="end">名前</text>
+  <rect class="box" x="128" y="260" width="171" height="36"/><text x="214" y="283" text-anchor="middle">308 GetStdHandle</text>
+  <rect class="box" x="299" y="260" width="142" height="36"/><text x="370" y="283" text-anchor="middle">665 WriteFile</text>
+  <rect class="box" x="442" y="260" width="162" height="36"/><text x="522" y="283" text-anchor="middle">18B ExitProcess</text>
+  <rect class="box" x="603" y="260" width="133" height="36"/><text x="670" y="283" text-anchor="middle">KERNEL32.dll</text>
+  <path class="arrow" marker-end="url(#a1)" d="M184 44L220 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M580 44L220 173"/>
+  <path class="arrow" marker-end="url(#a1)" d="M220 128L214 257"/>
+</svg>
+<figcaption>図22-1　インポートの表</figcaption>
+</figure>
+
+<p><b>ILT（インポートルックアップテーブル）</b>とIATは、ファイル上ではまったく同じ内容です。どちらの項目も8バイトで、次のどちらかを表します。</p>
+
+<ul>
+<li>最上位のビットが0：ヒントと名前が書いてある場所のRVA</li>
+<li>最上位のビットが1：下位16ビットが序数</li>
+</ul>
+
+<p>ローダーが書き換えるのはIATだけです。ILTには元の情報が残ります。どの表も、すべて0の項目で終わります。</p>
+
+<h3>サンク</h3>
+
+<p><code>dllimport</code>を付けたコードは、IATを経由して直接呼びます。</p>
+
+<pre>call qword ptr [__imp_WriteFile]</pre>
+
+<p>付けていないコードは<code>call ExitProcess</code>という普通の呼び出しです。しかし、<code>ExitProcess</code>の本体はEXEの中にはありません。そこでリンカーが、本物へ飛ぶだけの命令を用意します。これが<b>サンク（thunk）</b>です。</p>
+
+<pre>ExitProcess:  jmp qword ptr [__imp_ExitProcess]    ; FF 25 xx xx xx xx</pre>
+
+<h2>3. 実装</h2>
+
+<h3>表を、オブジェクトの組み合わせで作る</h3>
+
+<p>表の大きさは、使うDLLと関数がすべて決まるまで分かりません。しかし、専用の処理を書く必要はありません。第17章で「<code>.idata$2</code>のような名前は、<code>$</code>の後ろの順番で並ぶ」ことを実装済みだからです。</p>
+
+<p>そこで、<b>インポート1つにつき1つの小さなオブジェクト</b>を作り、セクションの名前で並び順を決めます。</p>
+
+<div class="table"><table>
+<tr><th>セクション名</th><th>中身</th><th>作る単位</th></tr>
+<tr><td><code>.idata$2</code></td><td>ディスクリプター</td><td>DLLごと</td></tr>
+<tr><td><code>.idata$2$end</code></td><td>終わりの印</td><td>全体で1つ</td></tr>
+<tr><td><code>.idata$4$0000</code></td><td>ILTの前の0</td><td>DLLごと</td></tr>
+<tr><td><code>.idata$4$0000$i</code></td><td>ILTの項目</td><td>関数ごと</td></tr>
+<tr><td><code>.idata$5$0000</code>、<code>.idata$5$0000$i</code></td><td>IATの0と項目</td><td>同上</td></tr>
+<tr><td><code>.idata$6</code></td><td>ヒントと名前</td><td>関数ごと</td></tr>
+<tr><td><code>.idata$7</code></td><td>DLL名</td><td>DLLごと</td></tr>
+</table></div>
+
+<p><code>0000</code>はDLLの番号です。これで、同じDLLの項目が必ず隣り合います。</p>
+
+<p>終わりの印の置き方は少し工夫しました。DLLごとの表の「先頭」に0を1つ置くと、それが<b>1つ前のDLLの表の終わりの印</b>になります。最後の表の後ろには、<code>.idata$4$end</code>が来ます。</p>
+
+<p>表の中のRVAは<code>ADDR32NB</code>再配置、サンクの行き先は<code>REL32</code>再配置です。どちらも第11章で実装したものを、そのまま使えます。</p>
+
+<p class="file">src/minilink_core/import.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/import.h">
+@@ -28,8 +28,16 @@ struct Import {
+ std::optional&lt;Import&gt; parse_import(std::string_view path, std::span&lt;const std::byte&gt; bytes,
+                                    Diagnostics&amp; diagnostics);
+ 
+-// __imp_X と X を定義するオブジェクトを作る。中身は第22章で埋める。
+-std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import);
++// インポート表は、次の3種類のオブジェクトを並べて作る。順番は、セクション名の $ より後ろで決まる。
++// dll_number は、DLLごとに違う番号。
++
++// __imp_X と X を定義するオブジェクト。
++std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import,
++                                               std::size_t dll_number);
++// 1つのDLLのディスクリプター。
++std::unique_ptr&lt;ObjectFile&gt; make_import_descriptor(const std::string&amp; dll, std::size_t dll_number);
++// 表の終わりの印。
++std::unique_ptr&lt;ObjectFile&gt; make_import_end();
+ 
+ // "KERNEL32.dll: WriteFile (hint 1589, code)" の形にする。
+ std::string describe(const Import&amp; import);</pre>
+
+<p class="file">src/minilink_core/import.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/import.cpp">
+@@ -1,17 +1,34 @@
+ #include "minilink_core/import.h"
+ 
+-#include &lt;algorithm&gt;
++#include &lt;cstring&gt;
+ #include &lt;format&gt;
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/byte_reader.h"
+ #include "minilink_core/coff.h"
++#include "minilink_core/pe.h"
+ #include "minilink_core/synthetic.h"
+ 
+ namespace minilink {
+ namespace {
+ 
++constexpr std::uint32_t kReadOnlyData = coff::kSectionInitializedData | coff::kSectionRead;
++constexpr std::uint64_t kOrdinalFlag = std::uint64_t{1} &lt;&lt; 63;
++
++template &lt;typename T&gt;
++std::vector&lt;std::byte&gt; bytes_of(const T&amp; value) {
++    std::vector&lt;std::byte&gt; bytes(sizeof(T));
++    std::memcpy(bytes.data(), &amp;value, sizeof(T));
++    return bytes;
++}
++
++std::vector&lt;std::byte&gt; bytes_of(const std::string&amp; text) {
++    std::vector&lt;std::byte&gt; bytes(text.size() + 1);  // 終わりのNULを含む
++    std::memcpy(bytes.data(), text.data(), text.size());
++    return bytes;
++}
++
+ // NULで終わる文字列を1つ取り出し、text を次の位置へ進める。
+ std::optional&lt;std::string&gt; take_string(std::string_view&amp; text) {
+     const std::size_t end = text.find('\0');
+@@ -78,18 +95,69 @@ std::optional&lt;Import&gt; parse_import(std::string_view path, std::span&lt;const std::b
+     return import;
+ }
+ 
+-std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import) {
++std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import,
++                                               std::size_t dll_number) {
+     SyntheticObject object(path);
+-    constexpr std::uint32_t kReadOnlyData = coff::kSectionInitializedData | coff::kSectionRead;
+-    const int slot = object.add_section(".idata$5", kReadOnlyData | alignment_flag(8),
+-                                        std::vector&lt;std::byte&gt;(8));
+-    object.add_symbol("__imp_" + import.symbol, slot, 0);
++    // ILTとIATの項目。ファイル上では同じ内容で、IATのほうだけをローダーが番地に書き換える。
++    const bool by_name = !import.name.empty();
++    const auto entry = bytes_of(by_name ? std::uint64_t{0} : kOrdinalFlag | import.ordinal);
++    const int lookup = object.add_section(std::format(".idata$4${:04}$i", dll_number),
++                                          kReadOnlyData | alignment_flag(8), entry);
++    const int address = object.add_section(std::format(".idata$5${:04}$i", dll_number),
++                                           kReadOnlyData | alignment_flag(8), entry);
++    const std::uint32_t slot = object.add_symbol("__imp_" + import.symbol, address, 0);
++    if (by_name) {
++        std::vector&lt;std::byte&gt; hint_name = bytes_of(import.ordinal);
++        hint_name.append_range(bytes_of(import.name));
++        const int section =
++            object.add_section(".idata$6", kReadOnlyData | alignment_flag(2), std::move(hint_name));
++        const std::uint32_t name = object.add_symbol("hint_name", section, 0, coff::kClassStatic);
++        object.add_relocation(lookup, 0, name, coff::kRelAddr32Nb);
++        object.add_relocation(address, 0, name, coff::kRelAddr32Nb);
++    }
+     if (import.type != ImportType::Data) {
+         constexpr std::uint32_t kCode =
+             coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
++        constexpr std::uint8_t kJump[6] = {0xFF, 0x25};  // jmp qword ptr [rip + ...]
+         const int thunk =
+-            object.add_section(".text$mn", kCode | alignment_flag(2), std::vector&lt;std::byte&gt;(6));
++            object.add_section(".text$mn", kCode | alignment_flag(2), bytes_of(kJump));
+         object.add_symbol(import.symbol, thunk, 0);
++        object.add_relocation(thunk, 2, slot, coff::kRelRel32);
++    }
++    return object.finish();
++}
++
++std::unique_ptr&lt;ObjectFile&gt; make_import_descriptor(const std::string&amp; dll, std::size_t dll_number) {
++    SyntheticObject object(dll);
++    // 2つの表の先頭に0を1つ置く。前のDLLの表の、終わりの印になる。
++    auto add_table = [&amp;](const char* format) {
++        const int section =
++            object.add_section(std::vformat(format, std::make_format_args(dll_number)),
++                               kReadOnlyData | alignment_flag(8), std::vector&lt;std::byte&gt;(8));
++        return object.add_symbol("table", section, 8, coff::kClassStatic);
++    };
++    const std::uint32_t lookup = add_table(".idata$4${:04}");
++    const std::uint32_t address = add_table(".idata$5${:04}");
++    const int name =
++        object.add_section(".idata$7", kReadOnlyData | alignment_flag(1), bytes_of(dll));
++    const std::uint32_t name_symbol = object.add_symbol("name", name, 0, coff::kClassStatic);
++
++    using Descriptor = pe::ImportDescriptor;
++    const int section = object.add_section(".idata$2", kReadOnlyData | alignment_flag(4),
++                                           std::vector&lt;std::byte&gt;(sizeof(Descriptor)));
++    object.add_relocation(section, offsetof(Descriptor, lookup_table), lookup, coff::kRelAddr32Nb);
++    object.add_relocation(section, offsetof(Descriptor, name), name_symbol, coff::kRelAddr32Nb);
++    object.add_relocation(section, offsetof(Descriptor, address_table), address,
++                          coff::kRelAddr32Nb);
++    return object.finish();
++}
++
++std::unique_ptr&lt;ObjectFile&gt; make_import_end() {
++    SyntheticObject object("import table end");
++    object.add_section(".idata$2$end", kReadOnlyData | alignment_flag(4),
++                       std::vector&lt;std::byte&gt;(sizeof(pe::ImportDescriptor)));
++    for (const char* name : {".idata$4$end", ".idata$5$end"}) {
++        object.add_section(name, kReadOnlyData | alignment_flag(8), std::vector&lt;std::byte&gt;(8));
+     }
+     return object.finish();
+ }</pre>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -21,6 +21,20 @@ struct DataDirectory {
+     std::uint32_t size;
+ };
+ 
++// データディレクトリーの番号
++inline constexpr std::size_t kDirectoryImport = 1;
++inline constexpr std::size_t kDirectoryImportAddressTable = 12;
++
++// 1つのDLLから取り込むものを表す。値はすべてRVA。最後に、すべて0のものを置く。
++struct ImportDescriptor {
++    std::uint32_t lookup_table;  // ILT
++    std::uint32_t time_date_stamp;
++    std::uint32_t forwarder_chain;
++    std::uint32_t name;           // DLLの名前
++    std::uint32_t address_table;  // IAT
++};
++static_assert(sizeof(ImportDescriptor) == 20);
++
+ // PE32+（64ビット）のオプショナルヘッダー。
+ struct OptionalHeader {
+     std::uint16_t magic;</pre>
+
+<p>DLL名の<code>KERNEL32.dll</code>と<code>kernel32.DLL</code>は同じDLLなので、大文字と小文字を区別せずに比べます。第3章で作った比較の関数を、共用できる場所へ移しました。</p>
+
+<p class="file">src/minilink_core/text.h</p>
+<pre data-src="src/minilink_core/text.h">
+#pragma once
+
+#include &lt;algorithm&gt;
+#include &lt;string_view&gt;
+
+namespace minilink {
+
+inline char to_upper_ascii(char c) {
+    return c &gt;= 'a' &amp;&amp; c &lt;= 'z' ? static_cast&lt;char&gt;(c - 'a' + 'A') : c;
+}
+
+// 英字の大文字と小文字を区別せずに比べる。
+inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, {}, to_upper_ascii, to_upper_ascii);
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -4,17 +4,11 @@
+ #include &lt;format&gt;
+ #include &lt;utility&gt;
+ 
++#include "minilink_core/text.h"
++
+ namespace minilink {
+ namespace {
+ 
+-char to_upper_ascii(char c) {
+-    return c &gt;= 'a' &amp;&amp; c &lt;= 'z' ? static_cast&lt;char&gt;(c - 'a' + 'A') : c;
+-}
+-
+-bool equals_ignore_case(std::string_view a, std::string_view b) {
+-    return std::ranges::equal(a, b, {}, to_upper_ascii, to_upper_ascii);
+-}
+-
+ bool is_space(char c) {
+     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+ }</pre>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -3,7 +3,7 @@
+ #include &lt;cstddef&gt;
+ #include &lt;deque&gt;
+ #include &lt;memory&gt;
+-#include &lt;optional&gt;
++#include &lt;string&gt;
+ #include &lt;string_view&gt;
+ #include &lt;vector&gt;
+ 
+@@ -23,13 +23,14 @@ public:
+     // コマンドラインに書かれた順に加える。
+     void add_object(std::unique_ptr&lt;ObjectFile&gt; object);
+     void add_archive(Archive archive);
++    // 短縮インポートを加える。first_library は、それが入っていたライブラリの番号。
++    void add_import(const std::string&amp; path, const Import&amp; import, std::size_t first_library);
+ 
+     // 必要なメンバーを取り込む。新しく取り込んだメンバーが必要とするものも、続けて探す。
+     void load_members();
+ 
+     ObjectList&amp; objects() { return objects_; }
+     SymbolTable&amp; symbols() { return symbols_; }
+-    const std::vector&lt;Import&gt;&amp; imports() const { return imports_; }
+ 
+ private:
+     struct Library {
+@@ -49,7 +50,7 @@ private:
+     Diagnostics&amp; diagnostics_;
+     ObjectList objects_;
+     std::vector&lt;Library&gt; libraries_;
+-    std::vector&lt;Import&gt; imports_;  // 取り込んだ順
++    std::vector&lt;std::string&gt; dlls_;  // 取り込んだ順。添字がDLLの番号になる
+     SymbolTable symbols_;
+     std::deque&lt;Reference&gt; pending_;  // 見つけた順に処理する
+ };</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -1,5 +1,6 @@
+ #include "minilink_core/resolver.h"
+ 
++#include &lt;algorithm&gt;
+ #include &lt;format&gt;
+ #include &lt;ranges&gt;
+ #include &lt;string&gt;
+@@ -7,6 +8,7 @@
+ 
+ #include "minilink_core/coff.h"
+ #include "minilink_core/file_kind.h"
++#include "minilink_core/text.h"
+ 
+ namespace minilink {
+ 
+@@ -57,8 +59,7 @@ void Resolver::load(const Reference&amp; reference) {
+         if (identify_file(member.data) == FileKind::ShortImport) {
+             if (auto import = parse_import(path, member.data, diagnostics_)) {
+                 diagnostics_.verbose([&amp;] { return "    imports " + describe(*import); });
+-                add_object(make_import_object(path, *import), number);
+-                imports_.push_back(std::move(*import));
++                add_import(path, *import, number);
+             }
+             return;
+         }
+@@ -69,4 +70,18 @@ void Resolver::load(const Reference&amp; reference) {
+     }
+ }
+ 
++void Resolver::add_import(const std::string&amp; path, const Import&amp; import,
++                          std::size_t first_library) {
++    // DLLの名前は、大文字と小文字を区別しない。
++    const auto it = std::ranges::find_if(
++        dlls_, [&amp;](const std::string&amp; dll) { return equals_ignore_case(dll, import.dll); });
++    const auto dll_number = static_cast&lt;std::size_t&gt;(it - dlls_.begin());
++    if (it == dlls_.end()) {
++        if (dlls_.empty()) add_object(make_import_end());
++        add_object(make_import_descriptor(import.dll, dll_number));
++        dlls_.push_back(import.dll);
++    }
++    add_object(make_import_object(path, import, dll_number), first_library);
++}
++
+ }  // namespace minilink</pre>
+
+<h3>表の場所を、ヘッダーに書く</h3>
+
+<p>ローダーは、オプショナルヘッダーの<b>データディレクトリー</b>から表を見つけます。16個の欄のうち、1番がインポート、12番がIATです。</p>
+
+<p class="file">src/minilink_core/layout.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.h">
+@@ -4,10 +4,12 @@
+ #include &lt;cstdint&gt;
+ #include &lt;optional&gt;
+ #include &lt;string&gt;
++#include &lt;string_view&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/object_file.h"
++#include "minilink_core/pe.h"
+ 
+ namespace minilink {
+ 
+@@ -40,6 +42,9 @@ struct Layout {
+     std::vector&lt;std::vector&lt;Placement&gt;&gt; placements;
+ };
+ 
++// 名前が prefix で始まる入力セクションを置いた範囲。なければ、どちらも0。
++pe::DataDirectory find_range(const Layout&amp; layout, std::string_view prefix);
++
+ // 入力セクションを名前ごとにまとめ、番地を決める。objects は結果より長く残しておく。
+ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics);
+ </pre>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;algorithm&gt;
+ #include &lt;format&gt;
++#include &lt;iterator&gt;
+ #include &lt;string_view&gt;
+ 
+ #include "minilink_core/align.h"
+@@ -45,6 +46,21 @@ OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp;
+ 
+ }  // namespace
+ 
++pe::DataDirectory find_range(const Layout&amp; layout, std::string_view prefix) {
++    for (const OutputSection&amp; output : layout.sections) {
++        // 名前順に並んでいるので、同じ prefix のものは続いている。
++        const auto [first, last] =
++            std::ranges::equal_range(output.inputs, prefix, {}, [&amp;](const PlacedSection&amp; input) {
++                return std::string_view(input.section-&gt;name).substr(0, prefix.size());
++            });
++        if (first == last) continue;
++        const PlacedSection&amp; back = *std::prev(last);
++        return {.rva = output.rva + first-&gt;offset,
++                .size = back.offset + back.section-&gt;size - first-&gt;offset};
++    }
++    return {};
++}
++
+ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics) {
+     // 出力しないセクションの section_number は、0のまま残る。
+     Layout layout;</pre>
+
+<p class="file">src/minilink_core/image.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.h">
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include &lt;array&gt;
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
+ #include &lt;string&gt;
+@@ -25,6 +26,7 @@ struct ImageSection {
+ struct Image {
+     std::uint16_t subsystem = pe::kSubsystemConsole;
+     std::uint32_t entry_rva = 0;
++    std::array&lt;pe::DataDirectory, 16&gt; directories{};
+     std::vector&lt;ImageSection&gt; sections;  // rva の小さい順
+ };
+ </pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -58,6 +58,7 @@ pe::OptionalHeader make_optional_header(const Image&amp; image) {
+         .size_of_heap_commit = 0x1000,
+         .number_of_rva_and_sizes = 16,
+     };
++    std::ranges::copy(image.directories, header.directories);
+ 
+     std::uint64_t end = first_section_rva(image.sections.size());
+     for (const ImageSection&amp; section : image.sections) {</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -141,9 +141,6 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+     if (auto commons = allocate_commons(symbols)) resolver.add_object(std::move(commons));
+     report_undefined(objects, symbols, diagnostics);
+-    if (!resolver.imports().empty()) {
+-        diagnostics.error(DiagCode::NotImplemented, "import tables are not implemented yet");
+-    }
+     if (diagnostics.has_errors()) return std::nullopt;
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+@@ -152,6 +149,8 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     if (!entry_rva) return std::nullopt;
+ 
+     Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};
++    image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
++    image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
+         relocate(section, output, objects, symbols, *layout, diagnostics);</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -58,6 +58,7 @@
+     &lt;ClInclude Include="symbol_table.h" /&gt;
+     &lt;ClCompile Include="synthetic.cpp" /&gt;
+     &lt;ClInclude Include="synthetic.h" /&gt;
++    &lt;ClInclude Include="text.h" /&gt;
+     &lt;ClCompile Include="undefined.cpp" /&gt;
+     &lt;ClInclude Include="undefined.h" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<p><code>find_range</code>は、名前の先頭が同じセクションが続いている範囲を返します。例外の表（第29章）などでも使います。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/import_table_test.cpp</p>
+<pre data-src="tests/import_table_test.cpp">
+// インポート表を作り、ローダーと同じ手順でたどれることを確かめる。
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/import.h"
+#include "minilink_core/linker.h"
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+// 番地が rva にあるデータ。
+std::span&lt;const std::byte&gt; at(const Image&amp; image, std::uint32_t rva) {
+    for (const ImageSection&amp; s : image.sections) {
+        if (rva &gt;= s.rva &amp;&amp; rva &lt; s.rva + s.data.size())
+            return std::span(s.data).subspan(rva - s.rva);
+    }
+    ADD_FAILURE() &lt;&lt; "RVA 0x" &lt;&lt; std::hex &lt;&lt; rva &lt;&lt; " is not in the image";
+    return {};
+}
+
+std::string text_at(const Image&amp; image, std::uint32_t rva) {
+    return reinterpret_cast&lt;const char*&gt;(at(image, rva).data());
+}
+
+// "DLL名:関数名,関数名,#序数" の形にする。
+std::vector&lt;std::string&gt; read_imports(const Image&amp; image) {
+    std::vector&lt;std::string&gt; result;
+    std::uint32_t rva = image.directories[1].rva;
+    for (;; rva += 20) {
+        const auto descriptor = at(image, rva);
+        const auto name = load_le&lt;std::uint32_t&gt;(descriptor, 12);
+        if (name == 0) break;
+        std::string line = text_at(image, name) + ":";
+        const auto lookup = load_le&lt;std::uint32_t&gt;(descriptor, 0);
+        const auto address = load_le&lt;std::uint32_t&gt;(descriptor, 16);
+        for (std::uint32_t i = 0;; i += 8) {
+            const auto entry = load_le&lt;std::uint64_t&gt;(at(image, lookup + i), 0);
+            EXPECT_EQ(load_le&lt;std::uint64_t&gt;(at(image, address + i), 0), entry);
+            if (entry == 0) break;
+            if (i != 0) line += ",";
+            line += entry &gt;&gt; 63 ? "#" + std::to_string(entry &amp; 0xFFFF)
+                                : text_at(image, static_cast&lt;std::uint32_t&gt;(entry) + 2);
+        }
+        result.push_back(line);
+    }
+    EXPECT_EQ(rva + 20, image.directories[1].rva + image.directories[1].size);
+    return result;
+}
+
+TEST(ImportTable, CanBeWalkedLikeLoader) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", 0x60100020, {"\0\0\0\0", 4});
+    builder.add_symbol("entry", 0, text, coff::kClassExternal);
+    const auto call = builder.add_symbol("f", 0, 0, coff::kClassExternal);
+    builder.add_relocation(text, 0, call, coff::kRelRel32);
+
+    Diagnostics diagnostics;
+    Resolver resolver(diagnostics);
+    resolver.add_object(
+        std::make_unique&lt;ObjectFile&gt;(parse_object("t.obj", builder.build(), diagnostics).value()));
+    resolver.add_import("A", {.symbol = "f", .dll = "A.dll", .name = "f"}, 0);
+    resolver.add_import("B", {.symbol = "x", .dll = "B.dll", .ordinal = 9}, 0);
+    resolver.add_import("A", {.symbol = "g", .dll = "A.dll", .name = "long_name"}, 0);
+    const auto image = link_objects(resolver, {.entry = "entry"}, diagnostics);
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ(read_imports(*image), (std::vector&lt;std::string&gt;{"A.dll:f,long_name", "B.dll:#9"}));
+
+    // 呼び出しは1004のサンクへ行き、サンクは最初のIATの項目を指す。
+    const auto code = at(*image, 0x1000);
+    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(code, 0), 0u);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(code, 4), 0x25FF);
+    const auto slot = 0x100A + load_le&lt;std::uint32_t&gt;(code, 6);
+    EXPECT_EQ(slot, image-&gt;directories[12].rva + 8);  // 先頭の8バイトは0
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>このテストは、<b>ローダーと同じ手順で表をたどります</b>。バイトの位置を1つずつ比べるより、「読む側から見て正しいか」を確かめるほうが、間違いを見つけやすくなります。</p>
+
+<p class="file">tests/import_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_test.cpp">
+@@ -47,7 +47,7 @@ TEST(ParseImport, RejectsTruncatedData) {
+ TEST(MakeImportObject, OnlyCodeHasPlainName) {
+     for (const ImportType type : {ImportType::Code, ImportType::Data}) {
+         const auto object =
+-            make_import_object("t", {.symbol = "x", .dll = "A.dll", .name = "x", .type = type});
++            make_import_object("t", {.symbol = "x", .dll = "A.dll", .name = "x", .type = type}, 0);
+         std::vector&lt;std::string&gt; names;
+         for (const Symbol&amp; s : object-&gt;symbols) names.push_back(s.name);
+         EXPECT_TRUE(std::ranges::contains(names, "__imp_x"));</pre>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -80,18 +80,18 @@ TEST_F(ResolverTest, WrapsAroundToFirstLibrary) {
+     EXPECT_EQ(loaded(), (Names{"L2.lib(b)", "L1.lib(a)"}));
+ }
+ 
+-TEST_F(ResolverTest, RecordsImports) {
++TEST_F(ResolverTest, AddsOneDescriptorPerDll) {
+     ArchiveBuilder builder;
+     builder.add("A.dll", import_bytes("f", "A.dll", 0, coff::kImportCode, coff::kImportName),
+                 {"f", "__imp_f"});
++    builder.add("a.DLL", import_bytes("g", "a.DLL", 0, coff::kImportCode, coff::kImportName),
++                {"g", "__imp_g"});
+     const std::string text = builder.build();
+     std::vector&lt;std::byte&gt; bytes(text.size());
+     std::ranges::transform(text, bytes.begin(), [](char c) { return static_cast&lt;std::byte&gt;(c); });
+     resolver.add_archive(parse_archive("A.lib", std::move(bytes), diagnostics).value());
+-    add_object({"__imp_f", "f"});
+-    EXPECT_EQ(loaded(), (Names{"A.lib(A.dll)"}));
+-    ASSERT_EQ(resolver.imports().size(), 1u);
+-    EXPECT_EQ(resolver.imports()[0].dll, "A.dll");
++    add_object({"__imp_f", "f", "g"});
++    EXPECT_EQ(loaded(), (Names{"import table end", "A.dll", "A.lib(A.dll)", "A.lib(a.DLL)"}));
+ }
+ 
+ TEST_F(ResolverTest, HandlesMutualReferences) {</pre>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -145,5 +145,19 @@ TEST_F(LayoutTest, RejectsTooManySections) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::TooManySections);
+ }
+ 
++TEST_F(LayoutTest, FindsRangeByPrefix) {
++    ObjBuilder a;
++    for (const char* name : {".x$2", ".x$1$b", ".x$3", ".x$1$a", ".x$1"}) {
++        a.add_section(name, kRData | kAlign1, "abcd");
++    }
++    add(a);
++    const Layout layout = make_layout(objects, diagnostics).value();
++    const pe::DataDirectory range = find_range(layout, ".x$1");
++    EXPECT_EQ(range.rva, 0x1000u);
++    EXPECT_EQ(range.size, 12u);
++    EXPECT_EQ(find_range(layout, ".x$3").rva, 0x1010u);
++    EXPECT_EQ(find_range(layout, ".y").size, 0u);
++}
++
+ }  // namespace
+ }  // namespace minilink</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -20,6 +20,7 @@
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
++    &lt;ClCompile Include="import_table_test.cpp" /&gt;
+     &lt;ClCompile Include="import_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 22</pre>
+
+<pre data-log="ch22#run">
+&gt; .\hello.exe
+Hello, World!
+[exit code: 42]</pre>
+
+<p>本物の<code>WriteFile</code>が呼ばれました。</p>
+
+<p><code>.idata</code>の中身を、手で読んでみます。</p>
+
+<pre data-log="ch22#raw">
+&gt; Show-Section hello.exe .idata
+140005000: 30 50 00 00 00 00 00 00 00 00 00 00 A2 50 00 00  0P..........�P..
+140005010: 58 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00  XP..............
+140005020: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  ................
+140005030: 78 50 00 00 00 00 00 00 88 50 00 00 00 00 00 00  xP.......P......
+140005040: 94 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00  .P..............
+140005050: 00 00 00 00 00 00 00 00 78 50 00 00 00 00 00 00  ........xP......
+140005060: 88 50 00 00 00 00 00 00 94 50 00 00 00 00 00 00  .P.......P......
+140005070: 00 00 00 00 00 00 00 00 08 03 47 65 74 53 74 64  ..........GetStd
+140005080: 48 61 6E 64 6C 65 00 00 65 06 57 72 69 74 65 46  Handle..e.WriteF
+140005090: 69 6C 65 00 8B 01 45 78 69 74 50 72 6F 63 65 73  ile...ExitProces
+1400050A0: 73 00 4B 45 52 4E 45 4C 33 32 2E 64 6C 6C 00     s.KERNEL32.dll.
+[exit code: 0]</pre>
+
+<ul>
+<li><code>5000</code>：ディスクリプター。ILTは<code>5030</code>、DLL名は<code>50A2</code>、IATは<code>5058</code></li>
+<li><code>5014</code>：すべて0のディスクリプター（終わりの印）</li>
+<li><code>5028</code>：0が1つ、続けてILTの3項目と0</li>
+<li><code>5050</code>：0が1つ、続けてIATの3項目と0</li>
+<li><code>5078</code>：ヒント<code>0308</code>と、<code>GetStdHandle</code></li>
+</ul>
+
+<p><code>dumpbin</code>も同じように読んでいます。</p>
+
+<pre data-log="ch22#imports" data-lines="2-10">
+  Section contains the following imports:
+    KERNEL32.dll
+             140005058 Import Address Table
+             140005030 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+                         308 GetStdHandle
+                         665 WriteFile
+                         18B ExitProcess</pre>
+
+<p>サンクも確かめます。</p>
+
+<pre data-log="ch22#thunk" data-lines="2-8">
+  0000000140001009: FF 15 49 40 00 00  call        qword ptr [0000000140005058h]
+  000000014000102D: FF 15 2D 40 00 00  call        qword ptr [0000000140005060h]
+  0000000140001038: E8 07 00 00 00     call        0000000140001044
+  0000000140001044: E9 0D 00 00 00     jmp         0000000140001056
+  000000014000104A: FF 25 08 40 00 00  jmp         qword ptr [0000000140005058h]
+  0000000140001050: FF 25 0A 40 00 00  jmp         qword ptr [0000000140005060h]
+  0000000140001056: FF 25 0C 40 00 00  jmp         qword ptr [0000000140005068h]</pre>
+
+<p><code>1044</code>は<code>my_exit</code>です。<code>/O1</code>では、最後の呼び出しが<code>call</code>ではなく<code>jmp</code>になります。行き先の<code>1056</code>がサンクで、そこからIATの<code>5068</code>、つまり<code>ExitProcess</code>へ飛びます。</p>
+
+<p><code>104A</code>と<code>1050</code>は、誰も使っていないサンクです。<code>dllimport</code>を付けて呼んだので不要ですが、minilinkは区別せずに作っています。第35章で、使わないものを捨てます。</p>
+
+<p>序数で指定する関数も動きます。<code>htons</code>は2バイトの順番を入れ替える関数なので、<code>2A00</code>を渡すと<code>2A</code> = 42です。</p>
+
+<p class="file">samples/ch22/ordinal.cpp</p>
+<pre data-src="samples/ch22/ordinal.cpp">
+// ws2_32.dll の htons は、名前ではなく序数で指定される。バイトの順番を入れ替える関数。
+extern "C" __declspec(dllimport) unsigned short htons(unsigned short value);
+
+extern "C" int entry() {
+    return htons(0x2A00);
+}</pre>
+
+<pre data-log="ch22#ordinal">
+&gt; minilink ordinal.obj ws2_32.lib /ENTRY:entry; .\ordinal.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch22#ordinal-imports" data-lines="3-4">
+    WS2_32.dll
+                             Ordinal     9</pre>
+
+<p>テストは累計117件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch22#link-exe">
+&gt; link /nologo hello.obj exit.obj kernel32.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms.exe; (dumpbin /nologo /headers ms.exe) -match "RVA \[size\] of Import|^ +\S+ name"; .\ms.exe
+            2148 [      28] RVA [size] of Import Directory
+            2000 [      20] RVA [size] of Import Address Table Directory
+   .text name
+  .rdata name
+  .pdata name
+Hello, World!
+[exit code: 42]</pre>
+
+<p><code>link.exe</code>のEXEには<code>.idata</code>がありません。インポートの表は<code>.rdata</code>に入っています。書き込みを許さないセクションで構わないのは、ローダーが番地を書き込む間だけ、保護を一時的に外すからです。minilinkの<code>.idata</code>も読み取り専用にしました。IATが書き込み可能なままだと、攻撃者に関数の番地を書き換えられる危険があります。</p>
+
+<p>本書のようにセクション名の並び順を使う方法は、第21章で見た古い形式のインポートライブラリと同じ考え方です。LLDは、短縮インポートの一覧から表を直接組み立てます。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>リンカーは「何が必要か」の表を作り、番地を埋めるのはローダー</li>
+<li>IATの項目が<code>__imp_X</code>。<code>dllimport</code>のないコードはサンクを経由する</li>
+<li>表を小さなオブジェクトの集まりとして作れば、配置と再配置の処理を使い回せる</li>
+</ul>
+
+<ol>
+<li>ILTとIATの内容が同じなら、ILTは要らないように思えます。IATだけでもよいでしょうか。</li>
+<li>DLLが2つ、関数がそれぞれ2つと1つのとき、<code>.idata$5</code>の範囲は何バイトですか。</li>
+<li><code>dllimport</code>のない呼び出しは、付けた場合より何が遅くなりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch22">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .idata Section」「Import Directory Table」「Import Lookup Table」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/importing-function-calls-using-declspec-dllimport">Importing function calls using __declspec(dllimport)</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch21.html">← 第21章 DLLの関数は <code>.lib</code> のどこにあるのか</a> ／ <a href="index.html">目次</a> ／ <a href="ch23.html">第23章 <code>.drectve</code> と既定のライブラリ →</a></footer>
+</body>
+</html>

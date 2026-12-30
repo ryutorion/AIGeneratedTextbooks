@@ -1,0 +1,1538 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第39章 データ構造を変える - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch38.html">← 第38章</a> ／ <a href="index.html">目次</a> ／ <a href="ch40.html">第40章 →</a></nav>
+<p class="part">第8部 小さく、速く</p>
+<h1>第39章 データ構造を変える</h1>
+
+<p>前の章で、遅い場所が分かりました。この章では、「仮説を立てる、1つだけ変える、測り直す」を8回繰り返します。その中には、効果のなかった変更も1つあります。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<pre data-log="ch39-before#baseline">
+&gt; Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME }
+read files               74.4 ms  (min 72.5, max 77.6)
+parse files             235.0 ms  (min 231.6, max 237.2)
+resolve symbols         173.1 ms  (min 166.2, max 206.8)
+discard (REF)           191.8 ms  (min 183.7, max 233.7)
+fold (ICF)              445.6 ms  (min 438.2, max 498.0)
+layout                   15.9 ms  (min 14.3, max 16.5)
+copy sections             4.4 ms  (min 4.2, max 4.5)
+relocate                124.5 ms  (min 121.9, max 128.8)
+finish tables             1.6 ms  (min 1.3, max 1.8)
+write files               3.9 ms  (min 3.8, max 4.3)
+total                  1305.4 ms  (min 1258.8, max 1362.6)
+process                1352.5 ms  (min 1303.2, max 1407.3)
+[exit code: 0]</pre>
+
+<p>62MBの入力に、約1.35秒かかっています。プロファイラーの結果（第38章）では、名前の比較と、名前から定義を探す処理が4割を超えていました。</p>
+
+<p><code>std::println</code>を使うプログラムでは、「resolve symbols」が大半です。</p>
+
+<pre data-log="ch39-before#println">
+&gt; Measure-Stages 5 { minilink println.obj /OUT:p.exe /TIME }
+read files                0.8 ms  (min 0.7, max 0.9)
+parse files               3.3 ms  (min 3.3, max 3.4)
+resolve symbols         111.1 ms  (min 109.5, max 113.3)
+discard (REF)             4.5 ms  (min 4.4, max 6.4)
+fold (ICF)               16.9 ms  (min 16.2, max 17.8)
+layout                    0.7 ms  (min 0.7, max 1.1)
+copy sections             0.2 ms  (min 0.2, max 0.3)
+relocate                  1.5 ms  (min 1.4, max 1.9)
+finish tables             0.1 ms  (min 0.1, max 0.1)
+write files               0.9 ms  (min 0.8, max 0.9)
+total                   139.6 ms  (min 137.9, max 146.0)
+process                 157.7 ms  (min 156.7, max 164.6)
+[exit code: 0]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>仮説を立てる</h3>
+
+<p>第38章の結果から、次のことを疑います。</p>
+
+<div class="table"><table>
+<tr><th>番号</th><th>仮説</th><th>変更</th></tr>
+<tr><td>1</td><td>順序付きの<code>std::map</code>では、1つ探すたびに長い名前を何度も比べている</td><td>ハッシュ表にする</td></tr>
+<tr><td>2</td><td>同じ参照の定義を、REF、ICF、再配置で3回以上探している</td><td>1回だけ探して表に残す</td></tr>
+<tr><td>3</td><td>名前を<code>std::string</code>に複製している</td><td>ファイルの中を直接指す</td></tr>
+<tr><td>4</td><td>解析の残りの時間は、誤りの説明文を作っている</td><td>必要になってから作る</td></tr>
+<tr><td>5</td><td>ICFの色の表も、<code>std::map</code>なので遅い</td><td>ハッシュ表にする</td></tr>
+<tr><td>6</td><td>ICFで、もう分かれないものまで比べ直している</td><td>飛ばす</td></tr>
+<tr><td>7</td><td>ライブラリから取り出すたびに、中身を複製している</td><td>共有する</td></tr>
+<tr><td>8</td><td>使わない部分まで、ファイル全体を読んでいる</td><td>メモリーに対応付ける</td></tr>
+</table></div>
+
+<p>3番目以降は、前の変更を測り直した結果を見て、順に立てたものです。最初から8つ並んでいたわけではありません。</p>
+
+<h3>3つの費用</h3>
+
+<ul>
+<li><b>比較</b>：修飾名は長く、先頭の部分が似ている。<code>?function_1@Class_1@generated_namespace_...</code>のような名前は、かなり後ろまで比べないと違いが分からない</li>
+<li><b>割り当て</b>：<code>std::string</code>は、短い文字列（MSVCでは15文字まで）なら自分の中に持つ。それより長いと、メモリーを確保する。修飾名は、ほとんどが長い</li>
+<li><b>複製</b>：ファイルの中にある名前は、ファイルを残しておけば、そのまま使える</li>
+</ul>
+
+<h3>メモリーに対応付ける</h3>
+
+<p><b>メモリーマップトファイル（memory-mapped file）</b>は、ファイルの中身を、メモリーの一部であるかのように見せるWindowsの機能です。<code>MapViewOfFile</code>は番地を返すだけで、中身はまだ読みません。その番地に初めて触れたときに、4096バイトの単位（ページ）で、必要な部分だけが用意されます。</p>
+
+<p>ライブラリは大きくても、使うメンバーは一部です。効果がありそうです。</p>
+
+<h2>3. 実装</h2>
+
+<h3>変更1と2：ハッシュ表と、定義の表</h3>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -1,8 +1,9 @@
+ #pragma once
+ 
+ #include &lt;cstddef&gt;
+-#include &lt;map&gt;
++#include &lt;cstdint&gt;
+ #include &lt;string_view&gt;
++#include &lt;unordered_map&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/comdat.h"
+@@ -42,13 +43,33 @@ public:
+ 
+ private:
+     ComdatSelector comdats_;
+-    std::map&lt;std::string_view, Definition&gt; definitions_;
+-    std::map&lt;std::string_view, std::string_view&gt; aliases_;
+-    std::map&lt;std::string_view, Definition&gt; weak_;  // 名前から、代わりに使うシンボルへ
++    // 並び順が毎回同じとは限らないので、順にたどった結果を出力に使ってはいけない。
++    std::unordered_map&lt;std::string_view, Definition&gt; definitions_;
++    std::unordered_map&lt;std::string_view, std::string_view&gt; aliases_;
++    std::unordered_map&lt;std::string_view, Definition&gt; weak_;  // 名前から、代わりに使うシンボルへ
+ };
+ 
+ // あるオブジェクトから見たシンボルの、定義を探す。見つからなければ symbol が nullptr になる。
+ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
+                    const SymbolTable&amp; symbols);
+ 
++// 全オブジェクトの全シンボルについて、定義を1回だけ探しておく表。
++// オブジェクトとシンボルが増えなくなってから作る。
++class DefinitionTable {
++public:
++    DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols);
++
++    // symbol_index は、再配置に書かれている番号。定義がなければ symbol は nullptr。
++    // 種類が ABS の再配置は何もしないので、番号が範囲外のこともある。
++    const Definition&amp; at(std::size_t object_index, std::uint32_t symbol_index) const {
++        static const Definition kNone;
++        const std::vector&lt;Definition&gt;&amp; definitions = definitions_[object_index];
++        return symbol_index &lt; definitions.size() ? definitions[symbol_index] : kNone;
++    }
++
++private:
++    // [オブジェクト][シンボル表での番号]。補助レコードの場所は、使わないまま残す。
++    std::vector&lt;std::vector&lt;Definition&gt;&gt; definitions_;
++};
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -1,5 +1,6 @@
+ #include "minilink_core/symbol_table.h"
+ 
++#include &lt;algorithm&gt;
+ #include &lt;format&gt;
+ #include &lt;optional&gt;
+ #include &lt;variant&gt;
+@@ -72,6 +73,7 @@ std::vector&lt;const Symbol*&gt; SymbolTable::commons() const {
+     for (const auto&amp; [name, definition] : definitions_) {
+         if (definition.symbol-&gt;is_common()) result.push_back(definition.symbol);
+     }
++    std::ranges::sort(result, {}, &amp;Symbol::name);
+     return result;
+ }
+ 
+@@ -107,4 +109,15 @@ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Sym
+     return symbol.section_number != 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
+ }
+ 
++DefinitionTable::DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols) {
++    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
++        const ObjectFile&amp; object = *objects[i];
++        auto&amp; definitions = definitions_.emplace_back();
++        if (!object.symbols.empty()) definitions.resize(object.symbols.back().index + 1);
++        for (const Symbol&amp; symbol : object.symbols) {
++            definitions[symbol.index] = resolve(i, object, symbol, symbols);
++        }
++    }
++}
++
+ }  // namespace minilink</pre>
+
+<p>ハッシュ表には注意点があります。<b>要素の並ぶ順が決まっていません。</b> 順にたどった結果を出力に使うと、ライブラリの版が変わっただけで、違うファイルができるかもしれません。順にたどるのは<code>commons()</code>だけなので、そこで並べ直しています。</p>
+
+<p class="file">src/minilink_core/comdat.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/comdat.h">
+@@ -2,8 +2,8 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
+-#include &lt;map&gt;
+ #include &lt;string_view&gt;
++#include &lt;unordered_map&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/object_file.h"
+@@ -38,7 +38,7 @@ private:
+     void select(Chosen&amp; current, const Chosen&amp; next, std::string_view name,
+                 Diagnostics&amp; diagnostics);
+ 
+-    std::map&lt;std::string_view, Chosen&gt; chosen_;
++    std::unordered_map&lt;std::string_view, Chosen&gt; chosen_;
+ };
+ 
+ // 従う相手が捨てられた ASSOCIATIVE のセクションの live を false にする。</pre>
+
+<p><code>DefinitionTable</code>は、再配置に書かれた番号を添字にして、すぐに定義を取り出せます。二分探索（<code>find_symbol</code>）も不要になりました。</p>
+
+<p class="file">src/minilink_core/gc.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/gc.h">
+@@ -12,6 +12,7 @@ namespace minilink {
+ // COMDATのセクションのうち、どこからも参照されないものの live を false にする。
+ // COMDATではないセクションと、roots のシンボルから、再配置をたどって調べる。
+ void discard_unreferenced(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+-                          std::span&lt;const std::string&gt; roots, Diagnostics&amp; diagnostics);
++                          const DefinitionTable&amp; definitions, std::span&lt;const std::string&gt; roots,
++                          Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/gc.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/gc.cpp">
+@@ -25,8 +25,8 @@ bool is_debug(const Section&amp; section) {
+ 
+ class Marker {
+ public:
+-    Marker(const ObjectList&amp; objects, const SymbolTable&amp; symbols)
+-        : objects_(objects), symbols_(symbols) {
++    Marker(const ObjectList&amp; objects, const DefinitionTable&amp; definitions)
++        : objects_(objects), definitions_(definitions) {
+         for (const auto&amp; object : objects) {
+             reached_.emplace_back(object-&gt;sections.size());
+             followers_.emplace_back(object-&gt;sections.size());
+@@ -62,8 +62,7 @@ public:
+             const Section&amp; section = object.sections[id.section_index];
+             if (is_debug(section)) continue;  // デバッグ情報のために残すことはしない
+             for (const Relocation&amp; relocation : section.relocations) {
+-                const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
+-                mark(resolve(id.object_index, object, symbol, symbols_));
++                mark(definitions_.at(id.object_index, relocation.symbol_index));
+             }
+         }
+     }
+@@ -74,7 +73,7 @@ public:
+ 
+ private:
+     const ObjectList&amp; objects_;
+-    const SymbolTable&amp; symbols_;
++    const DefinitionTable&amp; definitions_;
+     std::vector&lt;std::vector&lt;bool&gt;&gt; reached_;
+     // followers_[オブジェクト][セクション] は、道連れになるセクション（第16章）
+     std::vector&lt;std::vector&lt;std::vector&lt;std::size_t&gt;&gt;&gt; followers_;
+@@ -84,8 +83,9 @@ private:
+ }  // namespace
+ 
+ void discard_unreferenced(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+-                          std::span&lt;const std::string&gt; roots, Diagnostics&amp; diagnostics) {
+-    Marker marker(objects, symbols);
++                          const DefinitionTable&amp; definitions, std::span&lt;const std::string&gt; roots,
++                          Diagnostics&amp; diagnostics) {
++    Marker marker(objects, definitions);
+     for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+         for (std::size_t j = 0; j &lt; objects[i]-&gt;sections.size(); ++j) {
+             if (!can_discard(objects[i]-&gt;sections[j])) marker.mark(i, j);</pre>
+
+<p class="file">src/minilink_core/icf.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/icf.h">
+@@ -19,7 +19,8 @@ struct Fold {
+ };
+ 
+ // 中身も参照先も同じCOMDATの関数を見つけ、1つを残して、ほかの live を false にする。
+-std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
++std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects,
++                                           const DefinitionTable&amp; definitions,
+                                            Diagnostics&amp; diagnostics);
+ 
+ // まとめた関数への参照が、残した関数へ向くようにする。</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -84,7 +84,7 @@ std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const
+ // 1つの出力セクションに、再配置を適用する。
+ // 番地そのものを書いた場所のRVAを、base_relocations に加える。
+ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const ObjectList&amp; objects,
+-              const SymbolTable&amp; symbols, const Layout&amp; layout, std::uint64_t image_base,
++              const DefinitionTable&amp; definitions, const Layout&amp; layout, std::uint64_t image_base,
+               std::vector&lt;std::uint32_t&gt;&amp; base_relocations, Diagnostics&amp; diagnostics) {
+     for (const PlacedSection&amp; input : output.inputs) {
+         const ObjectFile&amp; object = *objects[input.object_index];
+@@ -92,24 +92,25 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+         const auto data = std::span(image_section.data).subspan(input.offset, input.section-&gt;size);
+         for (const Relocation&amp; relocation : input.section-&gt;relocations) {
+             if (relocation.type == coff::kRelAbsolute) continue;
+-            const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
++            // 名前は、誤りを報告するときだけ探す。
++            auto name = [&amp;] { return object.find_symbol(relocation.symbol_index)-&gt;name; };
+             auto where = [&amp;] {
+                 return std::format("{}: relocation at {}+0x{:X}", object.path, input.section-&gt;name,
+                                    relocation.offset);
+             };
+-            const Definition definition = resolve(input.object_index, object, symbol, symbols);
++            const Definition&amp; definition =
++                definitions.at(input.object_index, relocation.symbol_index);
+             if (!definition.symbol) {
+                 // 外部シンボルは確認済みなので、ここに来るのは、定義のない静的シンボルなど。
+-                diagnostics.error(
+-                    DiagCode::UndefinedSymbol,
+-                    std::format("{}: symbol '{}' is not defined", where(), symbol.name));
++                diagnostics.error(DiagCode::UndefinedSymbol,
++                                  std::format("{}: symbol '{}' is not defined", where(), name()));
+                 continue;
+             }
+             const auto target = find_target(definition, layout, image_base);
+             if (!target) {
+                 diagnostics.error(
+                     DiagCode::DiscardedSection,
+-                    std::format("{}: symbol '{}' is in a discarded section", where(), symbol.name));
++                    std::format("{}: symbol '{}' is in a discarded section", where(), name()));
+                 continue;
+             }
+             const std::uint32_t rva = output.rva + input.offset;
+@@ -122,7 +123,7 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+                 case RelocationResult::OutOfReach:
+                     diagnostics.error(
+                         DiagCode::RelocationOutOfReach,
+-                        std::format("{}: symbol '{}' is out of reach", where(), symbol.name));
++                        std::format("{}: symbol '{}' is out of reach", where(), name()));
+                     break;
+                 case RelocationResult::Unsupported:
+                     diagnostics.error(DiagCode::UnsupportedRelocation,
+@@ -194,14 +195,16 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+     report_undefined(objects, symbols, diagnostics);
+     check_resources(objects, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
++    timer.start("bind references");
++    const DefinitionTable definitions(objects, symbols);
+     if (options.discard_unreferenced) {
+         timer.start("discard (REF)");
+-        discard_unreferenced(objects, symbols, resolver.roots(), diagnostics);
++        discard_unreferenced(objects, symbols, definitions, resolver.roots(), diagnostics);
+     }
+     std::vector&lt;Fold&gt; folds;
+     if (options.fold_identical) {
+         timer.start("fold (ICF)");
+-        folds = fold_identical_functions(objects, symbols, diagnostics);
++        folds = fold_identical_functions(objects, definitions, diagnostics);
+     }
+ 
+     timer.start("layout");
+@@ -228,7 +231,7 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+         timer.start("copy sections");
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
+         timer.start("relocate");
+-        relocate(section, output, objects, symbols, *layout, image.base, base_relocations,
++        relocate(section, output, objects, definitions, *layout, image.base, base_relocations,
+                  diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;</pre>
+
+<h3>途中で見つかった誤り</h3>
+
+<p>この書き換えで、前の章までの誤りに気付きました。種類が<code>ABS</code>の再配置は「何もしない」ものなので、シンボルの番号を検査していませんでした。ところが、REFとICFは種類を見ずにシンボルを探し、見つからなければ空ポインターを読みます。番号を壊したファイルで試すと、異常終了しました。</p>
+
+<p class="file">samples/ch39/call.c</p>
+<pre data-src="samples/ch39/call.c">
+int answer(void) {
+    return 42;
+}
+
+int entry(void) {
+    return answer();
+}</pre>
+
+<p class="file">samples/ch39/break.ps1</p>
+<pre data-src="samples/ch39/break.ps1">
+# call.obj の再配置を、種類が ABS（0）で、シンボル番号が範囲外のものに書き換える。
+param([string]$Source, [string]$Target)
+$bytes = [IO.File]::ReadAllBytes("$PWD\$Source")
+$sections = [BitConverter]::ToUInt16($bytes, 2)
+foreach ($i in 0..($sections - 1)) {
+    $header = 20 + $i * 40
+    $relocations = [BitConverter]::ToUInt32($bytes, $header + 24)
+    if ([BitConverter]::ToUInt16($bytes, $header + 32) -eq 0) { continue }
+    [BitConverter]::GetBytes([uint32]0xFFFFFF).CopyTo($bytes, $relocations + 4)
+    [BitConverter]::GetBytes([uint16]0).CopyTo($bytes, $relocations + 8)
+    break
+}
+[IO.File]::WriteAllBytes("$PWD\$Target", $bytes)</pre>
+
+<pre data-log="ch39-before#broken">
+&gt; minilink broken.obj /ENTRY:entry /OUT:b.exe
+[exit code: -1073741819]</pre>
+
+<p><code>-1073741819</code>は<code>0xC0000005</code>、アクセス違反です。<code>DefinitionTable::at</code>が範囲を検査するので、今は起きません。速さのための変更でも、テストと検査は省けません。壊れた入力は、第44章でまとめて試します。</p>
+
+<h3>変更3と4：複製しない、作らない</h3>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -2,14 +2,17 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
++#include &lt;deque&gt;
+ #include &lt;memory&gt;
+ #include &lt;optional&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
++#include &lt;string_view&gt;
+ #include &lt;variant&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/file_data.h"
+ #include "minilink_core/relocation.h"
+ 
+ namespace minilink {
+@@ -48,7 +51,7 @@ struct SourceFile {
+ };
+ 
+ struct Symbol {
+-    std::string name;
++    std::string_view name;    // ObjectFile の bytes か owned_names の中を指す
+     std::uint32_t index = 0;  // シンボル表での番号。補助レコードも数えるので、連続しない
+     std::uint32_t value = 0;
+     std::int32_t section_number = 0;  // 1から始まる番号か、coff::kSymbol... の値
+@@ -68,12 +71,14 @@ struct ObjectFile {
+     std::string path;
+     std::uint16_t machine = 0;  // x64か、機種を問わない（0）
+     bool big = false;           // /bigobj の形式だったか
+-    std::vector&lt;std::byte&gt; bytes;
++    FileData bytes;
+     std::vector&lt;Section&gt; sections;
+     std::vector&lt;Symbol&gt; symbols;  // index の小さい順
++    // ファイルから読んだのではない名前。deque は、後ろに加えても要素の番地が変わらない。
++    std::deque&lt;std::string&gt; owned_names;
+ 
+     ObjectFile() = default;
+-    // data は bytes の中を指すので、複製を禁止する。移動しても中身の番地は変わらない。
++    // data と name は中身を指すので、複製を禁止する。移動しても中身の番地は変わらない。
+     ObjectFile(ObjectFile&amp;&amp;) = default;
+     ObjectFile&amp; operator=(ObjectFile&amp;&amp;) = default;
+ 
+@@ -85,7 +90,6 @@ struct ObjectFile {
+ using ObjectList = std::vector&lt;std::unique_ptr&lt;ObjectFile&gt;&gt;;
+ 
+ // bytes をCOFFオブジェクトとして解析する。形式に誤りがあれば diagnostics に加え、値を返さない。
+-std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+-                                       Diagnostics&amp; diagnostics);
++std::optional&lt;ObjectFile&gt; parse_object(std::string path, FileData bytes, Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -2,12 +2,14 @@
+ 
+ #include &lt;algorithm&gt;
+ #include &lt;charconv&gt;
++#include &lt;concepts&gt;
+ #include &lt;format&gt;
+ #include &lt;string_view&gt;
+ #include &lt;type_traits&gt;
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/byte_reader.h"
++#include "minilink_core/bytes.h"
+ #include "minilink_core/coff.h"
+ #include "minilink_core/file_kind.h"
+ 
+@@ -15,13 +17,10 @@ namespace minilink {
+ namespace {
+ 
+ // NULか、欄の終わりまでを文字列として読む。8文字ちょうどの名前には、終わりを示すNULがない。
+-std::string read_fixed_string(std::span&lt;const std::byte&gt; field) {
+-    std::string name;
+-    for (const std::byte b : field) {
+-        if (b == std::byte{0}) break;
+-        name.push_back(std::to_integer&lt;char&gt;(b));
+-    }
+-    return name;
++// 複製はしない。結果は field と同じ場所を指す。
++std::string_view read_fixed_string(std::span&lt;const std::byte&gt; field) {
++    const std::string_view text = as_text(field);
++    return text.substr(0, text.find('\0'));
+ }
+ 
+ // 通常の形式と /bigobj では、欄の幅と位置だけが違う。Record にその形を指定する。
+@@ -48,6 +47,24 @@ struct RelocationTable {
+     std::uint32_t section_address;
+ };
+ 
++// 誤りの説明。関数を渡すと、誤りがあったときだけ呼んで文章を作る。
++// 正しいファイルでは使わない文章を、シンボルの数だけ作ることを避ける。
++class What {
++public:
++    What(const char* text) : text_(text) {}
++    template &lt;std::invocable F&gt;
++    What(const F&amp; make)
++        : make_(&amp;make),
++          call_([](const void* f) { return std::string((*static_cast&lt;const F*&gt;(f))()); }) {}
++
++    std::string text() const { return call_ ? call_(make_) : text_; }
++
++private:
++    const char* text_ = "";
++    const void* make_ = nullptr;
++    std::string (*call_)(const void*) = nullptr;
++};
++
+ class ObjectParser {
+ public:
+     ObjectParser(ObjectFile&amp; object, Diagnostics&amp; diagnostics)
+@@ -148,12 +165,12 @@ private:
+     }
+ 
+     // offset は、先頭4バイトの大きさの欄も含めて数えた位置。
+-    std::optional&lt;std::string&gt; read_string(std::uint32_t offset, std::string_view what) {
++    std::optional&lt;std::string_view&gt; read_string(std::uint32_t offset, const What&amp; what) {
+         if (offset &gt;= sizeof(std::uint32_t) &amp;&amp; offset &lt; string_table_.size()) {
+-            const auto rest = string_table_.subspan(offset);
+-            if (std::ranges::contains(rest, std::byte{0})) return read_fixed_string(rest);
++            const std::string_view rest = as_text(string_table_.subspan(offset));
++            if (const auto end = rest.find('\0'); end != rest.npos) return rest.substr(0, end);
+         }
+-        malformed(std::format("{} has an invalid string table offset 0x{:X}", what, offset));
++        malformed(std::format("{} has an invalid string table offset 0x{:X}", what.text(), offset));
+         return std::nullopt;
+     }
+ 
+@@ -173,9 +190,9 @@ private:
+     }
+ 
+     // "/77" のような名前は、文字列テーブルの位置を10進数で表す。
+-    std::optional&lt;std::string&gt; read_section_name(std::span&lt;const std::byte&gt; field,
+-                                                 std::size_t number) {
+-        std::string name = read_fixed_string(field);
++    std::optional&lt;std::string_view&gt; read_section_name(std::span&lt;const std::byte&gt; field,
++                                                      std::size_t number) {
++        const std::string_view name = read_fixed_string(field);
+         if (!name.starts_with('/')) return name;
+ 
+         std::uint32_t offset = 0;
+@@ -185,24 +202,26 @@ private:
+             malformed(std::format("section #{} has an invalid name '{}'", number, name));
+             return std::nullopt;
+         }
+-        return read_string(offset, std::format("section #{}", number));
++        return read_string(offset, [&amp;] { return std::format("section #{}", number); });
+     }
+ 
+     bool parse_section(std::span&lt;const std::byte&gt; header, std::size_t number) {
+         auto u32 = [&amp;](std::size_t offset) { return load_le&lt;std::uint32_t&gt;(header, offset); };
+ 
+-        auto name = read_section_name(header.first(sizeof(coff::SectionHeader::name)), number);
++        const auto name =
++            read_section_name(header.first(sizeof(coff::SectionHeader::name)), number);
+         if (!name) return false;
+ 
+         Section section;
+-        section.name = std::move(*name);
++        section.name = *name;
+         section.size = u32(offsetof(coff::SectionHeader, size_of_raw_data));
+         section.characteristics = u32(offsetof(coff::SectionHeader, characteristics));
+ 
+         if (!(section.characteristics &amp; coff::kSectionUninitializedData) &amp;&amp; section.size != 0) {
+             section.file_offset = u32(offsetof(coff::SectionHeader, pointer_to_raw_data));
+-            const auto data = read(section.file_offset, section.size,
+-                                   std::format("section #{} ({})", number, section.name));
++            const auto data = read(section.file_offset, section.size, [&amp;] {
++                return std::format("section #{} ({})", number, section.name);
++            });
+             if (!data) return false;
+             section.data = *data;
+         }
+@@ -241,10 +260,10 @@ private:
+ 
+         // 先頭4バイトが0なら、続く4バイトが文字列テーブルでの位置を表す。
+         if (load_le&lt;std::uint32_t&gt;(record, 0) == 0) {
+-            auto name = read_string(load_le&lt;std::uint32_t&gt;(record, 4),
+-                                    std::format("symbol #0x{:X}", index));
++            const auto name = read_string(load_le&lt;std::uint32_t&gt;(record, 4),
++                                          [&amp;] { return std::format("symbol #0x{:X}", index); });
+             if (!name) return false;
+-            symbol.name = std::move(*name);
++            symbol.name = *name;
+         } else {
+             symbol.name = read_fixed_string(record.first(sizeof(coff::SymbolRecord::name)));
+         }
+@@ -262,7 +281,7 @@ private:
+     // 補助レコードの形は、直前のシンボルの種類で決まる。使わない種類は読み飛ばす。
+     void parse_aux(Symbol&amp; symbol, std::span&lt;const std::byte&gt; aux) const {
+         if (symbol.storage_class == coff::kClassFile) {
+-            symbol.aux = SourceFile{read_fixed_string(aux)};
++            symbol.aux = SourceFile{std::string(read_fixed_string(aux))};
+         } else if (symbol.storage_class == coff::kClassWeakExternal) {
+             symbol.aux = WeakExternal{
+                 load_le&lt;std::uint32_t&gt;(aux, offsetof(coff::AuxWeakExternal, tag_index)),
+@@ -301,15 +320,17 @@ private:
+     bool parse_relocations() {
+         bool ok = true;
+         for (std::size_t i = 0; i &lt; object_.sections.size(); ++i) {
+-            const std::string what =
+-                std::format("relocations of section #{} ({})", i + 1, object_.sections[i].name);
++            auto what = [&amp;] {
++                return std::format("relocations of section #{} ({})", i + 1,
++                                   object_.sections[i].name);
++            };
+             ok = parse_section_relocations(object_.sections[i], relocation_tables_[i], what) &amp;&amp; ok;
+         }
+         return ok;
+     }
+ 
+     bool parse_section_relocations(Section&amp; section, const RelocationTable&amp; table,
+-                                   std::string_view what) {
++                                   const What&amp; what) {
+         constexpr std::size_t kRecordSize = sizeof(coff::RelocationRecord);
+         std::uint64_t count = table.count;
+         std::uint64_t first = 0;
+@@ -319,13 +340,13 @@ private:
+             if (!record) return false;
+             count =
+                 load_le&lt;std::uint32_t&gt;(*record, offsetof(coff::RelocationRecord, virtual_address));
+-            if (count == 0) return malformed(std::format("{} have an invalid count", what));
++            if (count == 0) return malformed(std::format("{} have an invalid count", what.text()));
+             first = 1;
+         }
+         if (count == 0) return true;
+         if (object_.machine == coff::kMachineUnknown) {
+             // タイプの番号の意味は、機種によって違う。
+-            return malformed(std::format("{} need a machine type", what));
++            return malformed(std::format("{} need a machine type", what.text()));
+         }
+ 
+         const auto records = read(table.offset, count * kRecordSize, what);
+@@ -340,7 +361,7 @@ private:
+     }
+ 
+     bool parse_relocation(Section&amp; section, std::span&lt;const std::byte&gt; record,
+-                          std::uint32_t section_address, std::string_view what) {
++                          std::uint32_t section_address, const What&amp; what) {
+         using Record = coff::RelocationRecord;
+         const auto address = load_le&lt;std::uint32_t&gt;(record, offsetof(Record, virtual_address));
+         Relocation relocation;
+@@ -355,12 +376,12 @@ private:
+         if (address &lt; section_address || relocation.offset &gt; section.data.size() ||
+             width &gt; section.data.size() - relocation.offset) {
+             return malformed(
+-                std::format("{}: address 0x{:X} is outside the section", what, address));
++                std::format("{}: address 0x{:X} is outside the section", what.text(), address));
+         }
+         if (relocation.type != coff::kRelAbsolute &amp;&amp;
+             !object_.find_symbol(relocation.symbol_index)) {
+-            return malformed(
+-                std::format("{}: symbol #0x{:X} does not exist", what, relocation.symbol_index));
++            return malformed(std::format("{}: symbol #0x{:X} does not exist", what.text(),
++                                         relocation.symbol_index));
+         }
+         section.relocations.push_back(relocation);
+         return true;
+@@ -380,13 +401,13 @@ private:
+ 
+     // ファイルの一部を取り出す。範囲外なら、何を読もうとしたかを報告する。
+     std::optional&lt;std::span&lt;const std::byte&gt;&gt; read(std::uint64_t offset, std::uint64_t size,
+-                                                   std::string_view what) {
++                                                   const What&amp; what) {
+         const auto bytes = reader_.slice(offset, size);
+         if (bytes) return *bytes;
+         diagnostics_.error(
+             DiagCode::MalformedObject,
+             std::format("{}: {} is outside the file (offset 0x{:X}, size 0x{:X}, file size 0x{:X})",
+-                        object_.path, what, bytes.error().offset, bytes.error().size,
++                        object_.path, what.text(), bytes.error().offset, bytes.error().size,
+                         reader_.size()));
+         return std::nullopt;
+     }
+@@ -426,8 +447,7 @@ const Symbol* ObjectFile::find_symbol(std::uint32_t index) const {
+     return it != symbols.end() &amp;&amp; it-&gt;index == index ? &amp;*it : nullptr;
+ }
+ 
+-std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+-                                       Diagnostics&amp; diagnostics) {
++std::optional&lt;ObjectFile&gt; parse_object(std::string path, FileData bytes, Diagnostics&amp; diagnostics) {
+     ObjectFile object;
+     object.path = std::move(path);
+     object.bytes = std::move(bytes);</pre>
+
+<p>変更4は、プロファイラーの表の上位には出ていませんでした。<code>std::format</code>の仕事は、書式の解析、数値の変換、メモリーの確保などに分かれ、それぞれは1〜2%にしか見えなかったからです。プロファイラーの1行ずつではなく、「この段階で、まだ何をしているか」をコードで確かめて見つけました。</p>
+
+<p><code>What</code>は、文字列か、文字列を作る関数のどちらかを受け取ります。関数は、誤りが見つかったときだけ呼ばれます。</p>
+
+<p>自分で作るオブジェクトには、名前を指す先のファイルがありません。そこで<code>owned_names</code>に持たせます。</p>
+
+<p class="file">src/minilink_core/synthetic.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/synthetic.cpp">
+@@ -31,7 +31,7 @@ int SyntheticObject::add_uninitialized_section(std::string name, std::uint32_t c
+ std::uint32_t SyntheticObject::add_symbol(std::string name, int section, std::uint32_t value,
+                                           std::uint8_t storage_class) {
+     const auto index = static_cast&lt;std::uint32_t&gt;(object_-&gt;symbols.size());
+-    object_-&gt;symbols.push_back({.name = std::move(name),
++    object_-&gt;symbols.push_back({.name = object_-&gt;owned_names.emplace_back(std::move(name)),
+                                 .index = index,
+                                 .value = value,
+                                 .section_number = section,
+@@ -47,10 +47,13 @@ void SyntheticObject::add_relocation(int section, std::uint32_t offset, std::uin
+ 
+ std::unique_ptr&lt;ObjectFile&gt; SyntheticObject::finish() {
+     // 中身を1つにつなげてから、各セクションにその一部を指させる。
+-    for (const auto&amp; content : contents_) object_-&gt;bytes.append_range(content);
++    std::vector&lt;std::byte&gt; bytes;
++    for (const auto&amp; content : contents_) bytes.append_range(content);
++    object_-&gt;bytes = std::move(bytes);
++    const std::span&lt;const std::byte&gt; all = object_-&gt;bytes;
+     std::size_t offset = 0;
+     for (std::size_t i = 0; i &lt; contents_.size(); ++i) {
+-        object_-&gt;sections[i].data = std::span(object_-&gt;bytes).subspan(offset, contents_[i].size());
++        object_-&gt;sections[i].data = all.subspan(offset, contents_[i].size());
+         offset += contents_[i].size();
+     }
+     return std::move(object_);</pre>
+
+<p class="file">src/minilink_core/bytes.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/bytes.h">
+@@ -23,4 +23,9 @@ inline void append_string(std::vector&lt;std::byte&gt;&amp; out, std::string_view text) {
+     out.push_back(std::byte{0});
+ }
+ 
++// 複製せずに、バイト列を文字列として見る。
++inline std::string_view as_text(std::span&lt;const std::byte&gt; bytes) {
++    return {reinterpret_cast&lt;const char*&gt;(bytes.data()), bytes.size()};
++}
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/common.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/common.cpp">
+@@ -23,7 +23,7 @@ std::unique_ptr&lt;ObjectFile&gt; allocate_commons(const SymbolTable&amp; symbols) {
+         const std::uint32_t alignment = size &gt;= kMaxAlignment ? kMaxAlignment : std::bit_ceil(size);
+         const int section =
+             object.add_uninitialized_section(".bss", kBss | alignment_flag(alignment), size);
+-        object.add_symbol(symbol-&gt;name, section, 0);
++        object.add_symbol(std::string(symbol-&gt;name), section, 0);
+     }
+     return object.finish();
+ }</pre>
+
+<p class="file">src/minilink_core/object_writer.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_writer.cpp">
+@@ -15,7 +15,7 @@ namespace {
+ class StringTable {
+ public:
+     // 8文字までの名前はそのまま書き、長い名前は、文字列テーブルでの位置を書く。
+-    void set_name(char (&amp;field)[8], const std::string&amp; name) {
++    void set_name(char (&amp;field)[8], std::string_view name) {
+         if (name.size() &lt;= sizeof(field)) {
+             std::memcpy(field, name.data(), name.size());
+             return;</pre>
+
+<h3>変更6：分かれないものは比べない</h3>
+
+<p class="file">src/minilink_core/icf.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/icf.cpp">
+@@ -26,8 +26,8 @@ struct Node {
+ 
+ class Folder {
+ public:
+-    Folder(const ObjectList&amp; objects, const SymbolTable&amp; symbols)
+-        : objects_(objects), symbols_(symbols) {
++    Folder(const ObjectList&amp; objects, const DefinitionTable&amp; definitions)
++        : objects_(objects), definitions_(definitions) {
+         for (std::size_t i = 0; i &lt; objects.size(); ++i) add_nodes(i);
+     }
+ 
+@@ -109,25 +109,33 @@ private:
+ 
+     // 今の色と、参照先と道連れの色の並びから、新しい色を決める。
+     std::size_t paint_by_references() {
++        std::vector&lt;std::size_t&gt; same_color(nodes_.size());  // 色ごとの、セクションの数
++        for (const Node&amp; node : nodes_) ++same_color[node.color];
++
++        std::size_t count = 0;
+         std::map&lt;std::vector&lt;std::uint64_t&gt;, std::size_t&gt; colors;
+         std::vector&lt;std::size_t&gt; next;
+         for (const Node&amp; node : nodes_) {
++            if (same_color[node.color] == 1) {  // もう分かれないので、比べる必要がない
++                next.push_back(count++);
++                continue;
++            }
+             std::vector&lt;std::uint64_t&gt; key = {node.color};
+             for (const std::size_t follower : node.followers) {
+                 key.push_back(nodes_[follower].color);
+             }
+             for (const Relocation&amp; r : section(node).relocations) append_target(node, r, key);
+-            next.push_back(colors.try_emplace(std::move(key), colors.size()).first-&gt;second);
++            const auto [it, added] = colors.try_emplace(std::move(key), count);
++            if (added) ++count;
++            next.push_back(it-&gt;second);
+         }
+         for (std::size_t i = 0; i &lt; nodes_.size(); ++i) nodes_[i].color = next[i];
+-        return colors.size();
++        return count;
+     }
+ 
+     void append_target(const Node&amp; node, const Relocation&amp; relocation,
+                        std::vector&lt;std::uint64_t&gt;&amp; key) const {
+-        const ObjectFile&amp; object = *objects_[node.object_index];
+-        const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
+-        const Definition definition = resolve(node.object_index, object, symbol, symbols_);
++        const Definition&amp; definition = definitions_.at(node.object_index, relocation.symbol_index);
+         const std::int32_t number = definition.symbol ? definition.symbol-&gt;section_number : 0;
+         const std::uint64_t value = definition.symbol ? definition.symbol-&gt;value : 0;
+         if (number &gt; 0) {
+@@ -145,16 +153,17 @@ private:
+     static constexpr std::size_t kNone = SIZE_MAX;
+ 
+     const ObjectList&amp; objects_;
+-    const SymbolTable&amp; symbols_;
++    const DefinitionTable&amp; definitions_;
+     std::vector&lt;Node&gt; nodes_;
+     std::vector&lt;std::vector&lt;std::size_t&gt;&gt; node_of_;  // [オブジェクト][セクション] の番号
+ };
+ 
+ }  // namespace
+ 
+-std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
++std::vector&lt;Fold&gt; fold_identical_functions(const ObjectList&amp; objects,
++                                           const DefinitionTable&amp; definitions,
+                                            Diagnostics&amp; diagnostics) {
+-    return Folder(objects, symbols).run(diagnostics);
++    return Folder(objects, definitions).run(diagnostics);
+ }
+ 
+ void apply_folds(const std::vector&lt;Fold&gt;&amp; folds, Layout&amp; layout) {</pre>
+
+<p>ある色のセクションが1つだけなら、それ以上は分かれません。参照先を調べずに、新しい番号を付けるだけで済みます。</p>
+
+<h3>変更7と8：中身を共有する</h3>
+
+<p class="file">src/minilink_core/file_data.h</p>
+<pre data-src="src/minilink_core/file_data.h">
+#pragma once
+
+#include &lt;algorithm&gt;
+#include &lt;cstddef&gt;
+#include &lt;memory&gt;
+#include &lt;span&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// 読み込んだファイルの中身。オブジェクトを複製しても、中身は複製せずに共有する。
+// 最後の1つが壊されたときに、中身を解放する。
+class FileData {
+public:
+    FileData() = default;
+    FileData(std::vector&lt;std::byte&gt; bytes) {
+        auto owner = std::make_shared&lt;const std::vector&lt;std::byte&gt;&gt;(std::move(bytes));
+        bytes_ = *owner;
+        owner_ = std::move(owner);
+    }
+    // bytes は、owner が残っている間だけ使える。
+    FileData(std::shared_ptr&lt;const void&gt; owner, std::span&lt;const std::byte&gt; bytes)
+        : owner_(std::move(owner)), bytes_(bytes) {}
+
+    // 中身の一部だけを見せる。part は、この中を指していること。
+    FileData share(std::span&lt;const std::byte&gt; part) const { return {owner_, part}; }
+
+    operator std::span&lt;const std::byte&gt;() const { return bytes_; }
+    const std::byte* data() const { return bytes_.data(); }
+    std::size_t size() const { return bytes_.size(); }
+
+    // 中身を比べる。
+    friend bool operator==(const FileData&amp; a, const FileData&amp; b) {
+        return std::ranges::equal(a.bytes_, b.bytes_);
+    }
+
+private:
+    std::shared_ptr&lt;const void&gt; owner_;
+    std::span&lt;const std::byte&gt; bytes_;
+};
+
+}  // namespace minilink</pre>
+
+<p><code>shared_ptr&lt;const void&gt;</code>は、「何かは分からないが、これが残っている間は中身を使える」ことを表します。<code>std::vector</code>でも、対応付けたファイルでも、同じ型で扱えます。</p>
+
+<p class="file">src/minilink_core/file_system.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.h">
+@@ -5,7 +5,8 @@
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+-#include &lt;vector&gt;
++
++#include "minilink_core/file_data.h"
+ 
+ namespace minilink {
+ 
+@@ -19,7 +20,7 @@ public:
+     virtual ~FileSystem() = default;
+ 
+     // path はUTF-8。ファイル全体を読む。
+-    virtual std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) = 0;
++    virtual std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) = 0;
+ 
+     // ファイル全体を書く。すでにあれば置き換える。
+     virtual std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
+@@ -29,7 +30,7 @@ public:
+ // 実際のディスクを読む実装。
+ class DiskFileSystem : public FileSystem {
+ public:
+-    std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) override;
++    std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) override;
+     std::expected&lt;void, FileError&gt; write(const std::string&amp; path,
+                                          std::span&lt;const std::byte&gt; bytes) override;
+ };</pre>
+
+<p class="file">src/minilink_core/file_system.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.cpp">
+@@ -34,7 +34,7 @@ std::expected&lt;std::filesystem::path, FileError&gt; to_native(const std::string&amp; pat
+ 
+ }  // namespace
+ 
+-std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; DiskFileSystem::read(const std::string&amp; path) {
++std::expected&lt;FileData, FileError&gt; DiskFileSystem::read(const std::string&amp; path) {
+     const auto converted = to_native(path);
+     if (!converted) return std::unexpected(converted.error());
+     const std::filesystem::path&amp; native = *converted;</pre>
+
+<p class="file">src/minilink_core/library_path.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/library_path.h">
+@@ -13,7 +13,7 @@ namespace minilink {
+ 
+ struct FoundFile {
+     std::string path;
+-    std::vector&lt;std::byte&gt; bytes;
++    FileData bytes;
+ };
+ 
+ // name をそのまま開き、なければ folders の中を順に探す。</pre>
+
+<p class="file">src/minilink_core/archive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/archive.h">
+@@ -9,6 +9,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/file_data.h"
+ 
+ namespace minilink {
+ 
+@@ -28,7 +29,7 @@ struct ArchiveSymbol {
+ // 解析済みのライブラリ。
+ struct Archive {
+     std::string path;
+-    std::vector&lt;std::byte&gt; bytes;
++    FileData bytes;
+     std::vector&lt;ArchiveMember&gt; members;  // 索引などの特別なメンバーを除く。offset の小さい順
+     std::vector&lt;ArchiveSymbol&gt; symbols;  // 名前の順
+ 
+@@ -42,7 +43,6 @@ struct Archive {
+ };
+ 
+ // 形式に誤りがあれば diagnostics に加え、値を返さない。
+-std::optional&lt;Archive&gt; parse_archive(std::string path, std::vector&lt;std::byte&gt; bytes,
+-                                     Diagnostics&amp; diagnostics);
++std::optional&lt;Archive&gt; parse_archive(std::string path, FileData bytes, Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/archive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/archive.cpp">
+@@ -6,6 +6,7 @@
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/byte_reader.h"
++#include "minilink_core/bytes.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -25,10 +26,6 @@ struct MemberHeader {
+ static_assert(sizeof(MemberHeader) == 60);
+ static_assert(offsetof(MemberHeader, size) == 48);
+ 
+-std::string_view as_text(std::span&lt;const std::byte&gt; bytes) {
+-    return {reinterpret_cast&lt;const char*&gt;(bytes.data()), bytes.size()};
+-}
+-
+ std::string_view trim_right(std::string_view text) {
+     const std::size_t last = text.find_last_not_of(' ');
+     return last == std::string_view::npos ? std::string_view{} : text.substr(0, last + 1);
+@@ -196,8 +193,7 @@ const ArchiveSymbol* Archive::find(std::string_view name) const {
+     return it != symbols.end() &amp;&amp; it-&gt;name == name ? &amp;*it : nullptr;
+ }
+ 
+-std::optional&lt;Archive&gt; parse_archive(std::string path, std::vector&lt;std::byte&gt; bytes,
+-                                     Diagnostics&amp; diagnostics) {
++std::optional&lt;Archive&gt; parse_archive(std::string path, FileData bytes, Diagnostics&amp; diagnostics) {
+     Archive archive;
+     archive.path = std::move(path);
+     archive.bytes = std::move(bytes);</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -2,7 +2,6 @@
+ 
+ #include &lt;algorithm&gt;
+ #include &lt;format&gt;
+-#include &lt;ranges&gt;
+ #include &lt;string&gt;
+ #include &lt;utility&gt;
+ 
+@@ -221,8 +220,7 @@ bool Resolver::load(const Reference&amp; reference) {
+             }
+             return true;
+         }
+-        auto object =
+-            parse_object(path, member.data | std::ranges::to&lt;std::vector&gt;(), diagnostics_);
++        auto object = parse_object(path, library.archive-&gt;bytes.share(member.data), diagnostics_);
+         if (object) add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)), number);
+         return true;
+     }</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -1,11 +1,11 @@
+ #include "minilink_core/command_line.h"
+ 
+-#include &lt;algorithm&gt;
+ #include &lt;charconv&gt;
+ #include &lt;format&gt;
+ #include &lt;ranges&gt;
+ #include &lt;utility&gt;
+ 
++#include "minilink_core/bytes.h"
+ #include "minilink_core/text.h"
+ 
+ namespace minilink {
+@@ -161,18 +161,15 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+ 
+ std::vector&lt;std::string&gt; read_response_file(const std::string&amp; path, FileSystem&amp; files,
+                                             Diagnostics&amp; diagnostics) {
+-    const auto bytes = files.read(path);
+-    if (!bytes) {
++    const auto file = files.read(path);
++    if (!file) {
+         diagnostics.error(
+             DiagCode::CannotReadFile,
+-            std::format("cannot read response file '{}': {}", path, describe(bytes.error())));
++            std::format("cannot read response file '{}': {}", path, describe(file.error())));
+         return {};
+     }
+ 
+-    std::string text(bytes-&gt;size(), '\0');
+-    std::ranges::transform(*bytes, text.begin(),
+-                           [](std::byte b) { return std::to_integer&lt;char&gt;(b); });
+-
++    const std::string_view text = as_text(*file);
+     if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) {
+         diagnostics.error(DiagCode::UnsupportedEncoding,
+                           std::format("response file '{}' is UTF-16; save it as UTF-8", path));</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -46,6 +46,7 @@
+     &lt;ClInclude Include="entry_point.h" /&gt;
+     &lt;ClCompile Include="export.cpp" /&gt;
+     &lt;ClInclude Include="export.h" /&gt;
++    &lt;ClInclude Include="file_data.h" /&gt;
+     &lt;ClInclude Include="file_kind.h" /&gt;
+     &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;</pre>
+
+<p>対応付けにはWindowsの機能を使うので、<code>minilink_core</code>には入れません。</p>
+
+<p class="file">src/minilink/mapped_file_system.h</p>
+<pre data-src="src/minilink/mapped_file_system.h">
+#pragma once
+
+#include &lt;expected&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/file_system.h"
+
+namespace minilink {
+
+// ファイルを読む代わりに、メモリーに対応付ける。Windowsの機能を使うので、こちらに置く。
+class MappedFileSystem : public DiskFileSystem {
+public:
+    std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) override;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink/mapped_file_system.cpp</p>
+<pre data-src="src/minilink/mapped_file_system.cpp">
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include "mapped_file_system.h"
+
+#include &lt;windows.h&gt;
+
+#include &lt;cstddef&gt;
+#include &lt;filesystem&gt;
+#include &lt;memory&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;system_error&gt;
+
+namespace minilink {
+namespace {
+
+struct CloseHandleDeleter {
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using Handle = std::unique_ptr&lt;void, CloseHandleDeleter&gt;;
+
+std::optional&lt;FileData&gt; map_file(const std::filesystem::path&amp; path) {
+    // 書き込みの共有を許可しないので、使っている間に中身が変わることはない。
+    const HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return std::nullopt;
+    const Handle file(raw);
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file.get(), &amp;size)) return std::nullopt;
+
+    // 空のファイルは対応付けられない。そのときは nullptr になる。
+    const Handle mapping(CreateFileMappingW(file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+    if (!mapping) return std::nullopt;
+    const void* view = MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, 0);
+    if (!view) return std::nullopt;
+
+    // ハンドルは閉じてよい。view を解除するまで、対応付けは残る。
+    const std::shared_ptr&lt;const void&gt; owner(view, [](const void* p) { UnmapViewOfFile(p); });
+    return FileData(owner, std::span(static_cast&lt;const std::byte*&gt;(view),
+                                     static_cast&lt;std::size_t&gt;(size.QuadPart)));
+}
+
+}  // namespace
+
+std::expected&lt;FileData, FileError&gt; MappedFileSystem::read(const std::string&amp; path) {
+    try {
+        const std::filesystem::path native(std::u8string(path.begin(), path.end()));
+        if (auto data = map_file(native)) return std::move(*data);
+    } catch (const std::system_error&amp;) {
+        // 正しくないUTF-8。下の処理が、理由を付けて報告する。
+    }
+    // 対応付けられないときは、普通に読む。誤りの理由も、そちらで調べる。
+    return DiskFileSystem::read(path);
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink/main.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink/main.cpp">
+@@ -13,6 +13,7 @@
+ #include &lt;string&gt;
+ #include &lt;vector&gt;
+ 
++#include "mapped_file_system.h"
+ #include "minilink_core/driver.h"
+ 
+ namespace {
+@@ -46,7 +47,7 @@ int wmain(int argc, wchar_t** argv) {
+         std::vector&lt;std::string&gt; args;
+         for (int i = 1; i &lt; argc; ++i) args.push_back(to_utf8(argv[i]));
+ 
+-        minilink::DiskFileSystem files;
++        minilink::MappedFileSystem files;
+         const minilink::RunResult result = minilink::run(
+             args, files, {.demangler = demangle, .library_folders = environment_variable(L"LIB")});
+         std::print(stdout, "{}", result.output);</pre>
+
+<p class="file">src/minilink/minilink.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink/minilink.vcxproj">
+@@ -18,6 +18,8 @@
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
++    &lt;ClCompile Include="mapped_file_system.cpp" /&gt;
++    &lt;ClInclude Include="mapped_file_system.h" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<p>失敗したときは、理由を調べずに、今までの読み方に戻します。誤りの説明を2か所に書かずに済みます。</p>
+
+<p>対応付けたファイルを使っている間に、ほかのプログラムが中身を短くすると、読んだところで異常終了します。<code>FILE_SHARE_READ</code>だけを指定して、書き込みで開くことを断っています。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p>ファイルを読むテストは、2つの実装で同じものを実行します。GoogleTestの型付きテスト（<code>TYPED_TEST</code>）を使います。</p>
+
+<p class="file">tests/file_system_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/file_system_test.cpp">
+@@ -5,6 +5,8 @@
+ #include &lt;filesystem&gt;
+ #include &lt;fstream&gt;
+ 
++#include "../src/minilink/mapped_file_system.h"
++
+ namespace minilink {
+ namespace {
+ 
+@@ -14,7 +16,9 @@ std::string to_utf8(const std::filesystem::path&amp; path) {
+ }
+ 
+ // テストごとに専用のフォルダーを作り、終わったら消す。
+-class DiskFileSystemTest : public testing::Test {
++// どちらの実装でも、同じ結果になることを確かめる。
++template &lt;typename T&gt;
++class FileSystemTest : public testing::Test {
+ protected:
+     void SetUp() override {
+         const std::string name = testing::UnitTest::GetInstance()-&gt;current_test_info()-&gt;name();
+@@ -24,46 +28,49 @@ protected:
+     void TearDown() override { std::filesystem::remove_all(folder); }
+ 
+     std::filesystem::path folder;
+-    DiskFileSystem files;
++    T files;
+ };
++using Implementations = testing::Types&lt;DiskFileSystem, MappedFileSystem&gt;;
++TYPED_TEST_SUITE(FileSystemTest, Implementations);
+ 
+-TEST_F(DiskFileSystemTest, ReadsBinaryDataFromJapanesePath) {
+-    const std::filesystem::path path = folder / u8"入力.obj";
++TYPED_TEST(FileSystemTest, ReadsBinaryDataFromJapanesePath) {
++    const std::filesystem::path path = this-&gt;folder / u8"入力.obj";
+     std::ofstream(path, std::ios::binary) &lt;&lt; "a\r\n" &lt;&lt; '\x1A' &lt;&lt; "b";
+ 
+-    const auto bytes = files.read(to_utf8(path));
++    const auto bytes = this-&gt;files.read(to_utf8(path));
+     ASSERT_TRUE(bytes.has_value());
+     EXPECT_EQ(*bytes, (std::vector{std::byte{'a'}, std::byte{'\r'}, std::byte{'\n'},
+                                    std::byte{0x1A}, std::byte{'b'}}));
+ }
+ 
+-TEST_F(DiskFileSystemTest, ReadsEmptyFile) {
+-    const std::filesystem::path path = folder / "empty.obj";
++TYPED_TEST(FileSystemTest, ReadsEmptyFile) {
++    const std::filesystem::path path = this-&gt;folder / "empty.obj";
+     std::ofstream(path, std::ios::binary).close();
+ 
+-    const auto bytes = files.read(to_utf8(path));
++    const auto bytes = this-&gt;files.read(to_utf8(path));
+     ASSERT_TRUE(bytes.has_value());
+-    EXPECT_TRUE(bytes-&gt;empty());
++    EXPECT_EQ(bytes-&gt;size(), 0u);
+ }
+ 
+-TEST_F(DiskFileSystemTest, WriteReplacesExistingFile) {
+-    const std::string path = to_utf8(folder / u8"出力.exe");
++TYPED_TEST(FileSystemTest, WriteReplacesExistingFile) {
++    const std::string path = to_utf8(this-&gt;folder / u8"出力.exe");
+     const std::vector&lt;std::byte&gt; longer(10, std::byte{0x0A});
+     const std::vector&lt;std::byte&gt; shorter = {std::byte{1}};
+-    ASSERT_TRUE(files.write(path, longer).has_value());
+-    EXPECT_EQ(files.read(path), longer);
+-    ASSERT_TRUE(files.write(path, shorter).has_value());
+-    EXPECT_EQ(files.read(path), shorter);
++    ASSERT_TRUE(this-&gt;files.write(path, longer).has_value());
++    EXPECT_EQ(this-&gt;files.read(path), longer);
++    ASSERT_TRUE(this-&gt;files.write(path, shorter).has_value());
++    EXPECT_EQ(this-&gt;files.read(path), shorter);
+ }
+ 
+-TEST_F(DiskFileSystemTest, WriteFailsWhenFolderIsMissing) {
+-    EXPECT_EQ(files.write(to_utf8(folder / "none" / "a.exe"), {}).error(), FileError::WriteFailed);
++TYPED_TEST(FileSystemTest, WriteFailsWhenFolderIsMissing) {
++    EXPECT_EQ(this-&gt;files.write(to_utf8(this-&gt;folder / "none" / "a.exe"), {}).error(),
++              FileError::WriteFailed);
+ }
+ 
+-TEST_F(DiskFileSystemTest, DistinguishesErrors) {
+-    EXPECT_EQ(files.read(to_utf8(folder / "none.obj")).error(), FileError::NotFound);
+-    EXPECT_EQ(files.read(to_utf8(folder)).error(), FileError::NotAFile);
+-    EXPECT_EQ(files.read("\x93\xFC.obj").error(), FileError::InvalidPath);
++TYPED_TEST(FileSystemTest, DistinguishesErrors) {
++    EXPECT_EQ(this-&gt;files.read(to_utf8(this-&gt;folder / "none.obj")).error(), FileError::NotFound);
++    EXPECT_EQ(this-&gt;files.read(to_utf8(this-&gt;folder)).error(), FileError::NotAFile);
++    EXPECT_EQ(this-&gt;files.read("\x93\xFC.obj").error(), FileError::InvalidPath);
+ }
+ 
+ }  // namespace</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -302,6 +302,14 @@ TEST_F(LinkerTest, DiscardsUnreferencedComdats) {
+     EXPECT_EQ(text(), "123456");
+ }
+ 
++TEST_F(LinkerTest, IgnoresSymbolOfAbsRelocation) {
++    const int section = builder.add_section(".text$mn", kCode | coff::kSectionComdat, "code");
++    builder.add_comdat_symbol(section, coff::kSelectAny);
++    builder.add_symbol("entry", 0, section, coff::kClassExternal);
++    builder.add_relocation(section, 0, 0xFFFFFF, coff::kRelAbsolute);
++    EXPECT_TRUE(link().has_value());
++}
++
+ TEST_F(LinkerTest, MapShowsFoldedAndDiscardedSymbols) {
+     for (const char* name : {"entry", "same", "dead"}) {
+         const int section = builder.add_section(".text$mn", kCode | coff::kSectionComdat, "code");</pre>
+
+<p class="file">tests/icf_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/icf_test.cpp">
+@@ -32,7 +32,7 @@ protected:
+         objects.push_back(std::make_unique&lt;ObjectFile&gt;(
+             parse_object("t.obj", builder.build(), diagnostics).value()));
+         symbols.add_object(0, *objects[0], diagnostics);
+-        folds = fold_identical_functions(objects, symbols, diagnostics);
++        folds = fold_identical_functions(objects, DefinitionTable(objects, symbols), diagnostics);
+         return folds.size();
+     }
+ </pre>
+
+<p class="file">tests/import_library_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_library_test.cpp">
+@@ -37,8 +37,8 @@ TEST(ImportLibrary, CanBeReadBack) {
+     EXPECT_EQ(describe(import("secret")), dll + ": ordinal 30 (code)");
+ 
+     for (std::size_t i = 0; i &lt; 3; ++i) {
+-        const auto bytes = archive-&gt;members[i].data;
+-        const auto object = parse_object("t", {bytes.begin(), bytes.end()}, diagnostics);
++        const auto object =
++            parse_object("t", archive-&gt;bytes.share(archive-&gt;members[i].data), diagnostics);
+         ASSERT_TRUE(object.has_value());
+         if (i != 0) continue;
+         EXPECT_EQ(object-&gt;sections[0].name, ".idata$2");</pre>
+
+<p class="file">tests/import_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_test.cpp">
+@@ -49,7 +49,7 @@ TEST(MakeImportObject, OnlyCodeHasPlainName) {
+         const auto object =
+             make_import_object("t", {.symbol = "x", .dll = "A.dll", .name = "x", .type = type}, 0);
+         std::vector&lt;std::string&gt; names;
+-        for (const Symbol&amp; s : object-&gt;symbols) names.push_back(s.name);
++        for (const Symbol&amp; s : object-&gt;symbols) names.emplace_back(s.name);
+         EXPECT_TRUE(std::ranges::contains(names, "__imp_x"));
+         EXPECT_EQ(std::ranges::contains(names, "x"), type == ImportType::Code);
+     }</pre>
+
+<p class="file">tests/memory_file_system.h（前章からの差分）</p>
+<pre data-diff="tests/memory_file_system.h">
+@@ -22,7 +22,7 @@ public:
+         files_[path] = std::move(bytes);
+     }
+ 
+-    std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) override {
++    std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) override {
+         const auto it = files_.find(path);
+         if (it == files_.end()) return std::unexpected(FileError::NotFound);
+         return it-&gt;second;</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -18,6 +18,7 @@
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+   &lt;ItemGroup&gt;
++    &lt;ClCompile Include="..\src\minilink\mapped_file_system.cpp" /&gt;
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="base_relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<p>変更を1つ加えるたびに計測しました。7回の中央値（ミリ秒）で、プロセス全体の時間です。環境は第38章と同じです。途中の版のタグはないので、すべての記録を<code>docs/検証ログ/ch39-steps.txt</code>に残しました。</p>
+
+<div class="table"><table>
+<tr><th>変更</th><th>生成した入力</th><th><code>println</code></th></tr>
+<tr><td>0. 変更前</td><td>1372.6</td><td>160.7</td></tr>
+<tr><td>1. シンボル表をハッシュ表に</td><td>1017.9</td><td>154.3</td></tr>
+<tr><td>2. 定義を1回だけ探す</td><td>782.4</td><td>148.8</td></tr>
+<tr><td>3. 名前を複製しない</td><td>652.4</td><td>139.4</td></tr>
+<tr><td>4. 使わない説明文を作らない</td><td>582.7</td><td>128.5</td></tr>
+<tr><td>5. ICFの表をハッシュ表に</td><td>587.0</td><td>127.3</td></tr>
+<tr><td>6. 分かれないものを飛ばす</td><td>478.8</td><td>125.1</td></tr>
+<tr><td>7. ライブラリを複製しない</td><td>494.2</td><td>116.7</td></tr>
+<tr><td>8. メモリーに対応付ける</td><td>421.4</td><td>57.2</td></tr>
+</table></div>
+
+<p>どの版でも、生成した入力から作ったEXEは、変更前と1バイトも違いませんでした。</p>
+
+<p><b>5番目は、効果がありませんでした。</b> 差は、ばらつきの範囲に収まっています。元に戻しました。時間の多くは表を探すことではなく、参照先を集めて比べる材料を作ることに使われていたようです。6番目は、その仕事自体を減らしたので、ICFの時間が約180ミリ秒から76ミリ秒になりました。</p>
+
+<p>7番目は、生成した入力では少し遅く見えます。この入力はライブラリを使わないので、変更したコードは通りません。15ミリ秒くらいの差は、計測のばらつきで生じるということです。ライブラリを使う<code>println</code>では、約8ミリ秒速くなりました。</p>
+
+<p>8番目は、<code>println</code>で最も効きました。CRTのライブラリは大きいのに、使うのは一部だからです。生成した入力では、読む時間が75ミリ秒から15ミリ秒に減る一方、解析が59ミリ秒から74ミリ秒に増えました。初めて触れたときにページを用意する費用が、解析の段階に移ったのです。段階別の時間だけを見て「読み込みが5倍速くなった」と言うのは、正しくありません。</p>
+
+<p>最後の状態を、検証スクリプトでも測ります。</p>
+
+<pre>.\tools\verify.ps1 -Chapter 39</pre>
+
+<pre data-log="ch39#generated">
+&gt; &amp; { Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME } }
+read files               14.6 ms  (min 14.4, max 15.6)
+parse files              72.0 ms  (min 70.0, max 73.5)
+resolve symbols         107.3 ms  (min 104.5, max 127.1)
+bind references          44.6 ms  (min 41.7, max 57.7)
+discard (REF)            30.9 ms  (min 30.3, max 32.8)
+fold (ICF)               75.4 ms  (min 74.1, max 77.2)
+layout                   14.9 ms  (min 14.2, max 16.6)
+copy sections             4.4 ms  (min 3.9, max 5.1)
+relocate                  9.6 ms  (min 9.6, max 11.5)
+finish tables             2.7 ms  (min 2.5, max 3.4)
+write files               3.9 ms  (min 3.6, max 4.7)
+total                   380.8 ms  (min 375.5, max 419.0)
+process                 414.1 ms  (min 408.6, max 453.5)
+[exit code: 0]</pre>
+
+<pre data-log="ch39#println">
+&gt; &amp; { Measure-Stages 5 { minilink println.obj /TIME } }
+read files                0.1 ms  (min 0.1, max 0.1)
+parse files               1.3 ms  (min 1.3, max 1.4)
+resolve symbols          29.1 ms  (min 28.8, max 30.0)
+bind references           1.7 ms  (min 1.7, max 1.7)
+discard (REF)             3.0 ms  (min 2.7, max 3.4)
+fold (ICF)                4.5 ms  (min 4.3, max 5.1)
+layout                    0.8 ms  (min 0.7, max 0.8)
+copy sections             0.3 ms  (min 0.3, max 0.3)
+relocate                  0.2 ms  (min 0.2, max 0.2)
+finish tables             0.2 ms  (min 0.2, max 0.3)
+write files               0.9 ms  (min 0.9, max 1.0)
+total                    42.0 ms  (min 41.4, max 44.1)
+process                  58.4 ms  (min 56.7, max 59.2)
+[exit code: 0]</pre>
+
+<pre data-log="ch39#profile">
+&gt; &amp; "$root\tools\profile.ps1" "@files.rsp /ENTRY:entry" -Top 8
+446 ms in total
+   75.2 ms 16.8%  ntoskrnl.exe!Unknown
+   52.1 ms 11.7%  ntdll.dll!Unknown
+   52.0 ms 11.7%  minilink.exe!minilink::SymbolTable::find
+   51.9 ms 11.6%  minilink.exe!memcmp
+   20.1 ms  4.5%  minilink.exe!minilink::Resolver::load_pending
+   16.0 ms  3.6%  minilink.exe!minilink::ObjectFile::find_symbol
+   15.0 ms  3.4%  minilink.exe!minilink::`anonymous namespace'::Marker::run
+   13.1 ms  2.9%  minilink.exe!minilink::Symbol::Symbol
+[exit code: 0]</pre>
+
+<p>飛び抜けて遅い関数は、なくなりました。</p>
+
+<p>壊れたファイルでも、異常終了しなくなりました。</p>
+
+<pre data-log="ch39#broken">
+&gt; &amp; { cl /nologo /c /O2 /Ob0 call.c; .\break.ps1 call.obj broken.obj; minilink broken.obj /ENTRY:entry /OUT:b.exe; "exit $LASTEXITCODE" }
+call.c
+exit 0
+[exit code: 0]</pre>
+
+<p>対応付けには、副作用もあります。入力と同じ名前には出力できません。</p>
+
+<pre data-log="ch39#overwrite">
+&gt; minilink call.obj /ENTRY:entry /OUT:call.obj
+minilink: error ML4001: cannot write 'call.obj': write failed
+[exit code: 1]</pre>
+
+<p>入力を壊さずに済むので、このままにします。</p>
+
+<p>テストは累計165件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>LLDも、入力をメモリーに対応付け、名前は複製せずにファイルの中を指します。シンボル表はハッシュ表です。ICFでは、参照先を何度も比べる前に、内容のハッシュ値で大きく分けておきます。</p>
+
+<p><code>link.exe</code>の実装は公開されていないので、分かりません。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>1回に1つだけ変えて、測り直す。効果がなければ戻す</li>
+<li>大きく効いたのは、「速い部品に替える」ことより「仕事を減らす」こと</li>
+<li>ハッシュ表の並び順は、出力に使わない</li>
+<li>段階別の時間は、費用がほかの段階に移っただけのことがある</li>
+</ul>
+
+<ol>
+<li>変更8の後、「read files」が短くなり、「parse files」が長くなりました。なぜですか。</li>
+<li><code>Symbol::name</code>を<code>std::string_view</code>にしたため、守らなければならない約束が増えました。何ですか。</li>
+<li>ハッシュ表を順にたどって、エラーを表示しました。何が起こり得ますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch39">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/memory/file-mapping">File Mapping</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile">MapViewOfFile function</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch38.html">← 第38章 遅さを測る</a> ／ <a href="index.html">目次</a> ／ <a href="ch40.html">第40章 並列化と再現性 →</a></footer>
+</body>
+</html>

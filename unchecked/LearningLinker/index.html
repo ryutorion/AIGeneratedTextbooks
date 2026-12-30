@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>目次 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<h1>リンカー自作入門</h1>
+<p>Windowsで動くリンカー<code>minilink</code>をゼロから作りながら、リンカーの仕組みを学ぶ教科書です。第1章から順に読むことを想定しています。</p>
+<h2>第1部 準備</h2>
+<ul>
+<li><a href="ch01.html">第1章 リンカーは何をしているのか</a></li>
+<li><a href="ch02.html">第2章 開発環境とプロジェクトの土台</a></li>
+<li><a href="ch03.html">第3章 エラー報告とコマンドライン</a></li>
+</ul>
+<h2>第2部 オブジェクトを読む</h2>
+<ul>
+<li><a href="ch04.html">第4章 COFFヘッダーとセクション</a></li>
+<li><a href="ch05.html">第5章 シンボルと文字列テーブル</a></li>
+<li><a href="ch06.html">第6章 再配置レコード</a></li>
+<li><a href="ch07.html">第7章 見慣れないオブジェクトを見分ける</a></li>
+</ul>
+<h2>第3部 最初のEXE</h2>
+<ul>
+<li><a href="ch08.html">第8章 最小のPEを書く</a></li>
+<li><a href="ch09.html">第9章 セクションの配置</a></li>
+<li><a href="ch10.html">第10章 REL32を適用する</a></li>
+<li><a href="ch11.html">第11章 絶対アドレスと残りの再配置</a></li>
+</ul>
+<h2>第4部 複数のオブジェクト</h2>
+<ul>
+<li><a href="ch12.html">第12章 シンボル解決</a></li>
+<li><a href="ch13.html">第13章 未定義と重複を診断する</a></li>
+<li><a href="ch14.html">第14章 書いていない関数が呼ばれる</a></li>
+<li><a href="ch15.html">第15章 COMDAT：同じ関数がいくつもある</a></li>
+<li><a href="ch16.html">第16章 道連れになるセクション</a></li>
+<li><a href="ch17.html">第17章 <code>$</code> とセクションの整列</a></li>
+<li><a href="ch18.html">第18章 COMMONと絶対シンボル</a></li>
+</ul>
+<h2>第5部 ライブラリとDLLの利用</h2>
+<ul>
+<li><a href="ch19.html">第19章 静的ライブラリの中身</a></li>
+<li><a href="ch20.html">第20章 必要なメンバーだけを取り込む</a></li>
+<li><a href="ch21.html">第21章 DLLの関数は <code>.lib</code> のどこにあるのか</a></li>
+<li><a href="ch22.html">第22章 IATとサンク：Hello, World!</a></li>
+</ul>
+<h2>第6部 本物のCRT</h2>
+<ul>
+<li><a href="ch23.html">第23章 <code>.drectve</code> と既定のライブラリ</a></li>
+<li><a href="ch24.html">第24章 別名と強制参照</a></li>
+<li><a href="ch25.html">第25章 リンカーが定義するシンボル</a></li>
+<li><a href="ch26.html">第26章 弱い外部シンボルと静的CRT</a></li>
+<li><a href="ch27.html">第27章 <code>main</code> の前と後</a></li>
+<li><a href="ch28.html">第28章 TLS：スレッドごとの変数</a></li>
+<li><a href="ch29.html">第29章 C++例外とアンワインド</a></li>
+<li><a href="ch30.html">第30章 <code>std::println</code> と混ぜてはいけないもの</a></li>
+</ul>
+<h2>第7部 ローダーとの協調</h2>
+<ul>
+<li><a href="ch31.html">第31章 ベース再配置とASLR</a></li>
+<li><a href="ch32.html">第32章 DLLを作る</a></li>
+<li><a href="ch33.html">第33章 インポートライブラリを作る</a></li>
+<li><a href="ch34.html">第34章 リソースとマニフェスト</a></li>
+</ul>
+<h2>第8部 小さく、速く</h2>
+<ul>
+<li><a href="ch35.html">第35章 使わないコードを捨てる</a></li>
+<li><a href="ch36.html">第36章 同じコードをまとめる</a></li>
+<li><a href="ch37.html">第37章 マップファイルで大きさを調べる</a></li>
+<li><a href="ch38.html">第38章 遅さを測る</a></li>
+<li><a href="ch39.html">第39章 データ構造を変える</a></li>
+<li><a href="ch40.html">第40章 並列化と再現性</a></li>
+</ul>
+<h2>第9部 デバッグ情報</h2>
+<ul>
+<li><a href="ch41.html">第41章 EXEとPDBを結び付ける</a></li>
+<li><a href="ch42.html">第42章 PDBという小さなファイルシステム</a></li>
+<li><a href="ch43.html">第43章 関数名と行番号</a></li>
+</ul>
+<h2>第10部 総仕上げ</h2>
+<ul>
+<li><a href="ch44.html">第44章 壊れた入力に耐える</a></li>
+<li><a href="ch45.html">第45章 セルフホスト</a></li>
+<li><a href="ch46.html">第46章 ほかのリンカーと、その先</a></li>
+</ul>
+<h2>付録</h2>
+<ul>
+<li><a href="appA.html">付録A 再配置タイプ一覧</a></li>
+<li><a href="appB.html">付録B エラー番号と処理段階の対応表</a></li>
+<li><a href="appC.html">付録C <code>dumpbin</code> 早見表</a></li>
+<li><a href="appD.html">付録D PEとCOFFのフィールド一覧</a></li>
+<li><a href="appE.html">付録E <code>.drectve</code> の指令と扱いの一覧</a></li>
+<li><a href="appF.html">付録F 用語集</a></li>
+<li><a href="appG.html">付録G 練習問題の解答</a></li>
+</ul>
+</body>
+</html>

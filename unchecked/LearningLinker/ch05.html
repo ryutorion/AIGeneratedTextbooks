@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第5章 シンボルと文字列テーブル - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch04.html">← 第4章</a> ／ <a href="index.html">目次</a> ／ <a href="ch06.html">第6章 →</a></nav>
+<p class="part">第2部 オブジェクトを読む</p>
+<h1>第5章 シンボルと文字列テーブル</h1>
+
+<p>第1章で、リンカーの最初の仕事は「未定義の名前と、その定義を結び付けること」だと分かりました。その名前が書かれているのがシンボル表です。</p>
+
+<p>この章では、シンボルを1つ残らず正しい番号と名前で読めるようにします。番号を1つでも数え間違えると、後の章で、呼び出し先がまったく別の関数になってしまいます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>長い名前を持つセクションと、いくつかの変数を用意します。</p>
+
+<p class="file">samples/ch05/names.cpp</p>
+<pre data-src="samples/ch05/names.cpp">
+#pragma section("my_long_section", read)
+__declspec(allocate("my_long_section")) extern const int answer = 42;
+
+static int counter;
+extern int shared;
+
+int exactly8() {
+    return ++counter + shared + answer;
+}</pre>
+
+<p><code>#pragma section</code>と<code>__declspec(allocate)</code>は、変数を置くセクションを指定するMSVCの拡張機能です。前章のminilinkで表示すると、次のようになります。</p>
+
+<pre data-log="ch05-before#dump" data-lines="2-12">
+names.obj: x64 COFF object, 999 bytes
+
+sections: 6
+   #  name                 size   offset align  flags
+   1  .drectve               2F      104     1  info remove
+   2  .debug$S               98      133     1  data discard read
+   3  /77                     4      1CB     4  data read
+   4  .text$mn               1F      1CF    16  code execute read
+   5  .bss                    4        0     4  bss read write
+   6  .chks64                30      216     0  info remove
+[exit code: 0]</pre>
+
+<p>3番目のセクションの名前が<code>/77</code>になっています。そんな名前は付けていません。また、<code>answer</code>や<code>exactly8</code>がどこにあるのかも分かりません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>8バイトに入らない名前</h3>
+
+<p>名前の欄は8バイトしかありません。<code>my_long_section</code>は15文字です。3番目のセクションヘッダーの先頭を見てみます。</p>
+
+<pre data-log="ch05#hex" data-lines="2-2">
+0000000000000064 2F 37 37 00 00 00 00 00 00 00 00 00 00 00 00 00</pre>
+
+<p><code>2F 37 37</code>は、文字の<code>/77</code>です。これは「本当の名前は、<b>文字列テーブル（string table）</b>の77バイト目にある」という意味です。数字は10進数で書かれています。</p>
+
+<p>文字列テーブルは、シンボル表の直後にあります。先頭の4バイトは、テーブル全体の大きさです。この<b>4バイトも位置に数えます</b>。つまり、最初の名前の位置は0ではなく4です。</p>
+
+<p>シンボルの名前も8バイトの欄に入りますが、長い名前の表し方が違います。</p>
+
+<div class="table"><table>
+<tr><th>欄の内容</th><th>セクション</th><th>シンボル</th></tr>
+<tr><td>短い名前</td><td>そのまま</td><td>そのまま</td></tr>
+<tr><td>長い名前</td><td><code>/</code>と10進数の文字</td><td>先頭4バイトが0、続く4バイトが位置（2進数の整数）</td></tr>
+</table></div>
+
+<h3>シンボルレコード</h3>
+
+<p>シンボル表には、18バイトのレコードが並びます。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>欄</th><th>意味</th></tr>
+<tr><td>0</td><td>8</td><td>名前</td><td>上の表のとおり</td></tr>
+<tr><td>8</td><td>4</td><td>値</td><td>多くの場合、セクションの先頭からの位置</td></tr>
+<tr><td>12</td><td>2</td><td>セクション番号</td><td>1から始まる番号。0は未定義、−1は絶対値、−2はデバッグ用</td></tr>
+<tr><td>14</td><td>2</td><td>型</td><td>MSVCでは、関数なら<code>20</code>（16進数）、それ以外は0</td></tr>
+<tr><td>16</td><td>1</td><td>ストレージクラス</td><td>外部（2）、静的（3）、ラベル（6）など</td></tr>
+<tr><td>17</td><td>1</td><td>補助レコードの数</td><td>直後に続く追加情報の個数</td></tr>
+</table></div>
+
+<p><b>ストレージクラス（storage class）</b>は、名前が見える範囲を表します。<code>external</code>はほかのオブジェクトからも見える名前、<code>static</code>はこのオブジェクトの中だけの名前です。ソースコードの<code>static int counter</code>が、そのまま<code>static</code>になります。</p>
+
+<h3>番号は飛ぶ</h3>
+
+<p>シンボルの直後には、<b>補助レコード（auxiliary record）</b>が続くことがあります。大きさは同じ18バイトで、セクションの大きさや、ソースファイルの名前などが入ります。</p>
+
+<p>大切なのは、<b>シンボルの番号が補助レコードも数える</b>ことです。</p>
+
+<figure>
+<svg viewBox="0 0 700 200" role="img" aria-label="18バイトのレコードが並ぶシンボル表。番号8がanswer、9が.text$mn、Aはその補助レコード、Bがexactly8">
+  <rect class="box" x="80" y="15" width="340" height="38"/><text class="mono" x="95" y="39">?answer@@3HB</text>
+  <rect class="box" x="80" y="53" width="340" height="38"/><text class="mono" x="95" y="77">.text$mn（補助レコード 1個）</text>
+  <rect class="hot" x="80" y="91" width="340" height="38"/><text x="95" y="115">補助レコード：大きさ、再配置の数など</text>
+  <rect class="box" x="80" y="129" width="340" height="38"/><text class="mono" x="95" y="153">?exactly8@@YAHXZ</text>
+  <text class="mono" x="60" y="39" text-anchor="end">8</text><text class="mono" x="60" y="77" text-anchor="end">9</text><text class="mono" x="60" y="115" text-anchor="end">A</text><text class="mono" x="60" y="153" text-anchor="end">B</text>
+  <text x="440" y="115">番号はあるが、シンボルではない</text>
+  <text class="sub" x="440" y="153">「10番目のシンボル」ではなく、番号B（11）</text>
+</svg>
+<figcaption>図5-1　<code>names.obj</code>のシンボル表の一部。左が番号（16進数）</figcaption>
+</figure>
+
+<p>次章で読む再配置は、この番号で行き先を指定します。シンボルだけを配列に入れて、その添字を番号として使うと、補助レコードの分だけずれてしまいます。</p>
+
+<h3>位置を計算する</h3>
+
+<p>番号<code>B</code>のシンボルの位置は、シンボル表の先頭に<code>12 × B = C6</code>（16進数。<code>12</code>は10進数の18）を足した場所です。文字列テーブルの位置は、シンボル表の先頭に、18×<b>レコードの総数</b>を足した場所です。ヘッダーに書かれた「シンボルの数」は、補助レコードも含む総数なので、そのまま使えます。</p>
+
+<h3>セクションを表すシンボル</h3>
+
+<p><code>.text$mn</code>のようにセクションと同じ名前のシンボルには、セクションの大きさ、再配置の数、中身のチェックサムなどを持つ補助レコードが付きます。最後の「選択方法」は、同じ関数が複数のオブジェクトにあるときの処理（COMDAT）で使います。第15章で扱うので、ここでは読んでおくだけにします。</p>
+
+<p>弱い外部シンボル（weak external）は、「見つからなければ、代わりにこのシンボルを使う」という情報を補助レコードに持ちます。これは第26章で使います。</p>
+
+<h2>3. 実装</h2>
+
+<h3>ファイル上の形を加える</h3>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -37,6 +37,50 @@ static_assert(offsetof(SectionHeader, size_of_raw_data) == 16);
+ static_assert(offsetof(SectionHeader, number_of_relocations) == 32);
+ static_assert(offsetof(SectionHeader, characteristics) == 36);
+ 
++// 境界にそろわない位置に置かれるので、詰め物を入れない。
++#pragma pack(push, 1)
++struct SymbolRecord {
++    char name[8];
++    std::uint32_t value;
++    std::int16_t section_number;
++    std::uint16_t type;
++    std::uint8_t storage_class;
++    std::uint8_t number_of_aux_symbols;
++};
++static_assert(sizeof(SymbolRecord) == 18);
++
++struct AuxSectionDefinition {
++    std::uint32_t length;
++    std::uint16_t number_of_relocations;
++    std::uint16_t number_of_line_numbers;
++    std::uint32_t checksum;
++    std::uint16_t number;
++    std::uint8_t selection;
++    std::uint8_t unused[3];
++};
++static_assert(sizeof(AuxSectionDefinition) == sizeof(SymbolRecord));
++
++struct AuxWeakExternal {
++    std::uint32_t tag_index;
++    std::uint32_t characteristics;
++    std::uint8_t unused[10];
++};
++static_assert(sizeof(AuxWeakExternal) == sizeof(SymbolRecord));
++#pragma pack(pop)
++
++// シンボルの section_number の特別な値
++inline constexpr std::int32_t kSymbolUndefined = 0;
++inline constexpr std::int32_t kSymbolAbsolute = -1;
++inline constexpr std::int32_t kSymbolDebug = -2;
++
++// シンボルの storage_class
++inline constexpr std::uint8_t kClassExternal = 2;
++inline constexpr std::uint8_t kClassStatic = 3;
++inline constexpr std::uint8_t kClassLabel = 6;
++inline constexpr std::uint8_t kClassFile = 103;
++inline constexpr std::uint8_t kClassSection = 104;
++inline constexpr std::uint8_t kClassWeakExternal = 105;
++
+ inline constexpr std::uint16_t kMachineAmd64 = 0x8664;
+ 
+ // セクションの属性（characteristics）</pre>
+
+<p>18バイトは4の倍数ではないので、レコードの中の整数は、4バイトの境界にそろいません。<code>#pragma pack</code>は、コンパイラーが欄の間に詰め物を入れないようにする指定です。前章で「整数として直接参照しない」と決めたことが、ここで役に立ちます。</p>
+
+<h3>シンボルの表現</h3>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -5,6 +5,7 @@
+ #include &lt;optional&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
++#include &lt;variant&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
+@@ -22,16 +23,50 @@ struct Section {
+     std::uint32_t alignment() const;
+ };
+ 
++// 補助レコードの内容。セクションを表すシンボルに付く。
++struct SectionDefinition {
++    std::uint32_t length = 0;
++    std::uint32_t relocation_count = 0;
++    std::uint32_t checksum = 0;
++    std::uint32_t associated_section = 0;  // COMDATで使う
++    std::uint8_t selection = 0;            // COMDATの選択方法。0はCOMDATではない
++};
++
++// 弱い外部シンボルに付く。
++struct WeakExternal {
++    std::uint32_t target_index = 0;  // 代わりに使うシンボルの番号
++    std::uint32_t search = 0;
++};
++
++// .file シンボルに付く。
++struct SourceFile {
++    std::string name;
++};
++
++struct Symbol {
++    std::string name;
++    std::uint32_t index = 0;  // シンボル表での番号。補助レコードも数えるので、連続しない
++    std::uint32_t value = 0;
++    std::int32_t section_number = 0;  // 1から始まる番号か、coff::kSymbol... の値
++    std::uint16_t type = 0;
++    std::uint8_t storage_class = 0;
++    std::variant&lt;std::monostate, SectionDefinition, WeakExternal, SourceFile&gt; aux;
++};
++
+ // 解析済みのオブジェクトファイル。
+ struct ObjectFile {
+     std::string path;
+     std::vector&lt;std::byte&gt; bytes;
+     std::vector&lt;Section&gt; sections;
++    std::vector&lt;Symbol&gt; symbols;  // index の小さい順
+ 
+     ObjectFile() = default;
+     // data は bytes の中を指すので、複製を禁止する。移動しても中身の番地は変わらない。
+     ObjectFile(ObjectFile&amp;&amp;) = default;
+     ObjectFile&amp; operator=(ObjectFile&amp;&amp;) = default;
++
++    // シンボル表での番号から探す。番号が範囲外か、補助レコードを指すなら nullptr。
++    const Symbol* find_symbol(std::uint32_t index) const;
+ };
+ 
+ // bytes をCOFFオブジェクトとして解析する。形式に誤りがあれば diagnostics に加え、値を返さない。</pre>
+
+<p><code>Symbol::index</code>に元の番号を残し、<code>find_symbol</code>で番号から探します。配列は番号の小さい順に並んでいるので、二分探索が使えます。補助レコードを指す番号には<code>nullptr</code>を返します。</p>
+
+<p>補助レコードの内容は<code>std::variant</code>で持ちます。どの種類かによって入っているデータが違うことを、型で表せるからです。</p>
+
+<h3>解析</h3>
+
+<p>読む順序を、文字列テーブル、セクション、シンボルの順に変えました。セクションの名前を読むために、先に文字列テーブルが必要になったためです。</p>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -1,6 +1,7 @@
+ #include "minilink_core/object_file.h"
+ 
+ #include &lt;algorithm&gt;
++#include &lt;charconv&gt;
+ #include &lt;format&gt;
+ #include &lt;string_view&gt;
+ #include &lt;utility&gt;
+@@ -11,8 +12,8 @@
+ namespace minilink {
+ namespace {
+ 
+-// 8バイトの名前欄を読む。8文字ちょうどの名前には、終わりを示すNULがない。
+-std::string read_short_name(std::span&lt;const std::byte&gt; field) {
++// NULか、欄の終わりまでを文字列として読む。8文字ちょうどの名前には、終わりを示すNULがない。
++std::string read_fixed_string(std::span&lt;const std::byte&gt; field) {
+     std::string name;
+     for (const std::byte b : field) {
+         if (b == std::byte{0}) break;
+@@ -26,7 +27,9 @@ public:
+     ObjectParser(ObjectFile&amp; object, Diagnostics&amp; diagnostics)
+         : object_(object), reader_(object.bytes), diagnostics_(diagnostics) {}
+ 
+-    bool parse() { return parse_file_header() &amp;&amp; parse_sections(); }
++    bool parse() {
++        return parse_file_header() &amp;&amp; parse_string_table() &amp;&amp; parse_sections() &amp;&amp; parse_symbols();
++    }
+ 
+ private:
+     bool parse_file_header() {
+@@ -45,9 +48,41 @@ private:
+             load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, number_of_sections));
+         optional_header_size_ =
+             load_le&lt;std::uint16_t&gt;(*header, offsetof(coff::FileHeader, size_of_optional_header));
++        symbol_table_offset_ =
++            load_le&lt;std::uint32_t&gt;(*header, offsetof(coff::FileHeader, pointer_to_symbol_table));
++        symbol_count_ =
++            load_le&lt;std::uint32_t&gt;(*header, offsetof(coff::FileHeader, number_of_symbols));
+         return true;
+     }
+ 
++    // シンボル表の範囲を確かめ、その直後にある文字列テーブルを取り出す。
++    bool parse_string_table() {
++        if (symbol_table_offset_ == 0) return true;  // シンボルも長い名前もない
++
++        const std::uint64_t table_size = std::uint64_t{symbol_count_} * sizeof(coff::SymbolRecord);
++        const auto symbols = read(symbol_table_offset_, table_size, "symbol table");
++        if (!symbols) return false;
++        symbol_table_ = *symbols;
++
++        const std::uint64_t offset = symbol_table_offset_ + table_size;
++        const auto size_field = read(offset, sizeof(std::uint32_t), "string table size");
++        if (!size_field) return false;
++        const auto strings = read(offset, load_le&lt;std::uint32_t&gt;(*size_field, 0), "string table");
++        if (!strings) return false;
++        string_table_ = *strings;
++        return true;
++    }
++
++    // offset は、先頭4バイトの大きさの欄も含めて数えた位置。
++    std::optional&lt;std::string&gt; read_string(std::uint32_t offset, std::string_view what) {
++        if (offset &gt;= sizeof(std::uint32_t) &amp;&amp; offset &lt; string_table_.size()) {
++            const auto rest = string_table_.subspan(offset);
++            if (std::ranges::contains(rest, std::byte{0})) return read_fixed_string(rest);
++        }
++        malformed(std::format("{} has an invalid string table offset 0x{:X}", what, offset));
++        return std::nullopt;
++    }
++
+     bool parse_sections() {
+         const std::uint64_t table_offset = sizeof(coff::FileHeader) + optional_header_size_;
+         const auto table =
+@@ -63,11 +98,30 @@ private:
+         return ok;
+     }
+ 
++    // "/77" のような名前は、文字列テーブルの位置を10進数で表す。
++    std::optional&lt;std::string&gt; read_section_name(std::span&lt;const std::byte&gt; field,
++                                                 std::size_t number) {
++        std::string name = read_fixed_string(field);
++        if (!name.starts_with('/')) return name;
++
++        std::uint32_t offset = 0;
++        const char* const end = name.data() + name.size();
++        const auto [last, error] = std::from_chars(name.data() + 1, end, offset);
++        if (error != std::errc{} || last != end) {
++            malformed(std::format("section #{} has an invalid name '{}'", number, name));
++            return std::nullopt;
++        }
++        return read_string(offset, std::format("section #{}", number));
++    }
++
+     bool parse_section(std::span&lt;const std::byte&gt; header, std::size_t number) {
+         auto u32 = [&amp;](std::size_t offset) { return load_le&lt;std::uint32_t&gt;(header, offset); };
+ 
++        auto name = read_section_name(header.first(sizeof(coff::SectionHeader::name)), number);
++        if (!name) return false;
++
+         Section section;
+-        section.name = read_short_name(header.first(sizeof(coff::SectionHeader::name)));
++        section.name = std::move(*name);
+         section.size = u32(offsetof(coff::SectionHeader, size_of_raw_data));
+         section.characteristics = u32(offsetof(coff::SectionHeader, characteristics));
+ 
+@@ -82,6 +136,95 @@ private:
+         return true;
+     }
+ 
++    bool parse_symbols() {
++        constexpr std::size_t kRecordSize = sizeof(coff::SymbolRecord);
++        std::uint32_t index = 0;
++        while (index &lt; symbol_count_) {
++            const auto record = symbol_table_.subspan(index * kRecordSize, kRecordSize);
++            const auto aux_count =
++                load_le&lt;std::uint8_t&gt;(record, offsetof(coff::SymbolRecord, number_of_aux_symbols));
++            if (aux_count &gt; symbol_count_ - index - 1) {
++                return malformed(
++                    std::format("symbol #0x{:X} has too many auxiliary records", index));
++            }
++            const auto aux =
++                symbol_table_.subspan((index + 1) * kRecordSize, aux_count * kRecordSize);
++            if (!parse_symbol(record, aux, index)) return false;
++            index += 1 + aux_count;
++        }
++        return check_weak_externals();
++    }
++
++    bool parse_symbol(std::span&lt;const std::byte&gt; record, std::span&lt;const std::byte&gt; aux,
++                      std::uint32_t index) {
++        Symbol symbol;
++        symbol.index = index;
++        symbol.value = load_le&lt;std::uint32_t&gt;(record, offsetof(coff::SymbolRecord, value));
++        symbol.section_number = static_cast&lt;std::int16_t&gt;(
++            load_le&lt;std::uint16_t&gt;(record, offsetof(coff::SymbolRecord, section_number)));
++        symbol.type = load_le&lt;std::uint16_t&gt;(record, offsetof(coff::SymbolRecord, type));
++        symbol.storage_class =
++            load_le&lt;std::uint8_t&gt;(record, offsetof(coff::SymbolRecord, storage_class));
++
++        // 先頭4バイトが0なら、続く4バイトが文字列テーブルでの位置を表す。
++        if (load_le&lt;std::uint32_t&gt;(record, 0) == 0) {
++            auto name = read_string(load_le&lt;std::uint32_t&gt;(record, 4),
++                                    std::format("symbol #0x{:X}", index));
++            if (!name) return false;
++            symbol.name = std::move(*name);
++        } else {
++            symbol.name = read_fixed_string(record.first(sizeof(coff::SymbolRecord::name)));
++        }
++
++        if (symbol.section_number &lt; coff::kSymbolDebug || symbol.section_number &gt; section_count_) {
++            return malformed(std::format("symbol #0x{:X} ({}) refers to section {}", index,
++                                         symbol.name, symbol.section_number));
++        }
++        if (!aux.empty()) parse_aux(symbol, aux);
++        object_.symbols.push_back(std::move(symbol));
++        return true;
++    }
++
++    // 補助レコードの形は、直前のシンボルの種類で決まる。使わない種類は読み飛ばす。
++    static void parse_aux(Symbol&amp; symbol, std::span&lt;const std::byte&gt; aux) {
++        if (symbol.storage_class == coff::kClassFile) {
++            symbol.aux = SourceFile{read_fixed_string(aux)};
++        } else if (symbol.storage_class == coff::kClassWeakExternal) {
++            symbol.aux = WeakExternal{
++                load_le&lt;std::uint32_t&gt;(aux, offsetof(coff::AuxWeakExternal, tag_index)),
++                load_le&lt;std::uint32_t&gt;(aux, offsetof(coff::AuxWeakExternal, characteristics))};
++        } else if (symbol.storage_class == coff::kClassStatic &amp;&amp; symbol.value == 0 &amp;&amp;
++                   symbol.section_number &gt; 0) {
++            using Aux = coff::AuxSectionDefinition;
++            symbol.aux = SectionDefinition{
++                .length = load_le&lt;std::uint32_t&gt;(aux, offsetof(Aux, length)),
++                .relocation_count =
++                    load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number_of_relocations)),
++                .checksum = load_le&lt;std::uint32_t&gt;(aux, offsetof(Aux, checksum)),
++                .associated_section = load_le&lt;std::uint16_t&gt;(aux, offsetof(Aux, number)),
++                .selection = load_le&lt;std::uint8_t&gt;(aux, offsetof(Aux, selection))};
++        }
++    }
++
++    // 後ろのシンボルを指すこともあるので、すべて読んでから確かめる。
++    bool check_weak_externals() {
++        for (const Symbol&amp; symbol : object_.symbols) {
++            if (symbol.storage_class != coff::kClassWeakExternal) continue;
++            const auto* weak = std::get_if&lt;WeakExternal&gt;(&amp;symbol.aux);
++            if (!weak || !object_.find_symbol(weak-&gt;target_index)) {
++                return malformed(std::format("weak external #0x{:X} ({}) has no valid target",
++                                             symbol.index, symbol.name));
++            }
++        }
++        return true;
++    }
++
++    // 形式の誤りを報告する。return文に書けるよう、常にfalseを返す。
++    bool malformed(std::string_view message) {
++        diagnostics_.error(DiagCode::MalformedObject, std::format("{}: {}", object_.path, message));
++        return false;
++    }
++
+     // ファイルの一部を取り出す。範囲外なら、何を読もうとしたかを報告する。
+     std::optional&lt;std::span&lt;const std::byte&gt;&gt; read(std::uint64_t offset, std::uint64_t size,
+                                                    std::string_view what) {
+@@ -100,6 +243,10 @@ private:
+     Diagnostics&amp; diagnostics_;
+     std::uint16_t section_count_ = 0;
+     std::uint16_t optional_header_size_ = 0;
++    std::uint32_t symbol_table_offset_ = 0;
++    std::uint32_t symbol_count_ = 0;
++    std::span&lt;const std::byte&gt; symbol_table_;
++    std::span&lt;const std::byte&gt; string_table_;
+ };
+ 
+ }  // namespace
+@@ -110,6 +257,11 @@ std::uint32_t Section::alignment() const {
+     return n == 0 || n == 15 ? 0 : 1u &lt;&lt; (n - 1);
+ }
+ 
++const Symbol* ObjectFile::find_symbol(std::uint32_t index) const {
++    const auto it = std::ranges::lower_bound(symbols, index, {}, &amp;Symbol::index);
++    return it != symbols.end() &amp;&amp; it-&gt;index == index ? &amp;*it : nullptr;
++}
++
+ std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                        Diagnostics&amp; diagnostics) {
+     ObjectFile object;</pre>
+
+<p>検査している点を整理します。</p>
+
+<ul>
+<li>文字列の位置が4未満、またはテーブルの外なら誤り。NULで終わっていない文字列も誤り</li>
+<li>補助レコードの数が、残りのレコードの数を超えたら誤り。引き算で比べるのは、前章と同じ理由</li>
+<li>セクション番号が、存在するセクションの範囲になければ誤り</li>
+<li>弱い外部シンボルの代わりの相手が、存在しなければ誤り。後ろのシンボルを指すことがあるので、すべて読んでから確かめる</li>
+</ul>
+
+<p>シンボルの誤りは、最初の1件で止まります。補助レコードの数が壊れていると、それより後ろの区切りがすべてずれ、意味のない誤りを大量に報告することになるからです。「可能な限り集める」のは、独立した誤りに限ります。</p>
+
+<p>なお、文字列テーブルが非常に大きい場合に、<code>//</code>で始まる別の表記を使うツールもあります。本書では扱わず、不正な名前として報告します。</p>
+
+<h3>表示</h3>
+
+<p class="file">src/minilink_core/dump.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
+ #include &lt;utility&gt;
++#include &lt;variant&gt;
+ 
+ #include "minilink_core/coff.h"
+ 
+@@ -45,12 +46,71 @@ void dump_sections(const ObjectFile&amp; object, std::string&amp; out) {
+     }
+ }
+ 
++std::string section_text(std::int32_t number) {
++    switch (number) {
++        case coff::kSymbolUndefined:
++            return "UNDEF";
++        case coff::kSymbolAbsolute:
++            return "ABS";
++        case coff::kSymbolDebug:
++            return "DEBUG";
++        default:
++            return std::format("{:X}", number);
++    }
++}
++
++std::string storage_class_text(std::uint8_t storage_class) {
++    switch (storage_class) {
++        case coff::kClassExternal:
++            return "external";
++        case coff::kClassStatic:
++            return "static";
++        case coff::kClassLabel:
++            return "label";
++        case coff::kClassFile:
++            return "file";
++        case coff::kClassSection:
++            return "section";
++        case coff::kClassWeakExternal:
++            return "weak";
++        default:
++            return std::format("({})", storage_class);
++    }
++}
++
++void dump_symbols(const ObjectFile&amp; object, std::string&amp; out) {
++    if (object.symbols.empty()) return;
++    auto it = std::back_inserter(out);
++    std::format_to(it, "\nsymbols: {}\n", object.symbols.size());
++    std::format_to(it, "{:&gt;4}  {:&lt;8} {:&gt;5} {:&gt;4}  {:&lt;8}  {}\n", "#", "value", "sect", "type",
++                   "class", "name");
++    for (const Symbol&amp; symbol : object.symbols) {
++        std::format_to(it, "{:&gt;4X}  {:08X} {:&gt;5} {:&gt;4X}  {:&lt;8}  {}\n", symbol.index, symbol.value,
++                       section_text(symbol.section_number), symbol.type,
++                       storage_class_text(symbol.storage_class), symbol.name);
++        if (const auto* s = std::get_if&lt;SectionDefinition&gt;(&amp;symbol.aux)) {
++            std::format_to(it, "      + length {:X}, relocations {:X}, checksum {:08X}", s-&gt;length,
++                           s-&gt;relocation_count, s-&gt;checksum);
++            if (s-&gt;selection != 0) {
++                std::format_to(it, ", selection {}, associated {:X}", s-&gt;selection,
++                               s-&gt;associated_section);
++            }
++            out += '\n';
++        } else if (const auto* w = std::get_if&lt;WeakExternal&gt;(&amp;symbol.aux)) {
++            std::format_to(it, "      + default #{:X}, search {}\n", w-&gt;target_index, w-&gt;search);
++        } else if (const auto* f = std::get_if&lt;SourceFile&gt;(&amp;symbol.aux)) {
++            std::format_to(it, "      + {}\n", f-&gt;name);
++        }
++    }
++}
++
+ }  // namespace
+ 
+ std::string dump_object(const ObjectFile&amp; object) {
+     std::string out =
+         std::format("{}: x64 COFF object, {} bytes\n", object.path, object.bytes.size());
+     dump_sections(object, out);
++    dump_symbols(object, out);
+     return out;
+ }
+ </pre>
+
+<h2>4. 単体テスト</h2>
+
+<p><code>ObjBuilder</code>に、シンボルと文字列テーブルを加えます。</p>
+
+<p class="file">tests/obj_builder.h（前章からの差分）</p>
+<pre data-diff="tests/obj_builder.h">
+@@ -5,6 +5,7 @@
+ #include &lt;cstdint&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
++#include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/coff.h"
+@@ -31,20 +32,54 @@ public:
+         return static_cast&lt;int&gt;(sections_.size());
+     }
+ 
++    // シンボルを加え、シンボル表での番号を返す。aux は18バイト単位の補助レコード。
++    std::uint32_t add_symbol(std::string name, std::uint32_t value, int section,
++                             std::uint8_t storage_class, std::string aux = "",
++                             std::uint16_t type = 0) {
++        const std::uint32_t index = symbol_count_;
++        aux.resize((aux.size() + 17) / 18 * 18, '\0');
++        symbol_count_ += 1 + static_cast&lt;std::uint32_t&gt;(aux.size() / 18);
++        symbols_.push_back({std::move(name), value, section, storage_class, std::move(aux), type});
++        return index;
++    }
++
++    // 整数をリトルエンディアンの文字列にする。補助レコードを作るときに使う。
++    template &lt;std::unsigned_integral T&gt;
++    static std::string le(T value) {
++        std::string text;
++        for (std::size_t i = 0; i &lt; sizeof(T); ++i) {
++            text.push_back(static_cast&lt;char&gt;(value &gt;&gt; (8 * i)));
++        }
++        return text;
++    }
++
+     std::vector&lt;std::byte&gt; build() const {
++        std::string strings;  // 文字列テーブルのうち、大きさの欄より後ろ
++        std::vector&lt;std::string&gt; section_names;
++        for (const Entry&amp; s : sections_) {
++            section_names.push_back(
++                s.name.size() &lt;= 8 ? s.name : "/" + std::to_string(intern(strings, s.name)));
++        }
++
++        std::size_t data_end =
++            sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
++        for (const Entry&amp; s : sections_) data_end += s.data.size();
++        const bool has_symbol_table = !symbols_.empty() || !strings.empty();
++
+         std::vector&lt;std::byte&gt; out;
+         put(out, machine);
+         put(out, static_cast&lt;std::uint16_t&gt;(sections_.size()));
+         put(out, std::uint32_t{0});  // time_date_stamp
+-        put(out, std::uint32_t{0});  // pointer_to_symbol_table
+-        put(out, std::uint32_t{0});  // number_of_symbols
++        put(out, static_cast&lt;std::uint32_t&gt;(has_symbol_table ? data_end : 0));
++        put(out, symbol_count_);
+         put(out, std::uint16_t{0});  // size_of_optional_header
+         put(out, std::uint16_t{0});  // characteristics
+ 
+         std::size_t data_offset =
+             sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
+-        for (const Entry&amp; s : sections_) {
+-            put_name(out, s.name);
++        for (std::size_t i = 0; i &lt; sections_.size(); ++i) {
++            const Entry&amp; s = sections_[i];
++            put_name(out, section_names[i]);
+             put(out, std::uint32_t{0});  // virtual_size
+             put(out, std::uint32_t{0});  // virtual_address
+             put(out, s.size);
+@@ -57,6 +92,24 @@ public:
+             data_offset += s.data.size();
+         }
+         for (const Entry&amp; s : sections_) put_bytes(out, s.data);
++        if (!has_symbol_table) return out;
++
++        for (const SymbolEntry&amp; s : symbols_) {
++            if (s.name.size() &lt;= 8) {
++                put_name(out, s.name);
++            } else {
++                put(out, std::uint32_t{0});
++                put(out, intern(strings, s.name));
++            }
++            put(out, s.value);
++            put(out, static_cast&lt;std::uint16_t&gt;(s.section));
++            put(out, s.type);
++            put(out, s.storage_class);
++            put(out, static_cast&lt;std::uint8_t&gt;(s.aux.size() / 18));
++            put_bytes(out, s.aux);
++        }
++        put(out, static_cast&lt;std::uint32_t&gt;(4 + strings.size()));
++        put_bytes(out, strings);
+         return out;
+     }
+ 
+@@ -68,11 +121,25 @@ private:
+         std::uint32_t size;
+     };
+ 
++    struct SymbolEntry {
++        std::string name;
++        std::uint32_t value;
++        int section;
++        std::uint8_t storage_class;
++        std::string aux;
++        std::uint16_t type;
++    };
++
++    // 文字列テーブルに加え、大きさの欄を含めて数えた位置を返す。
++    static std::uint32_t intern(std::string&amp; strings, const std::string&amp; name) {
++        const std::size_t offset = 4 + strings.size();
++        strings += name + '\0';
++        return static_cast&lt;std::uint32_t&gt;(offset);
++    }
++
+     template &lt;std::unsigned_integral T&gt;
+     static void put(std::vector&lt;std::byte&gt;&amp; out, T value) {
+-        for (std::size_t i = 0; i &lt; sizeof(T); ++i) {
+-            out.push_back(static_cast&lt;std::byte&gt;(value &gt;&gt; (8 * i)));
+-        }
++        put_bytes(out, le(value));
+     }
+ 
+     static void put_bytes(std::vector&lt;std::byte&gt;&amp; out, std::string_view text) {
+@@ -86,6 +153,8 @@ private:
+     }
+ 
+     std::vector&lt;Entry&gt; sections_;
++    std::vector&lt;SymbolEntry&gt; symbols_;
++    std::uint32_t symbol_count_ = 0;
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">tests/object_file_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/object_file_test.cpp">
+@@ -57,8 +57,103 @@ TEST_F(ObjectFileTest, RejectsOtherMachines) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UnsupportedMachine);
+ }
+ 
++TEST_F(ObjectFileTest, ReadsShortAndLongNames) {
++    builder.add_section("exactly8", 0, "1");
++    builder.add_section("longer_than_8", 0, "2");
++    builder.add_symbol("12345678", 0, 1, coff::kClassExternal);
++    builder.add_symbol("?add@@YAHHH@Z", 0x10, 0, coff::kClassExternal, "", 0x20);
++    const auto object = parse(builder.build());
++
++    ASSERT_TRUE(object.has_value());
++    EXPECT_EQ(object-&gt;sections[0].name, "exactly8");
++    EXPECT_EQ(object-&gt;sections[1].name, "longer_than_8");
++    EXPECT_EQ(object-&gt;symbols[0].name, "12345678");
++    EXPECT_EQ(object-&gt;symbols[1].name, "?add@@YAHHH@Z");
++    EXPECT_EQ(object-&gt;symbols[1].value, 0x10u);
++    EXPECT_EQ(object-&gt;symbols[1].section_number, coff::kSymbolUndefined);
++    EXPECT_EQ(object-&gt;symbols[1].type, 0x20);
++}
++
++TEST_F(ObjectFileTest, SymbolIndexCountsAuxRecords) {
++    builder.add_section(".text", kCode, "\xC3");
++    builder.add_symbol(".file", 0, -2, coff::kClassFile, "a_rather_long_name.cpp");  // 補助2件
++    builder.add_symbol("main", 0, 1, coff::kClassExternal);
++    const auto object = parse(builder.build());
++
++    ASSERT_TRUE(object.has_value());
++    ASSERT_EQ(object-&gt;symbols.size(), 2u);
++    EXPECT_EQ(std::get&lt;SourceFile&gt;(object-&gt;symbols[0].aux).name, "a_rather_long_name.cpp");
++    EXPECT_EQ(object-&gt;find_symbol(3), &amp;object-&gt;symbols[1]);
++    EXPECT_EQ(object-&gt;find_symbol(1), nullptr);  // 補助レコード
++    EXPECT_EQ(object-&gt;find_symbol(4), nullptr);  // 範囲外
++}
++
++TEST_F(ObjectFileTest, ReadsSectionDefinition) {
++    builder.add_section(".text$mn", kCode | coff::kSectionComdat, "\xC3");
++    builder.add_symbol(".text$mn", 0, 1, coff::kClassStatic,
++                       ObjBuilder::le(1u) + ObjBuilder::le(std::uint16_t{2}) +
++                           ObjBuilder::le(std::uint16_t{0}) + ObjBuilder::le(0x12345678u) +
++                           ObjBuilder::le(std::uint16_t{5}) + "\x02");
++    const auto object = parse(builder.build());
++
++    ASSERT_TRUE(object.has_value());
++    const auto&amp; definition = std::get&lt;SectionDefinition&gt;(object-&gt;symbols[0].aux);
++    EXPECT_EQ(definition.length, 1u);
++    EXPECT_EQ(definition.relocation_count, 2u);
++    EXPECT_EQ(definition.checksum, 0x12345678u);
++    EXPECT_EQ(definition.associated_section, 5u);
++    EXPECT_EQ(definition.selection, 2);
++}
++
++TEST_F(ObjectFileTest, WeakExternalMayReferToLaterSymbol) {
++    builder.add_symbol("weak", 0, 0, coff::kClassWeakExternal,
++                       ObjBuilder::le(2u) + ObjBuilder::le(3u));
++    builder.add_symbol("fallback", 0, 0, coff::kClassExternal);
++    const auto object = parse(builder.build());
++    ASSERT_TRUE(object.has_value());
++    EXPECT_EQ(std::get&lt;WeakExternal&gt;(object-&gt;symbols[0].aux).target_index, 2u);
++}
++
++TEST_F(ObjectFileTest, RejectsBrokenSymbols) {
++    auto expect_rejected = [&amp;](const char* what, const ObjBuilder&amp; broken) {
++        SCOPED_TRACE(what);
++        EXPECT_FALSE(parse(broken.build()).has_value());
++        EXPECT_EQ(diagnostics.error_count(), 1u);
++    };
++    ObjBuilder missing_section;
++    missing_section.add_symbol("x", 0, 1, coff::kClassExternal);
++    expect_rejected("section number out of range", missing_section);
++
++    ObjBuilder weak_to_nothing;
++    weak_to_nothing.add_symbol("w", 0, 0, coff::kClassWeakExternal, ObjBuilder::le(9u));
++    expect_rejected("weak target out of range", weak_to_nothing);
++
++    ObjBuilder weak_without_aux;
++    weak_without_aux.add_symbol("w", 0, 0, coff::kClassWeakExternal);
++    expect_rejected("weak without auxiliary record", weak_without_aux);
++
++    ObjBuilder bad_section_name;
++    bad_section_name.add_section("/99", 0, "1");
++    bad_section_name.add_symbol("x", 0, 1, coff::kClassExternal);
++    expect_rejected("section name outside string table", bad_section_name);
++}
++
++TEST_F(ObjectFileTest, RejectsTooManyAuxRecordsAndUnterminatedString) {
++    builder.add_symbol("a_long_symbol_name", 0, 0, coff::kClassExternal);
++    const std::vector&lt;std::byte&gt; whole = builder.build();
++
++    std::vector&lt;std::byte&gt; aux = whole;
++    aux[20 + 17] = std::byte{1};  // 最後のシンボルに、存在しない補助レコードを持たせる
++    EXPECT_FALSE(parse(aux).has_value());
++
++    std::vector&lt;std::byte&gt; unterminated = whole;
++    unterminated.back() = std::byte{'!'};
++    EXPECT_FALSE(parse(unterminated).has_value());
++}
++
+ TEST_F(ObjectFileTest, RejectsEveryTruncatedFile) {
+-    builder.add_section(".text$mn", kCode, "\xC3");
++    builder.add_section("a_long_section_name", kCode, "\xC3");
++    builder.add_symbol("a_long_symbol_name", 0, 1, coff::kClassExternal);
+     builder.add_section(".data", coff::kSectionInitializedData, "abc");
+     const std::vector&lt;std::byte&gt; whole = builder.build();
+     ASSERT_TRUE(parse(whole).has_value());</pre>
+
+<p><code>SymbolIndexCountsAuxRecords</code>は、2つの補助レコードを持つシンボルの次が、番号3になることを確かめます。<code>RejectsEveryTruncatedFile</code>には長い名前を使い、シンボル表と文字列テーブルの途中で切れる場合も調べます。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 5</pre>
+
+<pre data-log="ch05#dump" data-lines="5-13">
+   #  name                 size   offset align  flags
+   1  .drectve               2F      104     1  info remove
+   2  .debug$S               94      133     1  data discard read
+   3  my_long_section         4      1C7     4  data read
+   4  .text$mn               1F      1CB    16  code execute read
+   5  .bss                    4        0     4  bss read write
+   6  .chks64                30      212     0  info remove
+
+symbols: 12</pre>
+
+<p><code>/77</code>が<code>my_long_section</code>になりました。続いてシンボルです。</p>
+
+<pre data-log="ch05#dump" data-lines="15-33">
+   0  010590A8   ABS    0  static    @comp.id
+   1  80010190   ABS    0  static    @feat.00
+   2  00000000     1    0  static    .drectve
+      + length 2F, relocations 0, checksum 00000000
+   4  00000000     2    0  static    .debug$S
+      + length 94, relocations 0, checksum 00000000
+   6  00000000     3    0  static    my_long_section
+      + length 4, relocations 0, checksum CF8F4F5A
+   8  00000000     3    0  external  ?answer@@3HB
+   9  00000000     4    0  static    .text$mn
+      + length 1F, relocations 4, checksum F1672061
+   B  00000000     4   20  external  ?exactly8@@YAHXZ
+   C  00000000     5    0  static    .bss
+      + length 4, relocations 0, checksum 00000000
+   E  00000000     5    0  static    ?counter@@3HA
+   F  00000000 UNDEF    0  external  ?shared@@3HA
+  10  00000000     6    0  static    .chks64
+      + length 30, relocations 0, checksum 00000000
+[exit code: 0]</pre>
+
+<p>次の点を確かめてください。</p>
+
+<ul>
+<li><code>.text$mn</code>の番号は<code>9</code>、次の<code>exactly8</code>は<code>B</code>。間の<code>A</code>は補助レコード</li>
+<li><code>?counter@@3HA</code>は<code>static</code>、<code>?shared@@3HA</code>は<code>UNDEF</code>の<code>external</code>。ソースコードの宣言と対応している</li>
+<li>関数<code>exactly8</code>だけ、型が<code>20</code>になっている</li>
+</ul>
+
+<p>小さな例だけでは安心できません。番号、値、セクション、名前のすべてを<code>dumpbin</code>と比べるスクリプトを用意しました。</p>
+
+<p class="file">samples/ch05/compare.ps1</p>
+<pre data-src="samples/ch05/compare.ps1">
+# minilink --dump と dumpbin /symbols を比べる。番号、値、セクション、名前がすべて同じなら0を返す。
+param([Parameter(Mandatory)][string]$Path)
+
+$expected = dumpbin /nologo /symbols $Path | ForEach-Object {
+    if ($_ -match '^([0-9A-F]{3,}) ([0-9A-F]{8}) (?:SECT)?(\w+) .*\| (\S+)') {
+        '{0:X} {1} {2} {3}' -f [Convert]::ToInt32($Matches[1], 16), $Matches[2], $Matches[3], $Matches[4]
+    }
+}
+$actual = minilink --dump $Path | ForEach-Object {
+    if ($_ -match '^ *([0-9A-F]+)  ([0-9A-F]{8}) +(\w+) +[0-9A-F]+  \S+ +(\S+)$') {
+        '{0} {1} {2} {3}' -f $Matches[1], $Matches[2], $Matches[3], $Matches[4]
+    }
+}
+$difference = @(Compare-Object @($expected) @($actual) -SyncWindow 0)
+"$(Split-Path $Path -Leaf): dumpbin $(@($expected).Count) symbols, minilink $(@($actual).Count) symbols, $($difference.Count) differences"
+if (-not $expected) { exit 1 }
+exit ($difference.Count -ne 0)</pre>
+
+<p>minilink自身とテストをコンパイルしたオブジェクトも使って比べます。</p>
+
+<pre data-log="ch05#compare-driver" data-lines="2-2">
+driver.obj: dumpbin 3471 symbols, minilink 3471 symbols, 0 differences</pre>
+
+<pre data-log="ch05#compare-tests" data-lines="2-2">
+object_file_test.obj: dumpbin 6330 symbols, minilink 6330 symbols, 0 differences</pre>
+
+<p>数千個のシンボルが、すべて一致しました。テストは累計41件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>@comp.id</code>と<code>@feat.00</code>は、MSVCのコンパイラーが加える絶対シンボルです。「PE Format」によると、<code>@feat.00</code>の値の最下位ビットは、そのオブジェクトが、x86の例外処理を安全にするための登録に対応していることを示します。ほかのビットと<code>@comp.id</code>については、説明がありません。minilinkはどちらも読むだけで、利用しません。</p>
+
+<p>LLDは、シンボルの名前を複製せず、メモリーに割り当てたファイルの中を指したまま使います。何百万個ものシンボルを扱うとき、複製の費用は無視できないからです。minilinkは<code>std::string</code>に複製しています。どれほどの差になるかは、第39章で測ります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>8バイトを超える名前は、文字列テーブルにある。位置は、先頭の大きさの欄も含めて数える</li>
+<li>シンボルの番号は、補助レコードも含めて数える</li>
+<li><code>UNDEF</code>の<code>external</code>が、リンカーが探すべき名前になる</li>
+<li>後ろの解釈が崩れる誤りは、最初の1件で止める</li>
+</ul>
+
+<ol>
+<li>シンボル表が位置<code>300</code>にあり、ヘッダーのシンボルの数が<code>10</code>（いずれも16進数）です。文字列テーブルの位置を求めてください。</li>
+<li>ファイルの末尾にある文字列テーブルの全体が<code>11 00 00 00 66 6F 6F 5F 62 61 72 5F 62 61 7A 00</code>の16バイトです。位置4の名前は何ですか。また、このテーブルのおかしな点はどこですか。</li>
+<li><code>names.cpp</code>の<code>counter</code>から<code>static</code>を外すと、シンボル表のどこが変わりますか。予想してから確かめてください。</li>
+<li>シンボルを読むとき、文字列の位置が不正なものだけを飛ばして続けると、どんな不都合がありますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch05">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COFF Symbol Table」「Symbol Name Representation」「Auxiliary Symbol Records」「COFF String Table」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/preprocessor/section">section pragma</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/symbols">/SYMBOLS</a>（Microsoft）：<code>dumpbin</code>の出力の読み方</li>
+</ul>
+
+<footer><a href="ch04.html">← 第4章 COFFヘッダーとセクション</a> ／ <a href="index.html">目次</a> ／ <a href="ch06.html">第6章 再配置レコード →</a></footer>
+</body>
+</html>

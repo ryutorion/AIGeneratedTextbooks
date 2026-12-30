@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第1章 リンカーは何をしているのか - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="index.html">目次</a> ／ <a href="ch02.html">第2章 →</a></nav>
+<p class="part">第1部 準備</p>
+<h1>第1章 リンカーは何をしているのか</h1>
+
+<p>C++のプログラムを書いていれば、LNK2019というエラーに一度は出会います。「未解決の外部シンボル」と言われ、ライブラリを足したら直った。では、リンカーはそのとき何を探し、見つけた後に何をしたのでしょうか。</p>
+<p>本書では、Windowsで動くリンカー<code>minilink</code>をゼロから作り、この問いに答えていきます。最初の章ではまだ何も実装しません。<code>link.exe</code>がどんな入力を受け取り、どこを書き換えて出力するのかを、自分の目で確かめます。</p>
+
+<h2>1. この章で解決する問題</h2>
+<p>2つのファイルに分かれた、小さなプログラムを用意します。</p>
+<p class="file">samples/ch01/main.cpp</p>
+<pre data-src="samples/ch01/main.cpp">
+int add(int a, int b);
+
+int main() {
+    return add(40, 2);
+}</pre>
+<p class="file">samples/ch01/add.cpp</p>
+<pre data-src="samples/ch01/add.cpp">
+int add(int a, int b) {
+    return a + b;
+}</pre>
+<p>コンパイルだけを行い（<code>/c</code>）、<code>main.obj</code>だけをリンカーに渡します。</p>
+<pre data-log="ch01#compile">
+&gt; cl /nologo /c main.cpp add.cpp
+main.cpp
+add.cpp
+Generating Code...
+[exit code: 0]</pre>
+<pre data-log="ch01#link-fail">
+&gt; link /nologo main.obj
+main.obj : error LNK2019: unresolved external symbol "int __cdecl add(int,int)" (?add@@YAHHH@Z) referenced in function main
+main.exe : fatal error LNK1120: 1 unresolved externals
+[exit code: 1120]</pre>
+<p>コンパイルは2つとも成功しました。失敗したのはリンクです。<code>add</code>の中身がないことを、コンパイラーは問題にせず、リンカーだけが問題にしています。この違いから調べましょう。</p>
+<div class="note"><b>出力の読み方</b>　本文の実行結果は、<code>tools/verify.ps1</code>で実際に実行した記録から転記しています。<code>[exit code: …]</code>は、記録用のスクリプトが付けた行です。</div>
+
+<h2>2. 仕組み</h2>
+<h3>4つの登場人物</h3>
+<p>ソースコードが実行されるまでに、役割の違う4つのソフトウェアが関わります。</p>
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="main.cppとadd.cppをコンパイラーが別々にobjへ変換し、リンカーがCRTのライブラリと合わせてapp.exeを作り、ローダーがメモリーへ配置する流れ">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="box" x="10" y="25" width="100" height="36" rx="4"/><text class="mono" x="60" y="48" text-anchor="middle">main.cpp</text>
+  <rect class="box" x="10" y="85" width="100" height="36" rx="4"/><text class="mono" x="60" y="108" text-anchor="middle">add.cpp</text>
+  <rect class="box" x="230" y="25" width="100" height="36" rx="4"/><text class="mono" x="280" y="48" text-anchor="middle">main.obj</text>
+  <rect class="box" x="230" y="85" width="100" height="36" rx="4"/><text class="mono" x="280" y="108" text-anchor="middle">add.obj</text>
+  <rect class="box" x="230" y="145" width="100" height="36" rx="4"/><text class="mono" x="280" y="168" text-anchor="middle">LIBCMT.lib</text>
+  <rect class="box" x="450" y="85" width="100" height="36" rx="4"/><text class="mono" x="500" y="108" text-anchor="middle">app.exe</text>
+  <rect class="box" x="650" y="85" width="100" height="36" rx="4"/><text x="700" y="108" text-anchor="middle">プロセス</text>
+  <path class="arrow" marker-end="url(#a)" d="M110 43H228"/><path class="arrow" marker-end="url(#a)" d="M110 103H228"/><path class="arrow" marker-end="url(#a)" d="M330 43L448 95"/><path class="arrow" marker-end="url(#a)" d="M330 103H448"/><path class="arrow" marker-end="url(#a)" d="M330 163L448 111"/><path class="arrow" marker-end="url(#a)" d="M550 103H648"/>
+  <text x="170" y="34" text-anchor="middle">コンパイラー</text><text class="sub" x="170" y="135" text-anchor="middle">1ファイルずつ</text>
+  <text x="392" y="34" text-anchor="middle">リンカー</text><text class="sub" x="405" y="190" text-anchor="middle">全部まとめて</text>
+  <text x="600" y="78" text-anchor="middle">ローダー</text><text class="sub" x="280" y="200" text-anchor="middle">CRT（ビルド済み）</text>
+</svg>
+<figcaption>図1-1　ソースコードからプロセスまで</figcaption>
+</figure>
+<ul>
+<li><b>コンパイラー（compiler）</b>は、ソースファイルを1つずつ機械語に変換し、オブジェクトファイル（object file、<code>.obj</code>）を作ります。ほかのソースファイルは見ません。</li>
+<li><b>リンカー（linker）</b>は、複数のオブジェクトとライブラリをつなぎ、1つの実行可能ファイルを作ります。</li>
+<li><b>ローダー（loader）</b>はWindowsの一部です。実行可能ファイルをメモリーに配置し、必要なDLLを読み込んで、実行を始めます。</li>
+<li><b>CRT（C runtime library）</b>は、<code>main</code>を呼ぶ前後の処理や、<code>printf</code>などの標準関数を提供するコードです。ここでは静的ライブラリ<code>LIBCMT.lib</code>として、あらかじめコンパイルされています。</li>
+</ul>
+<p>コンパイラーが<code>main.cpp</code>を処理するとき、手掛かりは<code>int add(int a, int b);</code>という宣言だけです。引数の渡し方は分かるので、呼び出すコードは作れます。しかし、<code>add</code>がどの番地に置かれるかは分かりません。</p>
+
+<h3>コンパイラーが残した空欄</h3>
+<p>では、番地の分からない呼び出しはどうなっているのでしょうか。<code>main.obj</code>の機械語を見ます。</p>
+<pre data-log="ch01#disasm-obj" data-lines="7-13">
+main:
+  0000000000000000: 48 83 EC 28        sub         rsp,28h
+  0000000000000004: BA 02 00 00 00     mov         edx,2
+  0000000000000009: B9 28 00 00 00     mov         ecx,28h
+  000000000000000E: E8 00 00 00 00     call        ?add@@YAHHH@Z
+  0000000000000013: 48 83 C4 28        add         rsp,28h
+  0000000000000017: C3                 ret</pre>
+<p>左から、オフセット、機械語のバイト列、命令です。注目するのは<code>E8 00 00 00 00</code>です。<code>E8</code>は<code>call</code>命令を表し、続く4バイトが行き先を表します。その4バイトがすべて0、つまり<b>空欄</b>です。</p>
+<p>それなのに、<code>dumpbin</code>は呼び出し先を<code>?add@@YAHHH@Z</code>と表示しています。空欄とは別に、「ここには<code>add</code>の番地を入れてほしい」というメモが残っているからです。</p>
+<pre data-log="ch01#reloc-obj" data-lines="7-11">
+RELOCATIONS #3
+                                                Symbol    Symbol
+ Offset    Type              Applied To         Index     Name
+ --------  ----------------  -----------------  --------  ------
+ 0000000F  REL32                      00000000         8  ?add@@YAHHH@Z (int __cdecl add(int,int))</pre>
+<p>このメモを<b>再配置（relocation）</b>と呼びます。次のように読みます。</p>
+<div class="table"><table>
+<tr><th>欄</th><th>値</th><th>意味</th></tr>
+<tr><td>Offset</td><td><code>0000000F</code></td><td>書き換える位置。<code>call</code>の<code>0E</code>から1バイト進んだ、空欄の先頭</td></tr>
+<tr><td>Type</td><td><code>REL32</code></td><td>書き込む値の計算方法。32ビットの相対距離</td></tr>
+<tr><td>Symbol Name</td><td><code>?add@@YAHHH@Z</code></td><td>行き先の名前</td></tr>
+</table></div>
+
+<h3>名前と定義</h3>
+<p>行き先を表す名前を<b>シンボル（symbol）</b>と呼びます。<code>?add@@YAHHH@Z</code>は、<code>int add(int, int)</code>の引数の型なども含めて符号化した名前です。C++では引数の違う同名の関数を区別する必要があるため、このような<b>名前修飾（name mangling）</b>を行います。</p>
+<p><code>main.obj</code>のシンボル表から、2行だけ抜き出します。</p>
+<pre data-log="ch01#symbols-main" data-lines="16-17">
+008 00000000 UNDEF  notype ()    External     | ?add@@YAHHH@Z (int __cdecl add(int,int))
+009 00000000 SECT3  notype ()    External     | main</pre>
+<p><code>add</code>は<code>UNDEF</code>で、「使っているが、ここには定義がない」という意味です。<code>main</code>は<code>SECT3</code>、つまり3番目の区画に定義があります。一方、<code>add.obj</code>のほうには定義があります。</p>
+<pre data-log="ch01#symbols-add" data-lines="16-16">
+008 00000000 SECT3  notype ()    External     | ?add@@YAHHH@Z (int __cdecl add(int,int))</pre>
+<p>この区画を<b>セクション（section）</b>と呼びます。コードは<code>.text$mn</code>、例外処理用の表は<code>.pdata</code>というように、性質の違うデータを分けて入れる単位です。</p>
+<p>これで、冒頭のエラーを説明できます。リンカーは<code>UNDEF</code>の<code>add</code>に対応する定義を、渡された入力の中から探しました。<code>main.obj</code>しかなかったので見つからず、LNK2019を報告したのです。</p>
+
+<h3>空欄を埋める手計算</h3>
+<p>今度は両方のオブジェクトを渡します。<code>/map</code>は、何をどの番地に置いたかをファイルに書き出すオプションです。</p>
+<pre data-log="ch01#link-ok">
+&gt; link /nologo /out:app.exe /map:app.map main.obj add.obj
+[exit code: 0]</pre>
+<pre data-log="ch01#run">
+&gt; .\app.exe
+[exit code: 42]</pre>
+<p>40＋2の結果が、終了コードとして返ってきました。マップファイルで番地を確かめます。</p>
+<pre data-log="ch01#map" data-lines="2-4">
+ 0001:00000000       main                       0000000140001000 f   main.obj
+ 0001:00000020       ?add@@YAHHH@Z              0000000140001020 f   add.obj
+ 0001:000002b0       mainCRTStartup             00000001400012b0 f   LIBCMT:exe_main.obj</pre>
+<p>3列目が、メモリー上のアドレスです。<code>main</code>は<code>140001000</code>、<code>add</code>は<code>140001020</code>（いずれも16進数）に置かれました。</p>
+<p><code>REL32</code>の空欄に入れるのは、行き先そのものではなく<b>距離</b>です。x64の<code>call</code>は、「次の命令の先頭から何バイト離れているか」で行き先を表します。計算しましょう。</p>
+<ol>
+<li>空欄の番地は、<code>main</code>の先頭に<code>0F</code>を足した<code>14000100F</code></li>
+<li>次の命令の番地は、空欄の4バイトを飛ばした<code>140001013</code></li>
+<li>距離は <code>140001020 − 140001013 = 0D</code></li>
+</ol>
+<p>x64では下位のバイトを先に置くので（リトルエンディアン）、空欄には<code>0D 00 00 00</code>が入るはずです。</p>
+<figure>
+<svg viewBox="0 0 760 160" role="img" aria-label="call命令の次の番地140001013から、addの先頭140001020までの距離が0Dバイトであることを示す図">
+  <defs><marker id="b" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="box" x="20" y="60" width="50" height="38"/><text class="mono" x="45" y="84" text-anchor="middle">E8</text>
+  <rect class="hot" x="70" y="60" width="180" height="38"/><text class="mono" x="160" y="84" text-anchor="middle">0D 00 00 00</text>
+  <rect class="box" x="250" y="60" width="180" height="38"/><text class="mono" x="340" y="84" text-anchor="middle">add rsp,28h / ret</text>
+  <rect class="box" x="430" y="60" width="110" height="38"/><text class="mono" x="485" y="84" text-anchor="middle">CC …</text>
+  <rect class="box" x="540" y="60" width="200" height="38"/><text x="640" y="84" text-anchor="middle">addの先頭</text>
+  <text class="mono" x="70" y="120" text-anchor="middle">14000100F</text><text class="mono" x="250" y="120" text-anchor="middle">140001013</text><text class="mono" x="540" y="120" text-anchor="middle">140001020</text>
+  <text class="sub" x="70" y="138" text-anchor="middle">空欄の先頭</text><text class="sub" x="250" y="138" text-anchor="middle">次の命令</text><text class="sub" x="540" y="138" text-anchor="middle">行き先</text>
+  <path class="arrow" marker-end="url(#b)" d="M250 55V32H540V55"/><text x="395" y="24" text-anchor="middle">0Dバイト</text>
+</svg>
+<figcaption>図1-2　<code>REL32</code>が表す距離（幅は実際の比率ではない）</figcaption>
+</figure>
+<p>出来上がったEXEを確かめます。</p>
+<pre data-log="ch01#disasm-exe" data-lines="7-12">
+  0000000140001000: 48 83 EC 28        sub         rsp,28h
+  0000000140001004: BA 02 00 00 00     mov         edx,2
+  0000000140001009: B9 28 00 00 00     mov         ecx,28h
+  000000014000100E: E8 0D 00 00 00     call        0000000140001020
+  0000000140001013: 48 83 C4 28        add         rsp,28h
+  0000000140001017: C3                 ret</pre>
+<p><code>E8 0D 00 00 00</code>。手計算と一致しました。前後の命令のバイト列は<code>main.obj</code>と同じで、変わったのは空欄だけです。</p>
+
+<h3>リンカーの3つの仕事</h3>
+<p>ここまでの観察から、リンカーの中心となる仕事は3つにまとめられます。</p>
+<ol>
+<li><b>シンボル解決（symbol resolution）</b>：未定義の名前と、その定義を結び付ける</li>
+<li><b>配置（layout）</b>：集めたセクションを並べ、番地を決める</li>
+<li><b>再配置の適用</b>：決まった番地を使って、空欄を埋める</li>
+</ol>
+<p>順序にも意味があります。番地が決まらなければ空欄は埋められず、何を入れるかが決まらなければ番地も決められません。minilinkもこの順に処理します。</p>
+
+<h3>リンカーが足したもの</h3>
+<p>もう1つ、見逃せない点があります。プログラムは<code>main</code>から始まってはいません。</p>
+<pre data-log="ch01#headers" data-lines="2-3">
+            12B0 entry point (00000001400012B0)
+       140000000 image base (0000000140000000 to 000000014001FFFF)</pre>
+<p>実行が始まる場所（エントリーポイント、entry point）は<code>1400012B0</code>です。先ほどのマップの3行目を見ると、これは<code>mainCRTStartup</code>で、CRTのオブジェクトにありました。この関数がCRTを初期化してから<code>main</code>を呼び、戻り値を終了コードにします。私たちは2つのオブジェクトしか渡していませんが、リンカーがCRTのライブラリから必要なものを加えたのです。</p>
+<p>実行時に必要なDLLは次のとおりです。</p>
+<pre data-log="ch01#dependents" data-lines="7-9">
+  Image has the following dependencies:
+
+    KERNEL32.dll</pre>
+<p>DLLを探して読み込むのは、リンカーではなくローダーの仕事です。リンカーは「<code>KERNEL32.dll</code>のこの関数を使う」という表をEXEに書くところまでを受け持ちます。</p>
+
+<h2>3. 実装</h2>
+<p>minilinkのコードは次章から書きます。この章で用意するのは、同じ実験を何度でも再現するための道具です。PowerShell 7以降を使います。</p>
+<h3>開発環境の準備</h3>
+<p><code>cl</code>や<code>link</code>は、パスやヘッダーの場所を環境変数で受け取ります。次のスクリプトは、Visual Studioを探して環境変数を設定します。</p>
+<p class="file">tools/DevEnv.ps1</p>
+<pre data-src="tools/DevEnv.ps1">
+#requires -Version 7
+# 現在のPowerShellに、本書で使うMSVCの環境変数を設定する。
+# 使い方:  . .\tools\DevEnv.ps1
+
+$MsvcVersion = '14.52.37025'
+
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswhere)) { throw 'vswhere.exe が見つかりません。Visual Studio 2026をインストールしてください。' }
+
+$vsPath = &amp; $vswhere -latest -version '[18.0,19.0)' -products * `
+    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsPath) { throw 'C++ツールを含むVisual Studio 2026が見つかりません。' }
+
+if ($env:VCToolsVersion -ne $MsvcVersion) {
+    # vcvars64.bat は VCPKG_ROOT をVisual Studio同梱のvcpkgへ書き換えるので、元の値を戻す。
+    $savedVcpkgRoot = $env:VCPKG_ROOT
+
+    $vars = cmd /c "`"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" -vcvars_ver=$MsvcVersion &gt;nul 2&gt;nul &amp;&amp; set"
+    if (-not $vars) { throw "ツールセット $MsvcVersion を初期化できません。" }
+    foreach ($line in $vars) {
+        if ($line -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+    }
+
+    if ($savedVcpkgRoot) { $env:VCPKG_ROOT = $savedVcpkgRoot }
+}
+
+# ツールの出力を本文と同じ英語にそろえる（英語の言語パックがない場合は変わらない）。
+$env:VSLANG = '1033'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)</pre>
+<p>ツールセットの版を固定しているのは、番地やサイズが版によって変わるためです。別の版でも仕組みは同じですが、本文と数値が違うことがあります。</p>
+<h3>記録を残す</h3>
+<p>次のスクリプトは、章のサンプルをコンパイルして観察し、結果を<code>docs/検証ログ</code>に残します。終了コードが期待と違えば失敗と報告します。</p>
+<p class="file">tools/verify.ps1</p>
+<pre data-src="tools/verify.ps1">
+#requires -Version 7
+# 章の動作確認を実行し、結果を docs/検証ログ/chNN.txt に残す。
+# 使い方:  .\tools\verify.ps1 -Chapter 1
+param([Parameter(Mandatory)][int]$Chapter)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\DevEnv.ps1"
+
+$name = 'ch{0:d2}' -f $Chapter
+$source = "$root\samples\$name"
+$work = "$root\build\samples\$name"
+if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+New-Item -ItemType Directory -Force $work, "$root\docs\検証ログ" | Out-Null
+Copy-Item "$source\*" $work -Recurse
+
+$log = [Collections.Generic.List[string]]::new()
+$failures = 0
+
+# コマンドを1つ実行し、出力と終了コードを記録する。リポジトリーまでの絶対パスは取り除く。
+# 終了コードが期待と違えば失敗とする。
+function Step([string]$Name, [string]$Command, [int]$Expect = 0) {
+    $global:LASTEXITCODE = 0
+    $output = Invoke-Expression "$Command 2&gt;&amp;1" | ForEach-Object { "$_".TrimEnd().Replace("$root\", '', 'OrdinalIgnoreCase') }
+    $code = $LASTEXITCODE
+    $ok = $code -eq $Expect
+    if (-not $ok) { $script:failures++ }
+
+    $log.Add("### $Name")
+    $log.Add("&gt; $Command")
+    foreach ($line in $output) { $log.Add($line) }
+    $log.Add("[exit code: $code]")
+    $log.Add('')
+    Write-Host ('{0} {1} (exit {2}, expected {3})' -f ($ok ? 'OK  ' : 'FAIL'), $Name, $code, $Expect)
+}
+
+Push-Location $work
+try { . "$source\verify.ps1" } finally { Pop-Location }
+
+$text = ($log -join "`n") -replace "`r", ''
+[IO.File]::WriteAllText("$root\docs\検証ログ\$name.txt", $text)
+if ($failures) { Write-Host "$failures 件が期待と異なります。"; exit 1 }
+exit 0</pre>
+<p>実行する内容は、章ごとのファイルに書きます。</p>
+<p class="file">samples/ch01/verify.ps1</p>
+<pre data-src="samples/ch01/verify.ps1">
+# 第1章の動作確認。tools/verify.ps1 から呼ばれる。
+Step 'compile'      'cl /nologo /c main.cpp add.cpp'
+Step 'link-fail'    'link /nologo main.obj' -Expect 1120
+Step 'disasm-obj'   'dumpbin /nologo /disasm main.obj'
+Step 'reloc-obj'    'dumpbin /nologo /relocations main.obj'
+Step 'symbols-main' 'dumpbin /nologo /symbols main.obj'
+Step 'symbols-add'  'dumpbin /nologo /symbols add.obj'
+Step 'link-ok'      'link /nologo /out:app.exe /map:app.map main.obj add.obj'
+Step 'run'          '.\app.exe' -Expect 42
+Step 'map'          'Select-String app.map -Pattern "add@@|  main  | mainCRTStartup " | % Line'
+Step 'disasm-exe'   'dumpbin /nologo /disasm /range:0x140001000,0x140001034 app.exe'
+Step 'headers'      'dumpbin /nologo /headers app.exe | Select-String "entry point|image base" | % Line'
+Step 'dependents'   'dumpbin /nologo /dependents app.exe'
+Step 'duplicate'    'Copy-Item add.obj add2.obj; link /nologo main.obj add.obj add2.obj' -Expect 1169</pre>
+
+<h2>4. 単体テスト</h2>
+<p>この章には、テストの対象になるC++のコードがありません。代わりに、<code>verify.ps1</code>の<code>-Expect</code>が期待する終了コードを確認します。失敗するはずのリンクが<b>失敗すること</b>も確かめている点に注目してください。GoogleTestは次章で導入します。</p>
+
+<h2>5. 動作確認</h2>
+<p>リポジトリーの先頭のフォルダーで実行します。</p>
+<pre>.\tools\verify.ps1 -Chapter 1</pre>
+<p>すべての行が<code>OK</code>になれば成功です。対話的に試す場合は、次のように環境を設定してから、記録にあるコマンドを1つずつ実行します。</p>
+<pre>. .\tools\DevEnv.ps1
+cd build\samples\ch01
+dumpbin /disasm main.obj</pre>
+<p>確かめるのは次の3点です。</p>
+<ul>
+<li><code>main.obj</code>の<code>call</code>の直後が<code>00 00 00 00</code>になっている</li>
+<li>再配置のオフセットが、その位置を指している</li>
+<li>EXEで埋められた値が、マップファイルの番地から計算した距離と一致する</li>
+</ul>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+<p>この章で見た挙動は、すべて<code>link.exe</code> 14.52での観察結果です。一方、<code>.obj</code>の形式や<code>REL32</code>の意味は、Microsoftの「PE Format」に書かれた仕様です。本書では、この2つを区別して書きます。</p>
+<p>LLVMのリンカーLLDは、Windows用の<code>lld-link</code>を提供しています。形式が仕様として共通なので、<code>cl</code>が作った<code>.obj</code>を処理できます。minilinkも同じ形式を読むため、部分ごとに<code>link.exe</code>の結果と見比べながら作れます。</p>
+
+<h2>7. まとめと練習問題</h2>
+<ul>
+<li>コンパイラーは1ファイルずつ処理し、分からない番地を空欄にして、再配置というメモを残す</li>
+<li>リンカーは、シンボルを解決し、配置を決め、空欄を埋める</li>
+<li>LNK2019は、未定義のシンボルに対応する定義が、入力のどこにもなかったという報告である</li>
+<li>DLLを読み込むのはローダー、<code>main</code>を呼ぶのはCRTである</li>
+</ul>
+<ol>
+<li><code>add</code>が<code>140001040</code>に置かれたとします。<code>call</code>の空欄に入る4バイトを求めてください。</li>
+<li><code>add.cpp</code>の引数を<code>long</code>に変え、<code>main.cpp</code>は変えずにリンクすると、どうなるでしょうか。予想してから試してください。</li>
+<li><code>add.obj</code>をコピーした<code>add2.obj</code>も一緒に渡すと、LNK2005になります。この誤りは、3つの仕事のうちどの段階で見つかりますか。</li>
+<li><code>main</code>が<code>add</code>より後ろに置かれた場合、距離は負になります。<code>add</code>が<code>140001000</code>、空欄が<code>14000102F</code>にあるとき、入る4バイトを求めてください。</li>
+</ol>
+<p>解答は<a href="appG.html#ch01">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COFF Relocations (Object Only)」と「COFF Symbol Table」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2019">Linker Tools Error LNK2019</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/dumpbin-reference">DUMPBIN Reference</a>（Microsoft）</li>
+<li><a href="https://lld.llvm.org/windows_support.html">Windows support</a>（LLD）</li>
+</ul>
+<footer><a href="index.html">目次</a> ／ <a href="ch02.html">第2章 開発環境とプロジェクトの土台 →</a></footer>
+</body>
+</html>

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録C dumpbin 早見表 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="appB.html">← 付録B</a> ／ <a href="index.html">目次</a> ／ <a href="appD.html">付録D →</a></nav>
+<p class="part">付録</p>
+<h1>付録C <code>dumpbin</code> 早見表</h1>
+
+<p>調べたいことから、使うオプションを引く表です。どれも「開発者用PowerShell」で実行します。</p>
+
+<div class="table"><table>
+<tr><th>調べたいこと</th><th>コマンド</th><th>関連する章</th></tr>
+<tr><td>ヘッダーと、すべてのセクションの属性</td><td><code>dumpbin /headers a.obj</code></td><td>第4章、<a href="ch08.html">第8章</a></td></tr>
+<tr><td>セクションの一覧だけ</td><td><code>dumpbin /summary a.exe</code></td><td>第4章</td></tr>
+<tr><td>シンボル表</td><td><code>dumpbin /symbols a.obj</code></td><td>第5章</td></tr>
+<tr><td>再配置</td><td><code>dumpbin /relocations a.obj</code></td><td>第6章</td></tr>
+<tr><td>ベース再配置（EXEとDLL）</td><td><code>dumpbin /relocations a.exe</code></td><td>第31章</td></tr>
+<tr><td>機械語</td><td><code>dumpbin /disasm a.exe</code></td><td>第6章</td></tr>
+<tr><td>あるセクションの中身を、1バイトずつ</td><td><code>dumpbin /section:.data /rawdata:bytes a.obj</code></td><td>第9章</td></tr>
+<tr><td>あるセクションの中身を、番地の大きさで</td><td><code>dumpbin /section:.data /rawdata:8 a.exe</code></td><td>第11章</td></tr>
+<tr><td><code>.drectve</code>の指令</td><td><code>dumpbin /directives a.obj</code></td><td>第23章</td></tr>
+<tr><td>ライブラリのメンバー</td><td><code>dumpbin /archivemembers a.lib</code></td><td>第19章</td></tr>
+<tr><td>ライブラリの索引</td><td><code>dumpbin /linkermember:2 a.lib</code></td><td>第19章</td></tr>
+<tr><td>インポート</td><td><code>dumpbin /imports a.exe</code></td><td>第22章</td></tr>
+<tr><td>エクスポート</td><td><code>dumpbin /exports a.dll</code></td><td>第32章</td></tr>
+<tr><td>ロード構成</td><td><code>dumpbin /loadconfig a.exe</code></td><td>第25章</td></tr>
+<tr><td>TLS</td><td><code>dumpbin /tls a.exe</code></td><td>第28章</td></tr>
+<tr><td>関数の範囲の表</td><td><code>dumpbin /pdata a.exe</code></td><td>第29章</td></tr>
+<tr><td>アンワインド情報</td><td><code>dumpbin /unwindinfo a.exe</code></td><td>第29章</td></tr>
+<tr><td>PDBの名前とGUID</td><td><code>dumpbin /headers a.exe</code>の「Debug Directories」</td><td>第41章</td></tr>
+</table></div>
+
+<p><code>/nologo</code>を付けると、著作権表示が消えます。<code>/out:ファイル</code>で、結果をファイルに書けます。</p>
+
+<p><code>.obj</code>、<code>.lib</code>、<code>.exe</code>、<code>.dll</code>のどれにも使えます。PDBの中身は読めないので、LLVMの<code>llvm-pdbutil</code>を使います。</p>
+
+<div class="table"><table>
+<tr><th>調べたいこと</th><th>コマンド</th><th>関連する章</th></tr>
+<tr><td>PDBの概要</td><td><code>llvm-pdbutil dump -summary a.pdb</code></td><td>第42章</td></tr>
+<tr><td>ストリームの一覧</td><td><code>llvm-pdbutil dump -streams a.pdb</code></td><td>第42章</td></tr>
+<tr><td>公開シンボル</td><td><code>llvm-pdbutil dump -publics a.pdb</code></td><td>第42章</td></tr>
+<tr><td>モジュールの中のシンボル</td><td><code>llvm-pdbutil dump -symbols -modi=0 a.pdb</code></td><td>第43章</td></tr>
+<tr><td>行番号</td><td><code>llvm-pdbutil dump -l -modi=0 a.pdb</code></td><td>第43章</td></tr>
+</table></div>
+
+<h2>参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/dumpbin-options">DUMPBIN Options</a>（Microsoft Learn）</li>
+</ul>
+
+<footer><a href="appB.html">← 付録B</a> ／ <a href="index.html">目次</a> ／ <a href="appD.html">付録D →</a></footer>
+</body>
+</html>

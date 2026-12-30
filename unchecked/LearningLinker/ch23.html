@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第23章 .drectve と既定のライブラリ - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch22.html">← 第22章</a> ／ <a href="index.html">目次</a> ／ <a href="ch24.html">第24章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第23章 <code>.drectve</code> と既定のライブラリ</h1>
+
+<p>第6部では、本物のCRT（Cランタイム）を使うプログラムをリンクします。最初の目標は、最も短いプログラムです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch23/ret42.cpp</p>
+<pre data-src="samples/ch23/ret42.cpp">
+int main() {
+    return 42;
+}</pre>
+
+<p>今までと違い、<code>/Zl</code>や<code>/GS-</code>を付けずに、普通にコンパイルします。<code>/MD</code>は、CRTのDLL版を使うオプションです。</p>
+
+<pre data-log="ch23-before#link">
+&gt; minilink ret42.obj
+minilink: error ML3001: entry point 'mainCRTStartup' is not defined
+[exit code: 1]</pre>
+
+<p><code>mainCRTStartup</code>という関数は書いていません。なぜ必要なのでしょうか。<code>link.exe</code>は、<code>ret42.obj</code>だけを渡しても成功します。どこからCRTを見つけてくるのでしょうか。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3><code>main</code>は最初に実行されない</h3>
+
+<p><code>main</code>が始まる前に、<code>printf</code>の準備やグローバル変数の初期化などが必要です。これらを行うのがCRTの<code>mainCRTStartup</code>で、準備を終えてから<code>main</code>を呼びます。Windowsが最初に実行するのは、こちらです。</p>
+
+<div class="table"><table>
+<tr><th>書いた関数</th><th>エントリーポイント</th><th>サブシステム</th></tr>
+<tr><td><code>main</code></td><td><code>mainCRTStartup</code></td><td>CONSOLE</td></tr>
+<tr><td><code>wmain</code></td><td><code>wmainCRTStartup</code></td><td>CONSOLE</td></tr>
+<tr><td><code>WinMain</code></td><td><code>WinMainCRTStartup</code></td><td>WINDOWS</td></tr>
+<tr><td><code>wWinMain</code></td><td><code>wWinMainCRTStartup</code></td><td>WINDOWS</td></tr>
+</table></div>
+
+<p>リンカーは、どの関数が定義されているかを見て、エントリーポイントとサブシステムを決めます。</p>
+
+<h3>オブジェクトに埋め込まれた指示</h3>
+
+<p><code>ret42.obj</code>には、<code>.drectve</code>という名前のセクションがあります。</p>
+
+<pre data-log="ch23#directives">
+&gt; (dumpbin /nologo /directives ret42.obj) -match "^ +/"
+   /DEFAULTLIB:MSVCRT
+   /DEFAULTLIB:OLDNAMES
+[exit code: 0]</pre>
+
+<p>中身は、リンカーへのオプションを書いた文字列です。<code>/MD</code>を付けると、コンパイラーが「<code>MSVCRT.lib</code>を使え」と書き込みます。<code>/MT</code>なら<code>LIBCMT</code>になります。ソースの<code>#pragma comment(lib, "...")</code>も、同じ仕組みです。</p>
+
+<p>これを<b>既定のライブラリ（default library）</b>と呼びます。コマンドラインのライブラリより後に探します。拡張子がなければ<code>.lib</code>を補います。</p>
+
+<h3>ライブラリを探すフォルダー</h3>
+
+<p><code>MSVCRT.lib</code>がどのフォルダーにあるかは、書かれていません。次の順に探します。</p>
+
+<ol>
+<li>現在のフォルダー</li>
+<li><code>/LIBPATH</code>で指定したフォルダー</li>
+<li>環境変数<code>LIB</code>のフォルダー</li>
+</ol>
+
+<p>「開発者コマンドプロンプト」が設定しているのは、この<code>LIB</code>です。</p>
+
+<h2>3. 実装</h2>
+
+<h3>指示を読む</h3>
+
+<p>コマンドラインの引数の区切り方と、<code>.drectve</code>の区切り方は同じです。応答ファイル用に作った処理を、共用できる場所へ移します。</p>
+
+<p class="file">src/minilink_core/text.h</p>
+<pre data-src="src/minilink_core/text.h">
+#pragma once
+
+#include &lt;algorithm&gt;
+#include &lt;optional&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+inline char to_upper_ascii(char c) {
+    return c &gt;= 'a' &amp;&amp; c &lt;= 'z' ? static_cast&lt;char&gt;(c - 'a' + 'A') : c;
+}
+
+// 英字の大文字と小文字を区別せずに比べる。
+inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, {}, to_upper_ascii, to_upper_ascii);
+}
+
+// 空白で区切って引数に分ける。" で囲んだ部分の空白は残す。" が閉じていなければ値を返さない。
+std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text);
+
+// "/NAME:value" を分けたもの。
+struct OptionText {
+    std::string_view name;
+    std::string_view value;  // : がなければ空
+};
+OptionText split_option(std::string_view arg);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/text.cpp</p>
+<pre data-src="src/minilink_core/text.cpp">
+#include "minilink_core/text.h"
+
+#include &lt;utility&gt;
+
+namespace minilink {
+namespace {
+
+// NULも区切りとみなす。オブジェクトに埋め込まれた文字列の末尾にあることがある。
+bool is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0';
+}
+
+}  // namespace
+
+std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text) {
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);  // UTF-8の印
+    std::vector&lt;std::string&gt; args;
+    std::string current;
+    bool in_token = false;
+    bool in_quote = false;
+    for (const char c : text) {
+        if (c == '"') {
+            in_quote = !in_quote;
+            in_token = true;
+        } else if (is_space(c) &amp;&amp; !in_quote) {
+            if (in_token) args.push_back(std::exchange(current, {}));
+            in_token = false;
+        } else {
+            current.push_back(c);
+            in_token = true;
+        }
+    }
+    if (in_quote) return std::nullopt;
+    if (in_token) args.push_back(std::move(current));
+    return args;
+}
+
+OptionText split_option(std::string_view arg) {
+    arg.remove_prefix(arg.starts_with("--") ? 2 : 1);
+    const std::size_t colon = arg.find(':');
+    if (colon == std::string_view::npos) return {.name = arg};
+    return {.name = arg.substr(0, colon), .value = arg.substr(colon + 1)};
+}
+
+}  // namespace minilink</pre>
+
+<p><code>/utf-8</code>を付けると、<code>.drectve</code>の先頭にUTF-8の印（BOM）が付くので、読み飛ばしています。</p>
+
+<p class="file">src/minilink_core/directive.h</p>
+<pre data-src="src/minilink_core/directive.h">
+#pragma once
+
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// コマンドラインにも、オブジェクトの .drectve セクションにも書ける指示。
+struct Directives {
+    std::vector&lt;std::string&gt; default_libraries;     // /DEFAULTLIB
+    std::vector&lt;std::string&gt; no_default_libraries;  // /NODEFAULTLIB:name
+    bool no_default_library = false;                // /NODEFAULTLIB
+};
+
+// 1つの指示を解釈し、directives に加える。知らない指示なら false を返す。
+bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp; diagnostics);
+
+struct ObjectDirectives {
+    Directives directives;
+    std::vector&lt;std::string&gt; unknown;  // 対応していない指示
+};
+
+// オブジェクトに埋め込まれた指示を読む。
+ObjectDirectives read_directives(const ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+
+// ライブラリの名前をそろえる。拡張子がなければ .lib を付ける。
+std::string library_name(std::string_view name);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/directive.cpp</p>
+<pre data-src="src/minilink_core/directive.cpp">
+#include "minilink_core/directive.h"
+
+#include &lt;format&gt;
+
+#include "minilink_core/text.h"
+
+namespace minilink {
+
+bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp; diagnostics) {
+    const auto [name, value] = split_option(arg);
+    auto require_value = [&amp;](std::string_view what) {
+        if (!value.empty()) return true;
+        diagnostics.error(DiagCode::MissingOptionValue,
+                          std::format("option '{}' requires {}", arg, what));
+        return false;
+    };
+    if (equals_ignore_case(name, "DEFAULTLIB")) {
+        if (require_value("a library name")) {
+            directives.default_libraries.push_back(library_name(value));
+        }
+    } else if (equals_ignore_case(name, "NODEFAULTLIB")) {
+        if (value.empty()) {
+            directives.no_default_library = true;
+        } else {
+            directives.no_default_libraries.push_back(library_name(value));
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+ObjectDirectives read_directives(const ObjectFile&amp; object, Diagnostics&amp; diagnostics) {
+    ObjectDirectives result;
+    for (const Section&amp; section : object.sections) {
+        if (section.name != ".drectve") continue;
+        const std::string_view text(reinterpret_cast&lt;const char*&gt;(section.data.data()),
+                                    section.data.size());
+        const auto args = split_arguments(text);
+        if (!args) {
+            diagnostics.error(
+                DiagCode::MalformedObject,
+                std::format("{}: missing closing quote in section .drectve", object.path));
+            continue;
+        }
+        for (const std::string&amp; arg : *args) {
+            const bool is_option = arg.starts_with('/') || arg.starts_with('-');
+            if (!is_option || !parse_directive(arg, result.directives, diagnostics)) {
+                result.unknown.push_back(arg);
+            }
+        }
+    }
+    return result;
+}
+
+std::string library_name(std::string_view name) {
+    const std::size_t slash = name.find_last_of("/\\");
+    const std::string_view file = slash == std::string_view::npos ? name : name.substr(slash + 1);
+    return std::string(name) + (file.contains('.') ? "" : ".lib");
+}
+
+}  // namespace minilink</pre>
+
+<p>コマンドラインとオブジェクトの両方に書ける指示を、<code>Directives</code>にまとめました。片方にしか書けないもの（<code>/OUT</code>など）は、今までどおり<code>Options</code>に置きます。</p>
+
+<p>オブジェクトの中に知らない指示があったら、エラーではなく<b>警告</b>にします。コマンドラインの間違いは利用者が直せますが、ライブラリの中の指示は直せないからです。黙って無視すると、動かない原因が分からなくなるので、必ず知らせます。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -1,32 +1,30 @@
+ #pragma once
+ 
+ #include &lt;cstdint&gt;
++#include &lt;optional&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+-#include &lt;string_view&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/directive.h"
+ #include "minilink_core/file_system.h"
+ #include "minilink_core/pe.h"
+ 
+ namespace minilink {
+ 
+ struct Options {
+-    std::vector&lt;std::string&gt; inputs;  // 指定された順
+-    std::string output;               // /OUT。指定がなければ、最初の入力の名前から決める
+-    std::string entry;                // /ENTRY。指定がなければ、サブシステムから決める
+-    std::uint16_t subsystem = pe::kSubsystemConsole;  // /SUBSYSTEM
+-    bool verbose = false;                             // /VERBOSE
+-    bool show_help = false;                           // /HELP または /?
+-    bool dump = false;                                // /DUMP または --dump
++    std::vector&lt;std::string&gt; inputs;           // 指定された順
++    std::string output;                        // /OUT。指定がなければ、最初の入力の名前から決める
++    std::string entry;                         // /ENTRY。空なら、リンクするときに決める
++    std::optional&lt;std::uint16_t&gt; subsystem;    // /SUBSYSTEM。同上
++    std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
++    Directives directives;                     // オブジェクトにも書ける指示
++    bool verbose = false;                      // /VERBOSE
++    bool show_help = false;                    // /HELP または /?
++    bool dump = false;                         // /DUMP または --dump
+ };
+ 
+-// 応答ファイルの中身を引数に分ける。空白で区切り、" で囲んだ部分の空白は残す。
+-// path は診断のメッセージに使う。
+-std::vector&lt;std::string&gt; split_response_file(std::string_view text, const std::string&amp; path,
+-                                             Diagnostics&amp; diagnostics);
+-
+ // 引数を解釈する。誤りがあっても最後まで調べ、すべて diagnostics に加える。
+ Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+                            Diagnostics&amp; diagnostics);</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -9,10 +9,6 @@
+ namespace minilink {
+ namespace {
+ 
+-bool is_space(char c) {
+-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+-}
+-
+ void parse_subsystem(const std::string&amp; arg, std::string_view value, Options&amp; options,
+                      Diagnostics&amp; diagnostics) {
+     if (equals_ignore_case(value, "CONSOLE")) {
+@@ -37,20 +33,21 @@ void set_defaults(Options&amp; options) {
+     if (options.output.empty() &amp;&amp; !options.inputs.empty()) {
+         options.output = std::string(stem(options.inputs.front())) + ".exe";
+     }
+-    if (options.entry.empty()) {
+-        options.entry =
+-            options.subsystem == pe::kSubsystemWindows ? "WinMainCRTStartup" : "mainCRTStartup";
+-    }
+ }
+ 
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
++    if (parse_directive(arg, options.directives, diagnostics)) return;
++    const auto [name, value] = split_option(arg);
+     const std::string_view body = std::string_view(arg).substr(arg.starts_with("--") ? 2 : 1);
+-    const std::size_t colon = body.find(':');
+-    const std::string_view name = body.substr(0, colon);
+-    const std::string_view value =
+-        colon == std::string_view::npos ? std::string_view{} : body.substr(colon + 1);
+ 
+-    if (equals_ignore_case(name, "OUT")) {
++    if (equals_ignore_case(name, "LIBPATH")) {
++        if (value.empty()) {
++            diagnostics.error(DiagCode::MissingOptionValue,
++                              std::format("option '{}' requires a folder name", arg));
++            return;
++        }
++        options.library_folders.emplace_back(value);
++    } else if (equals_ignore_case(name, "OUT")) {
+         if (value.empty()) {
+             diagnostics.error(DiagCode::MissingOptionValue,
+                               std::format("option '{}' requires a file name", arg));
+@@ -98,40 +95,17 @@ std::vector&lt;std::string&gt; read_response_file(const std::string&amp; path, FileSystem&amp;
+                           std::format("response file '{}' is UTF-16; save it as UTF-8", path));
+         return {};
+     }
+-    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+-    return split_response_file(text, path, diagnostics);
+-}
+-
+-}  // namespace
+-
+-std::vector&lt;std::string&gt; split_response_file(std::string_view text, const std::string&amp; path,
+-                                             Diagnostics&amp; diagnostics) {
+-    std::vector&lt;std::string&gt; args;
+-    std::string current;
+-    bool in_token = false;
+-    bool in_quote = false;
+-
+-    for (const char c : text) {
+-        if (c == '"') {
+-            in_quote = !in_quote;
+-            in_token = true;
+-        } else if (is_space(c) &amp;&amp; !in_quote) {
+-            if (in_token) args.push_back(std::exchange(current, {}));
+-            in_token = false;
+-        } else {
+-            current.push_back(c);
+-            in_token = true;
+-        }
+-    }
+-    if (in_quote) {
++    auto args = split_arguments(text);
++    if (!args) {
+         diagnostics.error(DiagCode::UnterminatedQuote,
+                           std::format("missing closing quote in response file '{}'", path));
+-        return args;
++        return {};
+     }
+-    if (in_token) args.push_back(std::move(current));
+-    return args;
++    return std::move(*args);
+ }
+ 
++}  // namespace
++
+ Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+                            Diagnostics&amp; diagnostics) {
+     Options options;</pre>
+
+<h3>ライブラリを探す</h3>
+
+<p class="file">src/minilink_core/library_path.h</p>
+<pre data-src="src/minilink_core/library_path.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;expected&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/file_system.h"
+
+namespace minilink {
+
+struct FoundFile {
+    std::string path;
+    std::vector&lt;std::byte&gt; bytes;
+};
+
+// name をそのまま開き、なければ folders の中を順に探す。
+// name にフォルダーが書いてあれば、folders は探さない。
+std::expected&lt;FoundFile, FileError&gt; find_file(FileSystem&amp; files,
+                                              std::span&lt;const std::string&gt; folders,
+                                              const std::string&amp; name);
+
+// 環境変数 LIB の値を、フォルダーの一覧にする。
+std::vector&lt;std::string&gt; split_folders(std::string_view text);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/library_path.cpp</p>
+<pre data-src="src/minilink_core/library_path.cpp">
+#include "minilink_core/library_path.h"
+
+#include &lt;ranges&gt;
+#include &lt;utility&gt;
+
+namespace minilink {
+
+std::expected&lt;FoundFile, FileError&gt; find_file(FileSystem&amp; files,
+                                              std::span&lt;const std::string&gt; folders,
+                                              const std::string&amp; name) {
+    auto bytes = files.read(name);
+    if (bytes) return FoundFile{name, std::move(*bytes)};
+    const FileError error = bytes.error();
+    if (error != FileError::NotFound || name.find_first_of("/\\:") != std::string::npos) {
+        return std::unexpected(error);
+    }
+    for (const std::string&amp; folder : folders) {
+        std::string path = folder + (folder.ends_with('\\') ? "" : "\\") + name;
+        bytes = files.read(path);
+        if (bytes) return FoundFile{std::move(path), std::move(*bytes)};
+        if (bytes.error() != FileError::NotFound) return std::unexpected(bytes.error());
+    }
+    return std::unexpected(FileError::NotFound);
+}
+
+std::vector&lt;std::string&gt; split_folders(std::string_view text) {
+    std::vector&lt;std::string&gt; folders;
+    for (const auto part : text | std::views::split(';')) {
+        if (!part.empty()) folders.emplace_back(std::string_view(part));
+    }
+    return folders;
+}
+
+}  // namespace minilink</pre>
+
+<p>環境変数を読むのはOSに依存する処理なので、<code>main.cpp</code>に置き、<code>minilink_core</code>には値だけを渡します。こうしておくと、テストが実行環境に左右されません。</p>
+
+<p class="file">src/minilink/main.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink/main.cpp">
+@@ -22,6 +22,13 @@ std::string to_utf8(const wchar_t* text) {
+     return std::string(utf8.begin(), utf8.end());
+ }
+ 
++// 環境変数の値。なければ空にする。
++std::string environment_variable(const wchar_t* name) {
++    std::wstring value(32767, L'\0');  // 環境変数の長さの上限
++    value.resize(GetEnvironmentVariableW(name, value.data(), static_cast&lt;DWORD&gt;(value.size())));
++    return to_utf8(value.c_str());
++}
++
+ // Windowsの機能を使うので、minilink_core ではなくこちらに置く。
+ std::string demangle(const std::string&amp; name) {
+     char buffer[4096];
+@@ -40,7 +47,8 @@ int wmain(int argc, wchar_t** argv) {
+         for (int i = 1; i &lt; argc; ++i) args.push_back(to_utf8(argv[i]));
+ 
+         minilink::DiskFileSystem files;
+-        const minilink::RunResult result = minilink::run(args, files, demangle);
++        const minilink::RunResult result = minilink::run(
++            args, files, {.demangler = demangle, .library_folders = environment_variable(L"LIB")});
+         std::print(stdout, "{}", result.output);
+         std::print(stderr, "{}", result.errors);
+         return result.exit_code;</pre>
+
+<p class="file">src/minilink_core/driver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.h">
+@@ -14,8 +14,13 @@ struct RunResult {
+     std::string errors;  // 標準エラー出力へ書く内容
+ };
+ 
++// 実行環境から受け取るもの。
++struct Environment {
++    Demangler demangler;          // 診断に書く名前を、読める形に戻す
++    std::string library_folders;  // 環境変数 LIB の値。; で区切る
++};
++
+ // minilinkの処理全体。args にプログラム名は含めない。
+-// demangler は、診断に書く名前を読める形に戻す。
+-RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler demangler = {});
++RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment environment = {});
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -12,6 +12,7 @@
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/dump.h"
+ #include "minilink_core/file_kind.h"
++#include "minilink_core/library_path.h"
+ #include "minilink_core/linker.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/resolver.h"
+@@ -23,7 +24,11 @@ constexpr const char* kHelp =
+     "usage: minilink [options] files... [@response-file]\n"
+     "  /OUT:file         output file name\n"
+     "  /ENTRY:function   where execution starts\n"
+-    "  /SUBSYSTEM:name   CONSOLE (default) or WINDOWS\n"
++    "  /SUBSYSTEM:name   CONSOLE or WINDOWS\n"
++    "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
++    "  /DEFAULTLIB:name  search this library after the others\n"
++    "  /NODEFAULTLIB[:name]\n"
++    "                    ignore default libraries\n"
+     "  /DUMP             print the contents of object files\n"
+     "  /VERBOSE          show which library members are loaded and why\n"
+     "  /NOLOGO           accepted for compatibility\n"
+@@ -39,18 +44,18 @@ std::string load_inputs(const Options&amp; options, FileSystem&amp; files, Resolver&amp; res
+         dump += text;
+     };
+     for (const std::string&amp; path : options.inputs) {
+-        auto bytes = files.read(path);
+-        if (!bytes) {
++        auto file = find_file(files, options.library_folders, path);
++        if (!file) {
+             diagnostics.error(DiagCode::CannotReadFile,
+-                              std::format("cannot read '{}': {}", path, describe(bytes.error())));
++                              std::format("cannot read '{}': {}", path, describe(file.error())));
+             continue;
+         }
+-        if (identify_file(*bytes) == FileKind::Archive) {
+-            if (auto archive = parse_archive(path, std::move(*bytes), diagnostics)) {
++        if (identify_file(file-&gt;bytes) == FileKind::Archive) {
++            if (auto archive = parse_archive(path, std::move(file-&gt;bytes), diagnostics)) {
+                 if (options.dump) add_dump(dump_archive(*archive));
+                 resolver.add_archive(std::move(*archive));
+             }
+-        } else if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
++        } else if (auto object = parse_object(path, std::move(file-&gt;bytes), diagnostics)) {
+             if (options.dump) {
+                 add_dump(dump_object(*object));
+             } else {
+@@ -71,14 +76,15 @@ RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+ 
+ }  // namespace
+ 
+-RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler demangler) {
++RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment environment) {
+     Diagnostics diagnostics;
+-    diagnostics.set_demangler(std::move(demangler));
+-    const Options options = parse_command_line(args, files, diagnostics);
++    diagnostics.set_demangler(std::move(environment.demangler));
++    Options options = parse_command_line(args, files, diagnostics);
++    options.library_folders.append_range(split_folders(environment.library_folders));
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+     diagnostics.set_verbose(options.verbose);
+-    Resolver resolver(diagnostics);
++    Resolver resolver(options, files, diagnostics);
+     std::string dump = load_inputs(options, files, resolver, diagnostics);
+     if (options.dump) return finish(std::move(dump), diagnostics);
+ </pre>
+
+<h3>エントリーポイントを決める</h3>
+
+<p class="file">src/minilink_core/entry_point.h</p>
+<pre data-src="src/minilink_core/entry_point.h">
+#pragma once
+
+#include &lt;cstdint&gt;
+#include &lt;optional&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/command_line.h"
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+struct EntryPoint {
+    std::string name;  // 最初に実行する関数
+    std::uint16_t subsystem;
+};
+
+// /ENTRY と /SUBSYSTEM のうち、指定されていないものを決める。
+// main や WinMain のどれが定義されているかで判断する。決められなければ値を返さない。
+std::optional&lt;EntryPoint&gt; choose_entry_point(const Options&amp; options, const SymbolTable&amp; symbols,
+                                             Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/entry_point.cpp</p>
+<pre data-src="src/minilink_core/entry_point.cpp">
+#include "minilink_core/entry_point.h"
+
+#include "minilink_core/pe.h"
+
+namespace minilink {
+namespace {
+
+struct Candidate {
+    const char* function;  // 利用者が書く関数
+    const char* startup;   // それを呼び出す、CRTの関数
+    std::uint16_t subsystem;
+};
+
+constexpr Candidate kCandidates[] = {
+    {"main", "mainCRTStartup", pe::kSubsystemConsole},
+    {"wmain", "wmainCRTStartup", pe::kSubsystemConsole},
+    {"WinMain", "WinMainCRTStartup", pe::kSubsystemWindows},
+    {"wWinMain", "wWinMainCRTStartup", pe::kSubsystemWindows},
+};
+
+}  // namespace
+
+std::optional&lt;EntryPoint&gt; choose_entry_point(const Options&amp; options, const SymbolTable&amp; symbols,
+                                             Diagnostics&amp; diagnostics) {
+    if (!options.entry.empty()) {
+        return EntryPoint{options.entry, options.subsystem.value_or(pe::kSubsystemConsole)};
+    }
+    const Candidate* fallback = nullptr;
+    for (const Candidate&amp; candidate : kCandidates) {
+        if (options.subsystem &amp;&amp; *options.subsystem != candidate.subsystem) continue;
+        if (symbols.find(candidate.function) || symbols.find(candidate.startup)) {
+            return EntryPoint{candidate.startup, candidate.subsystem};
+        }
+        if (!fallback) fallback = &amp;candidate;
+    }
+    // サブシステムが分かれば、main はライブラリの中にあるとみなす。
+    if (options.subsystem) return EntryPoint{fallback-&gt;startup, fallback-&gt;subsystem};
+    diagnostics.error(DiagCode::InvalidEntryPoint,
+                      "cannot choose an entry point; define main or WinMain, or specify "
+                      "/ENTRY or /SUBSYSTEM");
+    return std::nullopt;
+}
+
+}  // namespace minilink</pre>
+
+<p><code>/SUBSYSTEM</code>があって<code>main</code>が見つからないときは、<code>main</code>がライブラリの中にあるとみなします。第23章の時点では意味が分かりにくいですが、GoogleTestの<code>gtest_main.lib</code>がこの形です。</p>
+
+<h3>取り込みの途中で増えるライブラリ</h3>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -3,12 +3,16 @@
+ #include &lt;cstddef&gt;
+ #include &lt;deque&gt;
+ #include &lt;memory&gt;
++#include &lt;set&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/archive.h"
++#include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/directive.h"
++#include "minilink_core/file_system.h"
+ #include "minilink_core/import.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/symbol_table.h"
+@@ -18,7 +22,9 @@ namespace minilink {
+ // 入力を集め、未定義のシンボルがなくなるまで、ライブラリからメンバーを取り込む。
+ class Resolver {
+ public:
+-    explicit Resolver(Diagnostics&amp; diagnostics) : diagnostics_(diagnostics) {}
++    // options と files は、Resolver より長く残しておく。
++    Resolver(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagnostics)
++        : options_(options), files_(files), diagnostics_(diagnostics) {}
+ 
+     // コマンドラインに書かれた順に加える。
+     void add_object(std::unique_ptr&lt;ObjectFile&gt; object);
+@@ -26,7 +32,11 @@ public:
+     // 短縮インポートを加える。first_library は、それが入っていたライブラリの番号。
+     void add_import(const std::string&amp; path, const Import&amp; import, std::size_t first_library);
+ 
+-    // 必要なメンバーを取り込む。新しく取り込んだメンバーが必要とするものも、続けて探す。
++    // name を必要なシンボルに加える。requester は、必要とするものの名前で、診断に使う。
++    void require(const std::string&amp; name, const std::string&amp; requester);
++
++    // 既定のライブラリを開き、必要なメンバーを取り込む。
++    // 新しく取り込んだメンバーが必要とするものも、続けて探す。
+     void load_members();
+ 
+     ObjectList&amp; objects() { return objects_; }
+@@ -45,14 +55,22 @@ private:
+     };
+ 
+     void add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library);
+-    void load(const Reference&amp; reference);
++    void apply_directives(const Directives&amp; directives);
++    bool open_default_libraries();          // 新しく開いたものがあれば true
++    bool load(const Reference&amp; reference);  // 見つからなければ false
+ 
++    const Options&amp; options_;
++    FileSystem&amp; files_;
+     Diagnostics&amp; diagnostics_;
+     ObjectList objects_;
+     std::vector&lt;Library&gt; libraries_;
+     std::vector&lt;std::string&gt; dlls_;  // 取り込んだ順。添字がDLLの番号になる
+     SymbolTable symbols_;
+-    std::deque&lt;Reference&gt; pending_;  // 見つけた順に処理する
++    std::deque&lt;Reference&gt; pending_;               // 見つけた順に処理する
++    std::vector&lt;Reference&gt; unresolved_;           // 開いたライブラリの中になかったもの
++    std::vector&lt;std::string&gt; default_libraries_;  // 指定された順
++    std::size_t opened_default_libraries_ = 0;    // このうち、開き終えた数
++    std::set&lt;std::string&gt; unknown_directives_;    // 警告済みのもの
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -8,6 +8,8 @@
+ 
+ #include "minilink_core/coff.h"
+ #include "minilink_core/file_kind.h"
++#include "minilink_core/library_path.h"
++#include "minilink_core/synthetic.h"
+ #include "minilink_core/text.h"
+ 
+ namespace minilink {
+@@ -21,7 +23,24 @@ void Resolver::add_archive(Archive archive) {
+     libraries_.push_back({std::make_unique&lt;Archive&gt;(std::move(archive)), std::vector&lt;bool&gt;(count)});
+ }
+ 
++void Resolver::require(const std::string&amp; name, const std::string&amp; requester) {
++    SyntheticObject object(requester);
++    object.add_symbol(name, 0, 0);
++    add_object(object.finish());
++}
++
+ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library) {
++    const ObjectDirectives embedded = read_directives(*object, diagnostics_);
++    apply_directives(embedded.directives);
++    for (const std::string&amp; arg : embedded.unknown) {
++        std::string name(split_option(arg).name);
++        std::ranges::transform(name, name.begin(), to_upper_ascii);
++        if (!unknown_directives_.insert(name).second) continue;  // 警告は種類ごとに1回だけ
++        diagnostics_.warning(
++            DiagCode::UnknownDirective,
++            std::format("{}: ignored unsupported directive '{}'", object-&gt;path, arg));
++    }
++
+     symbols_.add_object(objects_.size(), *object, diagnostics_);
+     for (const Symbol&amp; symbol : object-&gt;symbols) {
+         if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number == 0 &amp;&amp;
+@@ -32,15 +51,52 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+     objects_.push_back(std::move(object));
+ }
+ 
++void Resolver::apply_directives(const Directives&amp; directives) {
++    for (const std::string&amp; name : directives.default_libraries) {
++        const auto same = [&amp;](const std::string&amp; other) { return equals_ignore_case(name, other); };
++        if (options_.directives.no_default_library ||
++            std::ranges::any_of(options_.directives.no_default_libraries, same) ||
++            std::ranges::any_of(default_libraries_, same)) {
++            continue;
++        }
++        default_libraries_.push_back(name);
++    }
++}
++
++bool Resolver::open_default_libraries() {
++    if (opened_default_libraries_ == default_libraries_.size()) return false;
++    while (opened_default_libraries_ &lt; default_libraries_.size()) {
++        const std::string&amp; name = default_libraries_[opened_default_libraries_++];
++        auto file = find_file(files_, options_.library_folders, name);
++        if (!file) {
++            diagnostics_.error(
++                DiagCode::CannotReadFile,
++                std::format("cannot read default library '{}': {}", name, describe(file.error())));
++            continue;
++        }
++        diagnostics_.verbose([&amp;] { return "default library " + file-&gt;path; });
++        auto archive = parse_archive(name, std::move(file-&gt;bytes), diagnostics_);
++        if (archive) add_archive(std::move(*archive));
++    }
++    return true;
++}
++
+ void Resolver::load_members() {
++    apply_directives(options_.directives);
++    open_default_libraries();
+     while (!pending_.empty()) {
+         const Reference reference = pending_.front();
+         pending_.pop_front();
+-        if (!symbols_.find(reference.symbol-&gt;name)) load(reference);
++        if (!symbols_.find(reference.symbol-&gt;name) &amp;&amp; !load(reference)) {
++            unresolved_.push_back(reference);
++        }
++        // 取り込んだメンバーが、新しい既定のライブラリを指定していることがある。
++        // その中にあるかもしれないので、見つからなかったものを探し直す。
++        if (open_default_libraries()) pending_.append_range(std::exchange(unresolved_, {}));
+     }
+ }
+ 
+-void Resolver::load(const Reference&amp; reference) {
++bool Resolver::load(const Reference&amp; reference) {
+     // 参照元のライブラリから始めて、後ろへ進み、最後まで来たら先頭に戻る。
+     for (std::size_t i = 0; i &lt; libraries_.size(); ++i) {
+         const std::size_t number = (reference.first_library + i) % libraries_.size();
+@@ -50,7 +106,10 @@ void Resolver::load(const Reference&amp; reference) {
+         library.loaded[found-&gt;member_index] = true;
+ 
+         const ArchiveMember&amp; member = library.archive-&gt;members[found-&gt;member_index];
+-        const std::string path = std::format("{}({})", library.archive-&gt;path, member.name);
++        // メンバーの名前には、作ったときのフォルダーが付いていることがある。
++        const std::string path =
++            std::format("{}({})", library.archive-&gt;path,
++                        std::string_view(member.name).substr(member.name.find_last_of("/\\") + 1));
+         diagnostics_.verbose([&amp;] {
+             return std::format("loaded {}\n    for {}\n    referenced by {}", path,
+                                diagnostics_.display_name(reference.symbol-&gt;name),
+@@ -61,13 +120,14 @@ void Resolver::load(const Reference&amp; reference) {
+                 diagnostics_.verbose([&amp;] { return "    imports " + describe(*import); });
+                 add_import(path, *import, number);
+             }
+-            return;
++            return true;
+         }
+         auto object =
+             parse_object(path, member.data | std::ranges::to&lt;std::vector&gt;(), diagnostics_);
+         if (object) add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)), number);
+-        return;
++        return true;
+     }
++    return false;
+ }
+ 
+ void Resolver::add_import(const std::string&amp; path, const Import&amp; import,</pre>
+
+<p>注意が必要なのは、<b>取り込んだメンバーが、新しい既定のライブラリを指定する</b>ことです。<code>MSVCRT.lib</code>のメンバーは、さらに3つのライブラリを要求します。すでに「見つからない」と判断したシンボルが、後から開いたライブラリにあるかもしれません。そこで、見つからなかったものを取っておき、ライブラリが増えたら探し直します。</p>
+
+<p><code>require</code>は、「未定義のシンボルが1つあるだけのオブジェクト」を作って加えます。エントリーポイントもライブラリから探せるようになり、見つからないときの報告も共用できます。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -7,6 +7,7 @@
+ #include "minilink_core/coff.h"
+ #include "minilink_core/comdat.h"
+ #include "minilink_core/common.h"
++#include "minilink_core/entry_point.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/undefined.h"
+@@ -43,15 +44,10 @@ ImageSection make_image_section(const OutputSection&amp; output) {
+     return result;
+ }
+ 
+-// エントリーポイントのRVAを求める。
++// エントリーポイントのRVAを求める。定義があることは、確認済みとする。
+ std::optional&lt;std::uint32_t&gt; find_entry(const SymbolTable&amp; symbols, const Layout&amp; layout,
+                                         const std::string&amp; name, Diagnostics&amp; diagnostics) {
+     const Definition* definition = symbols.find(name);
+-    if (!definition) {
+-        diagnostics.error(DiagCode::InvalidEntryPoint,
+-                          std::format("entry point '{}' is not defined", name));
+-        return std::nullopt;
+-    }
+     const Symbol&amp; entry = *definition-&gt;symbol;
+     if (entry.section_number &gt; 0) {
+         const std::size_t index = entry.section_number - 1;
+@@ -135,6 +131,9 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+ 
+ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
++    const auto entry = choose_entry_point(options, resolver.symbols(), diagnostics);
++    if (!entry) return std::nullopt;
++    resolver.require(entry-&gt;name, "the entry point");
+     resolver.load_members();
+     const ObjectList&amp; objects = resolver.objects();
+     const SymbolTable&amp; symbols = resolver.symbols();
+@@ -145,10 +144,10 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+     if (!layout) return std::nullopt;
+-    const auto entry_rva = find_entry(symbols, *layout, options.entry, diagnostics);
++    const auto entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+-    Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};
++    Image image{.subsystem = entry-&gt;subsystem, .entry_rva = *entry_rva};
+     image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {</pre>
+
+<p class="file">src/minilink_core/undefined.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/undefined.cpp">
+@@ -17,6 +17,7 @@ constexpr std::size_t kMaxReferences = 3;  // 1つのシンボルについて表
+ 
+ struct Undefined {
+     std::string_view name;
++    const ObjectFile* object = nullptr;  // 最初に参照していたオブジェクト
+     std::vector&lt;std::string&gt; references;
+ };
+ 
+@@ -58,14 +59,16 @@ void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                 continue;
+             }
+             const auto [it, added] = index_of.try_emplace(symbol.name, list.size());
+-            if (added) list.push_back({.name = symbol.name});
++            if (added) list.push_back({.name = symbol.name, .object = &amp;object});
+             undefined.emplace(symbol.index, it-&gt;second);
+         }
+         if (undefined.empty()) continue;
+ 
+         for (std::size_t i = 0; i &lt; object.sections.size(); ++i) {
+-            if (!object.sections[i].live) continue;
+-            for (const Relocation&amp; relocation : object.sections[i].relocations) {
++            // デバッグ情報からの参照は、利用者の役に立たないので示さない。
++            const Section&amp; section = object.sections[i];
++            if (!section.live || section.name.starts_with(".debug$")) continue;
++            for (const Relocation&amp; relocation : section.relocations) {
+                 const auto it = undefined.find(relocation.symbol_index);
+                 if (it == undefined.end()) continue;
+                 std::string text = describe_reference(object, i, relocation.offset, diagnostics);
+@@ -82,6 +85,8 @@ void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+         std::string message =
+             std::format("undefined symbol {}", diagnostics.display_name(undefined.name));
+         const std::size_t count = undefined.references.size();
++        // シンボル表にあるだけで、再配置からは使われていない場合。
++        if (count == 0) message += "\n    referenced by " + undefined.object-&gt;path;
+         for (std::size_t i = 0; i &lt; count &amp;&amp; i &lt; kMaxReferences; ++i) {
+             message += std::format("\n    referenced by {}", undefined.references[i]);
+         }</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -28,6 +28,7 @@ enum class DiagCode {
+     UnsupportedFileKind = 2004,
+     MalformedArchive = 2005,
+     MalformedImport = 2006,
++    UnknownDirective = 2007,
+     InvalidEntryPoint = 3001,
+     ImageTooLarge = 3002,
+     TooManySections = 3003,</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -31,10 +31,14 @@
+     &lt;ClInclude Include="common.h" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;
+     &lt;ClCompile Include="diagnostics.cpp" /&gt;
++    &lt;ClCompile Include="directive.cpp" /&gt;
++    &lt;ClInclude Include="directive.h" /&gt;
+     &lt;ClInclude Include="driver.h" /&gt;
+     &lt;ClInclude Include="dump.h" /&gt;
+     &lt;ClCompile Include="dump.cpp" /&gt;
+     &lt;ClCompile Include="driver.cpp" /&gt;
++    &lt;ClCompile Include="entry_point.cpp" /&gt;
++    &lt;ClInclude Include="entry_point.h" /&gt;
+     &lt;ClInclude Include="file_kind.h" /&gt;
+     &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;
+@@ -45,6 +49,8 @@
+     &lt;ClInclude Include="import.h" /&gt;
+     &lt;ClInclude Include="layout.h" /&gt;
+     &lt;ClCompile Include="layout.cpp" /&gt;
++    &lt;ClCompile Include="library_path.cpp" /&gt;
++    &lt;ClInclude Include="library_path.h" /&gt;
+     &lt;ClInclude Include="linker.h" /&gt;
+     &lt;ClCompile Include="linker.cpp" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+@@ -58,6 +64,7 @@
+     &lt;ClInclude Include="symbol_table.h" /&gt;
+     &lt;ClCompile Include="synthetic.cpp" /&gt;
+     &lt;ClInclude Include="synthetic.h" /&gt;
++    &lt;ClCompile Include="text.cpp" /&gt;
+     &lt;ClInclude Include="text.h" /&gt;
+     &lt;ClCompile Include="undefined.cpp" /&gt;
+     &lt;ClInclude Include="undefined.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/entry_point_test.cpp</p>
+<pre data-src="tests/entry_point_test.cpp">
+#include "minilink_core/entry_point.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+TEST(ChooseEntryPoint, UsesDefinedFunction) {
+    struct Case {
+        const char* defined;
+        Options options;
+        const char* entry;  // 決められないときは nullptr
+        std::uint16_t subsystem;
+    };
+    const Case cases[] = {
+        {"main", {}, "mainCRTStartup", 3},
+        {"wmain", {}, "wmainCRTStartup", 3},
+        {"WinMain", {}, "WinMainCRTStartup", 2},
+        {"wWinMain", {.subsystem = std::uint16_t{2}}, "wWinMainCRTStartup", 2},
+        {"mainCRTStartup", {}, "mainCRTStartup", 3},
+        {"main", {.subsystem = std::uint16_t{2}}, "WinMainCRTStartup", 2},
+        {"other", {.subsystem = std::uint16_t{3}}, "mainCRTStartup", 3},
+        {"other", {.entry = "start"}, "start", 3},
+        {"other", {}, nullptr, 0},
+    };
+    for (const Case&amp; c : cases) {
+        SCOPED_TRACE(c.defined);
+        ObjBuilder builder;
+        const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
+        builder.add_symbol(c.defined, 0, text, coff::kClassExternal);
+        Diagnostics diagnostics;
+        ObjectFile object = parse_object("t.obj", builder.build(), diagnostics).value();
+        SymbolTable symbols;
+        symbols.add_object(0, object, diagnostics);
+
+        const auto result = choose_entry_point(c.options, symbols, diagnostics);
+        ASSERT_EQ(result.has_value(), c.entry != nullptr);
+        EXPECT_EQ(diagnostics.has_errors(), c.entry == nullptr);
+        if (!result) continue;
+        EXPECT_EQ(result-&gt;name, c.entry);
+        EXPECT_EQ(result-&gt;subsystem, c.subsystem);
+    }
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -6,6 +6,7 @@
+ 
+ #include "archive_builder.h"
+ #include "import_builder.h"
++#include "memory_file_system.h"
+ #include "obj_builder.h"
+ 
+ namespace minilink {
+@@ -54,7 +55,9 @@ protected:
+     }
+ 
+     Diagnostics diagnostics;
+-    Resolver resolver{diagnostics};
++    MemoryFileSystem files;
++    Options options;
++    Resolver resolver{options, files, diagnostics};
+ };
+ 
+ using Names = std::vector&lt;std::string&gt;;
+@@ -73,6 +76,23 @@ TEST_F(ResolverTest, SearchesReferringLibraryFirst) {
+     EXPECT_EQ(loaded(), (Names{"L1.lib(a)", "L2.lib(b)", "L2.lib(c2)", "L3.lib(d3)"}));
+ }
+ 
++TEST_F(ResolverTest, LooksAgainInLibraryFoundLater) {
++    // a.obj が、後から D.lib を既定のライブラリに加える。x は、先に探して見つからなかったもの。
++    ObjBuilder a;
++    const int text = a.add_section(".text$mn", 0x60500020, "\xC3");
++    a.add_symbol("a", 0, text, coff::kClassExternal);
++    a.add_section(".drectve", 0x00100A00, "/DEFAULTLIB:D");
++    ArchiveBuilder first;
++    first.add("a", a.build(), {"a"});
++    ArchiveBuilder second;
++    second.add("x", object({"x"}, {}), {"x"});
++    files.add("D.lib", second.build());
++    files.add("L.lib", first.build());
++    resolver.add_archive(parse_archive("L.lib", files.read("L.lib").value(), diagnostics).value());
++    add_object({"x", "a"});
++    EXPECT_EQ(loaded(), (Names{"L.lib(a)", "D.lib(x)"}));
++}
++
+ TEST_F(ResolverTest, WrapsAroundToFirstLibrary) {
+     add_library("L1.lib", {{"a", {"a"}, {}}});
+     add_library("L2.lib", {{"b", {"b"}, {"a"}}});</pre>
+
+<p><code>LooksAgainInLibraryFoundLater</code>が、上で説明した「探し直し」のテストです。</p>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -48,7 +48,8 @@ TEST(Driver, WritesNothingWhenLinkFails) {
+     files.add("a.obj", object_with_entry());
+     const RunResult result = run_with(files, {"a.obj"});
+     EXPECT_EQ(result.errors,
+-              "minilink: error ML3001: entry point 'mainCRTStartup' is not defined\n");
++              "minilink: error ML3001: cannot choose an entry point; define main or WinMain, "
++              "or specify /ENTRY or /SUBSYSTEM\n");
+     EXPECT_EQ(result.exit_code, 1);
+     EXPECT_FALSE(files.read("a.exe").has_value());
+ }
+@@ -67,6 +68,30 @@ TEST(Driver, LoadsEntryPointFromLibrary) {
+     EXPECT_TRUE(files.read("b.exe").has_value());
+ }
+ 
++TEST(Driver, FindsDefaultLibraryInFolders) {
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    builder.add_symbol("main", 0, text, coff::kClassExternal);
++    builder.add_section(".drectve", 0x00100A00, "/DEFAULTLIB:\"crt\" /X:1 /x:2 ");
++    ArchiveBuilder library;
++    ObjBuilder startup;
++    const int code = startup.add_section(".text$mn", 0x60500020, "\xC3");
++    startup.add_symbol("mainCRTStartup", 0, code, coff::kClassExternal);
++    library.add("s.obj", startup.build(), {"mainCRTStartup"});
++    MemoryFileSystem files;
++    files.add("a.obj", builder.build());
++    files.add("two\\crt.lib", library.build());
++
++    const RunResult found =
++        run(std::vector&lt;std::string&gt;{"a.obj"}, files, {.library_folders = "one;;two\\"});
++    EXPECT_EQ(found.errors,
++              "minilink: warning ML2007: a.obj: ignored unsupported directive "
++              "'/X:1'\n");
++    EXPECT_EQ(found.exit_code, 0);
++    EXPECT_EQ(run_with(files, {"a.obj"}).exit_code, 1);  // 見つからない
++    EXPECT_EQ(run_with(files, {"a.obj", "/LIBPATH:two", "/NODEFAULTLIB:CRT"}).exit_code, 1);
++}
++
+ TEST(Driver, ReportsWriteFailure) {
+     MemoryFileSystem files;
+     files.add("a.obj", object_with_entry());</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -5,6 +5,7 @@
+ #include &lt;initializer_list&gt;
+ 
+ #include "memory_file_system.h"
++#include "minilink_core/text.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -46,10 +47,14 @@ TEST_F(CommandLineTest, OutputDefaultsToFirstInput) {
+     EXPECT_EQ(parse({"dir.x/b"}).output, "b.exe");
+ }
+ 
+-TEST_F(CommandLineTest, EntryDefaultsBySubsystem) {
+-    EXPECT_EQ(parse({"a.obj"}).entry, "mainCRTStartup");
+-    EXPECT_EQ(parse({"a.obj", "/subsystem:windows"}).entry, "WinMainCRTStartup");
+-    EXPECT_EQ(parse({"a.obj", "/ENTRY:start"}).entry, "start");
++TEST_F(CommandLineTest, AcceptsLibraryOptions) {
++    const Options options =
++        parse({"a.obj", "/LIBPATH:x", "/defaultlib:y", "/NODEFAULTLIB:Z.lib", "/LIBPATH:w"});
++    EXPECT_EQ(options.library_folders, (Strings{"x", "w"}));
++    EXPECT_EQ(options.directives.default_libraries, Strings{"y.lib"});
++    EXPECT_EQ(options.directives.no_default_libraries, Strings{"Z.lib"});
++    EXPECT_FALSE(options.directives.no_default_library);
++    EXPECT_TRUE(parse({"a.obj", "/NODEFAULTLIB"}).directives.no_default_library);
+ }
+ 
+ TEST_F(CommandLineTest, RejectsBadEntryAndSubsystem) {
+@@ -108,12 +113,12 @@ TEST_F(CommandLineTest, RejectsUtf16ResponseFile) {
+ }
+ 
+ TEST_F(CommandLineTest, QuotesMayAppearInsideArgument) {
+-    EXPECT_EQ(split_response_file("/OUT:\"my app.exe\" \"\"", "t.rsp", diagnostics),
+-              (Strings{"/OUT:my app.exe", ""}));
++    EXPECT_EQ(split_arguments("/OUT:\"my app.exe\" \"\""), (Strings{"/OUT:my app.exe", ""}));
+ }
+ 
+ TEST_F(CommandLineTest, ReportsMissingClosingQuote) {
+-    split_response_file("a.obj \"b.obj", "t.rsp", diagnostics);
++    files.add("t.rsp", "a.obj \"b.obj");
++    parse({"@t.rsp"});
+     EXPECT_EQ(codes(), std::vector{DiagCode::UnterminatedQuote});
+ }
+ </pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -5,6 +5,7 @@
+ #include &lt;format&gt;
+ #include &lt;vector&gt;
+ 
++#include "memory_file_system.h"
+ #include "minilink_core/byte_reader.h"
+ #include "obj_builder.h"
+ 
+@@ -18,7 +19,8 @@ protected:
+     // builder と more の内容を、t.obj、t1.obj、t2.obj… としてリンクする。
+     std::optional&lt;Image&gt; link() {
+         diagnostics = {};
+-        Resolver resolver(diagnostics);
++        MemoryFileSystem files;
++        Resolver resolver(options, files, diagnostics);
+         auto add = [&amp;](const std::string&amp; name, const ObjBuilder&amp; source) {
+             resolver.add_object(std::make_unique&lt;ObjectFile&gt;(
+                 parse_object(name, source.build(), diagnostics).value()));
+@@ -75,7 +77,9 @@ TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+         options.entry = name;
+         EXPECT_FALSE(link().has_value());
+         ASSERT_EQ(diagnostics.error_count(), 1u);
+-        EXPECT_EQ(diagnostics.items()[0].code, DiagCode::InvalidEntryPoint);
++        const bool defined = options.entry == "in_data" || options.entry == "past_end";
++        EXPECT_EQ(diagnostics.items()[0].code,
++                  defined ? DiagCode::InvalidEntryPoint : DiagCode::UndefinedSymbol);
+     }
+ }
+ </pre>
+
+<p class="file">tests/import_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_table_test.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;algorithm&gt;
+ #include &lt;string&gt;
+ 
++#include "memory_file_system.h"
+ #include "minilink_core/byte_reader.h"
+ #include "minilink_core/import.h"
+ #include "minilink_core/linker.h"
+@@ -59,13 +60,15 @@ TEST(ImportTable, CanBeWalkedLikeLoader) {
+     builder.add_relocation(text, 0, call, coff::kRelRel32);
+ 
+     Diagnostics diagnostics;
+-    Resolver resolver(diagnostics);
++    MemoryFileSystem files;
++    const Options options{.entry = "entry"};
++    Resolver resolver(options, files, diagnostics);
+     resolver.add_object(
+         std::make_unique&lt;ObjectFile&gt;(parse_object("t.obj", builder.build(), diagnostics).value()));
+     resolver.add_import("A", {.symbol = "f", .dll = "A.dll", .name = "f"}, 0);
+     resolver.add_import("B", {.symbol = "x", .dll = "B.dll", .ordinal = 9}, 0);
+     resolver.add_import("A", {.symbol = "g", .dll = "A.dll", .name = "long_name"}, 0);
+-    const auto image = link_objects(resolver, {.entry = "entry"}, diagnostics);
++    const auto image = link_objects(resolver, options, diagnostics);
+     ASSERT_TRUE(image.has_value());
+     EXPECT_EQ(read_imports(*image), (std::vector&lt;std::string&gt;{"A.dll:f,long_name", "B.dll:#9"}));
+ </pre>
+
+<p class="file">tests/undefined_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/undefined_test.cpp">
+@@ -42,7 +42,7 @@ TEST(ReportUndefined, GroupsReferencesBySymbol) {
+               "    and 1 more");
+     EXPECT_EQ(diagnostics.items()[1].message,
+               "undefined symbol 'y'\n    referenced by a.obj at .data+0x0");
+-    EXPECT_EQ(diagnostics.items()[2].message, "undefined symbol 'unused'");
++    EXPECT_EQ(diagnostics.items()[2].message, "undefined symbol 'unused'\n    referenced by a.obj");
+ }
+ 
+ }  // namespace</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -20,6 +20,7 @@
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
++    &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="import_table_test.cpp" /&gt;
+     &lt;ClCompile Include="import_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 23</pre>
+
+<pre data-log="ch23#verbose">
+&gt; $v = minilink ret42.obj /VERBOSE 2&gt;$null; $global:LASTEXITCODE = 0; $v | Select-Object -First 16; "..."; "default libraries: $(@($v -match "^default library").Count), members: $(@($v -match "^loaded").Count)"
+default library C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\lib\x64\MSVCRT.lib
+default library C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\lib\x64\OLDNAMES.lib
+loaded MSVCRT.lib(exe_main.obj)
+    for 'mainCRTStartup'
+    referenced by the entry point
+loaded MSVCRT.lib(utility.obj)
+    for 'atexit'
+    referenced by MSVCRT.lib(exe_main.obj)
+loaded MSVCRT.lib(gs_support.obj)
+    for '__security_init_cookie'
+    referenced by MSVCRT.lib(exe_main.obj)
+loaded MSVCRT.lib(matherr.obj)
+    for '_matherr'
+    referenced by MSVCRT.lib(exe_main.obj)
+loaded MSVCRT.lib(argv_mode.obj)
+    for '_get_startup_argv_mode'
+...
+default libraries: 5, members: 66
+[exit code: 0]</pre>
+
+<p>5つのライブラリを開き、66個のメンバーを取り込みました。1行のプログラムに、これだけのものが必要です。</p>
+
+<p>ただし、リンクはまだ成功しません。</p>
+
+<pre data-log="ch23#link">
+&gt; minilink ret42.obj
+minilink: warning ML2007: MSVCRT.lib(utility_desktop.obj): ignored unsupported directive '/alternatename:__scrt_exe_initialize_mta=__scrt_stub_for_initialize_mta'
+minilink: warning ML2007: MSVCRT.lib(initsect.obj): ignored unsupported directive '/MERGE:.rtc=.rdata'
+minilink: warning ML2007: MSVCRT.lib(initializers.obj): ignored unsupported directive '/disallowlib:msvcrtd.lib'
+minilink: error ML3004: undefined symbol '__vcrt_initialize'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_initialize_crt'
+minilink: error ML3004: undefined symbol '__vcrt_uninitialize'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_initialize_crt'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_uninitialize_crt'
+minilink: error ML3004: undefined symbol '__vcrt_uninitialize_critical'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_uninitialize_critical'
+minilink: error ML3004: undefined symbol '__vcrt_thread_attach'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_crt_thread_attach'
+minilink: error ML3004: undefined symbol '__vcrt_thread_detach'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_crt_thread_attach'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_crt_thread_detach'
+minilink: error ML3004: undefined symbol '_is_c_termination_complete'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_uninitialize_c'
+minilink: error ML3004: undefined symbol '__acrt_initialize'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_initialize_crt'
+minilink: error ML3004: undefined symbol '__acrt_uninitialize'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_uninitialize_crt'
+minilink: error ML3004: undefined symbol '__acrt_uninitialize_critical'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_uninitialize_critical'
+minilink: error ML3004: undefined symbol '__acrt_thread_attach'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_crt_thread_attach'
+minilink: error ML3004: undefined symbol '__acrt_thread_detach'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_dllmain_crt_thread_detach'
+minilink: error ML3004: undefined symbol '__ImageBase'
+    referenced by MSVCRT.lib(utility.obj) in '__scrt_is_nonwritable_in_current_image'
+minilink: error ML3004: undefined symbol '__scrt_exe_initialize_mta'
+    referenced by MSVCRT.lib(utility_desktop.obj) in '__scrt_initialize_mta'
+[exit code: 1]</pre>
+
+<p>名前がすべて分かるようになったので、残りの問題もはっきりしました。</p>
+
+<ul>
+<li>大半は、<code>__vcrt_initialize</code>のような名前。<code>MSVCRT.lib</code>のどこにも定義がない</li>
+<li><code>__ImageBase</code>は、CRTではなくリンカーが用意するもの</li>
+<li>警告に出た<code>/alternatename</code>、<code>/MERGE</code>、<code>/disallowlib</code>は、まだ対応していない指示</li>
+</ul>
+
+<p>最初のものは次章、<code>__ImageBase</code>は第25章で解決します。</p>
+
+<p><code>/NODEFAULTLIB</code>を付けると、既定のライブラリを使いません。環境変数<code>LIB</code>がないと、ライブラリを開けません。</p>
+
+<pre data-log="ch23#nodefaultlib">
+&gt; minilink ret42.obj /NODEFAULTLIB
+minilink: error ML3004: undefined symbol 'mainCRTStartup'
+    referenced by the entry point
+[exit code: 1]</pre>
+
+<pre data-log="ch23#wrong-folder">
+&gt; &amp; { $env:LIB = ""; minilink ret42.obj }
+minilink: error ML2001: cannot read default library 'MSVCRT.lib': file not found
+minilink: error ML2001: cannot read default library 'OLDNAMES.lib': file not found
+minilink: error ML3004: undefined symbol 'mainCRTStartup'
+    referenced by the entry point
+[exit code: 1]</pre>
+
+<p>テストは累計120件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>が受け付ける指示の種類は、文書で限定されています（「.drectve section」）。minilinkが必要とするものは、これから1章ずつ加え、付録Eに一覧を載せます。</p>
+
+<p>「LNK1104: cannot open file 'xxx.lib'」は、この章の処理で起きます。コマンドラインに書いた覚えのない名前なら、どこかのオブジェクトの<code>.drectve</code>に入っています。<code>dumpbin /directives</code>で調べられます。</p>
+
+<p>LLDも、同じ<code>.drectve</code>を解釈します。環境変数<code>LIB</code>がなくても、Visual Studioの場所を自分で探す機能（<code>/winsysroot</code>など）を持っています。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>最初に実行されるのは<code>main</code>ではなく、CRTの<code>mainCRTStartup</code></li>
+<li>コンパイラーは、必要なライブラリを<code>.drectve</code>に書いておく</li>
+<li>ライブラリは、取り込みの途中でも増える</li>
+</ul>
+
+<ol>
+<li><code>/MD</code>のオブジェクトと<code>/MT</code>のオブジェクトを混ぜると、既定のライブラリはどうなりますか。</li>
+<li><code>/Zl</code>は「既定のライブラリの名前を書かない」というオプションです。静的ライブラリを配布する人が、これを使うことがあるのはなぜですか。</li>
+<li><code>main</code>と<code>WinMain</code>の両方が定義されていると、minilinkはどちらを選びますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch23">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/entry-entry-point-symbol">/ENTRY</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/defaultlib-specify-default-library">/DEFAULTLIB</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/libpath-additional-libpath">/LIBPATH</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .drectve Section (Object Only)」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-initialization">CRT initialization</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch22.html">← 第22章 IATとサンク：Hello, World!</a> ／ <a href="index.html">目次</a> ／ <a href="ch24.html">第24章 別名と強制参照 →</a></footer>
+</body>
+</html>

@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第30章 std::println と混ぜてはいけないもの - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch29.html">← 第29章</a> ／ <a href="index.html">目次</a> ／ <a href="ch31.html">第31章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第30章 <code>std::println</code> と混ぜてはいけないもの</h1>
+
+<p>第6部の最後に、C++の標準ライブラリを使います。C++23の<code>std::println</code>は、書式の処理だけでも大量のテンプレートを使います。ここまでの実装で動くでしょうか。</p>
+
+<p>動いた後で、<b>動いてはいけない組み合わせ</b>を扱います。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch30/println.cpp</p>
+<pre data-src="samples/ch30/println.cpp">
+#include &lt;algorithm&gt;
+#include &lt;print&gt;
+#include &lt;vector&gt;
+
+int main() {
+    std::vector&lt;int&gt; numbers = {3, 1, 2};
+    std::ranges::sort(numbers);
+    std::println("sorted: {}", numbers);
+}</pre>
+
+<pre data-log="ch30-before#println">
+&gt; minilink println.obj 2&gt;$null; .\println.exe
+sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<p>新しい実装なしで動きました。問題は、次の2つのファイルです。</p>
+
+<p class="file">samples/ch30/main.cpp</p>
+<pre data-src="samples/ch30/main.cpp">
+#include &lt;cstdio&gt;
+#include &lt;string&gt;
+
+std::string make_name();
+
+int main() {
+    std::printf("%s\n", make_name().c_str());
+}</pre>
+
+<p class="file">samples/ch30/name.cpp</p>
+<pre data-src="samples/ch30/name.cpp">
+#include &lt;string&gt;
+
+std::string make_name() {
+    return "a string made in another file";
+}</pre>
+
+<p><code>main.cpp</code>を<code>/MD</code>、<code>name.cpp</code>を<code>/MT</code>でコンパイルして、混ぜてみます。</p>
+
+<pre data-log="ch30-before#mixed">
+&gt; minilink main.obj name.obj; .\main.exe
+a string made in another file
+[exit code: 0]</pre>
+
+<p>エラーもなく、正しく表示されました。しかし<code>link.exe</code>は、この組み合わせを拒否します。</p>
+
+<pre data-log="ch30-before#link">
+&gt; link /nologo main.obj name.obj /OUT:ms.exe
+name.obj : error LNK2038: mismatch detected for 'RuntimeLibrary': value 'MT_StaticRelease' doesn't match value 'MD_DynamicRelease' in main.obj
+LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+ms.exe : fatal error LNK1319: 1 mismatches detected
+[exit code: 1319]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>混ぜてはいけない理由</h3>
+
+<p><code>/MD</code>と<code>/MT</code>を混ぜると、1つのEXEにCRTが2組入ります。それぞれが、別々にメモリーを管理します。<code>make_name</code>が一方で確保したメモリーを、<code>main</code>が他方で解放する、ということが起こり得ます。今回は動きましたが、CRTの版や最適化によっては壊れます。<b>たまたま動くものを、動くと言ってはいけません。</b></p>
+
+<p>デバッグ用とリリース用の混在は、もっと深刻です。<code>std::vector</code>などの大きさが変わるので、片方が書いたものを他方が読み違えます。</p>
+
+<h3>印を付けて、比べる</h3>
+
+<p>リンカーは、型の中身までは分かりません。そこで標準ライブラリのヘッダーが、<code>.drectve</code>に印を付けます。</p>
+
+<pre data-log="ch30#directives">
+&gt; (dumpbin /nologo /directives name.obj) -match "^ +/"
+   /FAILIFMISMATCH:annotate_string=0
+   /FAILIFMISMATCH:annotate_vector=0
+   /FAILIFMISMATCH:annotate_optional=0
+   /FAILIFMISMATCH:_MSC_VER=1900
+   /FAILIFMISMATCH:_ITERATOR_DEBUG_LEVEL=0
+   /FAILIFMISMATCH:RuntimeLibrary=MT_StaticRelease
+   /DEFAULTLIB:libcpmt
+   /FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0
+   /alternatename:_Avx2WmemEnabled=_Avx2WmemEnabledWeakValue
+   /DEFAULTLIB:LIBCMT
+   /DEFAULTLIB:OLDNAMES
+[exit code: 0]</pre>
+
+<p><code>/FAILIFMISMATCH:RuntimeLibrary=MT_StaticRelease</code>は、「<code>RuntimeLibrary</code>という項目の値は<code>MT_StaticRelease</code>。違う値のオブジェクトがあれば失敗せよ」という意味です。リンカーは項目の意味を知らなくても、値が同じかどうかを比べるだけで済みます。</p>
+
+<p><code>_ITERATOR_DEBUG_LEVEL</code>は、デバッグ用の検査をするかどうかです。自分のライブラリでも、<code>#pragma detect_mismatch("key", "value")</code>で同じ印を付けられます。</p>
+
+<h3>ライブラリの組み合わせ</h3>
+
+<p>C言語のヘッダーには、この印がありません。代わりに、CRTのライブラリの側に<code>/DISALLOWLIB</code>という指示があります。<code>MSVCRT.lib</code>には「<code>libcmt.lib</code>と一緒に使うな」と書いてあります。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/directive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.h">
+@@ -26,6 +26,11 @@ struct SectionAccess {
+     std::uint32_t access = 0;  // coff::kSectionRead、Write、Execute の組み合わせ
+ };
+ 
++struct MismatchCheck {
++    std::string key;
++    std::string value;
++};
++
+ // コマンドラインにも、オブジェクトの .drectve セクションにも書ける指示。
+ struct Directives {
+     std::vector&lt;std::string&gt; default_libraries;     // /DEFAULTLIB
+@@ -35,6 +40,8 @@ struct Directives {
+     std::vector&lt;std::string&gt; includes;              // /INCLUDE
+     std::vector&lt;SectionMerge&gt; merges;               // /MERGE:from=to
+     std::vector&lt;SectionAccess&gt; section_access;      // /SECTION:name,attributes
++    std::vector&lt;MismatchCheck&gt; mismatch_checks;     // /FAILIFMISMATCH:key=value
++    std::vector&lt;std::string&gt; disallowed_libraries;  // /DISALLOWLIB
+ };
+ 
+ // 1つの指示を解釈し、directives に加える。知らない指示なら false を返す。</pre>
+
+<p class="file">src/minilink_core/directive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.cpp">
+@@ -81,6 +81,17 @@ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp;
+         } else {
+             invalid("from=to");
+         }
++    } else if (equals_ignore_case(name, "FAILIFMISMATCH")) {
++        MismatchCheck check;
++        if (split_pair(value, check.key, check.value)) {
++            directives.mismatch_checks.push_back(std::move(check));
++        } else {
++            invalid("key=value");
++        }
++    } else if (equals_ignore_case(name, "DISALLOWLIB")) {
++        if (require_value("a library name")) {
++            directives.disallowed_libraries.push_back(library_name(value));
++        }
+     } else if (equals_ignore_case(name, "SECTION")) {
+         if (auto section = parse_section(value)) {
+             directives.section_access.push_back(std::move(*section));</pre>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -66,6 +66,8 @@ private:
+     bool use_alternate_names();     // 新しく探すものがあれば true
+     bool open_default_libraries();  // 新しく開いたものがあれば true
+     void add_linker_symbols();
++    void check_mismatch(const MismatchCheck&amp; check, const std::string&amp; source);
++    void report_conflicting_libraries();
+     bool load(const Reference&amp; reference);  // 見つからなければ false
+ 
+     const Options&amp; options_;
+@@ -81,8 +83,14 @@ private:
+     std::vector&lt;std::string&gt; default_libraries_;  // 指定された順
+     std::size_t opened_default_libraries_ = 0;    // このうち、開き終えた数
+     std::set&lt;std::string&gt; unknown_directives_;    // 警告済みのもの
+-    std::vector&lt;SectionMerge&gt; merges_;            // オブジェクトに埋め込まれたもの
+-    std::vector&lt;SectionAccess&gt; section_access_;   // 同上
++    struct Origin {
++        std::string value;
++        std::string source;  // 指定したオブジェクトの名前
++    };
++    std::map&lt;std::string, Origin&gt; mismatch_checks_;            // キーごとに、最初に見つけた値
++    std::map&lt;std::string, std::string&gt; disallowed_libraries_;  // 名前と、禁止したオブジェクト
++    std::vector&lt;SectionMerge&gt; merges_;                         // オブジェクトに埋め込まれたもの
++    std::vector&lt;SectionAccess&gt; section_access_;                // 同上
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -73,6 +73,10 @@ void Resolver::apply_directives(const Directives&amp; directives, const std::string&amp;
+         alternate_names_.try_emplace(alternate.name, alternate.substitute);
+     }
+     for (const std::string&amp; name : directives.includes) require(name, "/INCLUDE in " + source);
++    for (const MismatchCheck&amp; check : directives.mismatch_checks) check_mismatch(check, source);
++    for (const std::string&amp; name : directives.disallowed_libraries) {
++        disallowed_libraries_.try_emplace(name, source);
++    }
+     for (const std::string&amp; name : directives.default_libraries) {
+         const auto same = [&amp;](const std::string&amp; other) { return equals_ignore_case(name, other); };
+         if (options_.directives.no_default_library ||
+@@ -84,6 +88,27 @@ void Resolver::apply_directives(const Directives&amp; directives, const std::string&amp;
+     }
+ }
+ 
++void Resolver::check_mismatch(const MismatchCheck&amp; check, const std::string&amp; source) {
++    const auto [it, added] = mismatch_checks_.try_emplace(check.key, check.value, source);
++    if (added || it-&gt;second.value == check.value) return;
++    diagnostics_.error(
++        DiagCode::MismatchDetected,
++        std::format("mismatch detected for '{}'\n    '{}' in {}\n    '{}' in {}", check.key,
++                    it-&gt;second.value, it-&gt;second.source, check.value, source));
++}
++
++void Resolver::report_conflicting_libraries() {
++    for (const auto&amp; [name, source] : disallowed_libraries_) {
++        for (const Library&amp; library : libraries_) {
++            const std::string_view path = library.archive-&gt;path;
++            if (!equals_ignore_case(path.substr(path.find_last_of("/\\") + 1), name)) continue;
++            diagnostics_.warning(
++                DiagCode::ConflictingLibrary,
++                std::format("library '{}' must not be used with {}", path, source));
++        }
++    }
++}
++
+ bool Resolver::open_default_libraries() {
+     if (opened_default_libraries_ == default_libraries_.size()) return false;
+     while (opened_default_libraries_ &lt; default_libraries_.size()) {
+@@ -111,6 +136,7 @@ void Resolver::load_members() {
+         load_pending();
+     } while (use_alternate_names());
+     add_linker_symbols();
++    report_conflicting_libraries();
+ }
+ 
+ // リンカーが定義すべき名前のうち、定義が見つからなかったものだけを定義する。</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -41,6 +41,8 @@ enum class DiagCode {
+     WritableCode = 3010,
+     CircularMerge = 3011,
+     MalformedUnwindInfo = 3012,
++    MismatchDetected = 3013,
++    ConflictingLibrary = 3014,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<p>項目ごとに、最初に見つけた値と、それを書いたオブジェクトを覚えておきます。両方のファイル名を示すので、どちらをコンパイルし直せばよいかが分かります。</p>
+
+<p><code>/DISALLOWLIB</code>のほうは警告にしました。<code>link.exe</code>も警告（LNK4098）にとどめているからです。この指示はMicrosoftの文書に載っていないので、意味はCRTでの使われ方から判断しています。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -3,6 +3,7 @@
+ #include &lt;gtest/gtest.h&gt;
+ 
+ #include &lt;algorithm&gt;
++#include &lt;format&gt;
+ 
+ #include "archive_builder.h"
+ #include "import_builder.h"
+@@ -123,6 +124,25 @@ TEST_F(ResolverTest, DoesNotLoadFunctionOverride) {
+     EXPECT_EQ(loaded(), Names{"L.lib(d)"});
+ }
+ 
++TEST_F(ResolverTest, ReportsMismatchAndForbiddenLibrary) {
++    add_library("folder\\Bad.lib", {});
++    for (const char* text : {"/FAILIFMISMATCH:k=1", "/FAILIFMISMATCH:k=1 /DISALLOWLIB:bad",
++                             "/FAILIFMISMATCH:k=2 /FAILIFMISMATCH:other=2"}) {
++        ObjBuilder builder;
++        builder.add_section(".drectve", 0x00100A00, text);
++        const auto path = std::format("{}.obj", resolver.objects().size());
++        resolver.add_object(
++            std::make_unique&lt;ObjectFile&gt;(parse_object(path, builder.build(), diagnostics).value()));
++    }
++    resolver.load_members();
++    ASSERT_EQ(diagnostics.items().size(), 2u);
++    EXPECT_EQ(diagnostics.items()[0].message,
++              "mismatch detected for 'k'\n    '1' in 0.obj\n    '2' in 2.obj");
++    EXPECT_EQ(diagnostics.items()[1].message,
++              "library 'folder\\Bad.lib' must not be used with 1.obj");
++    EXPECT_EQ(diagnostics.items()[1].severity, Severity::Warning);
++}
++
+ TEST_F(ResolverTest, IncludeLoadsMember) {
+     add_library("L.lib", {{"a", {"a"}, {}}, {"b", {"b"}, {}}});
+     options.directives.includes = {"b"};</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 30</pre>
+
+<pre data-log="ch30#println">
+&gt; minilink println.obj; .\println.exe
+sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<pre data-log="ch30#println-static">
+&gt; minilink mt.obj; .\mt.exe
+sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<p>混在を、理由を付けて拒否します。</p>
+
+<pre data-log="ch30#mixed">
+&gt; minilink main.obj name.obj
+minilink: error ML3013: mismatch detected for 'RuntimeLibrary'
+    'MD_DynamicRelease' in main.obj
+    'MT_StaticRelease' in name.obj
+[exit code: 1]</pre>
+
+<p>どちらも<code>/MD</code>にそろえれば成功します。</p>
+
+<pre data-log="ch30#same">
+&gt; minilink main.obj name_md.obj; .\main.exe
+a string made in another file
+[exit code: 0]</pre>
+
+<p>C言語の2つのファイルを混ぜた場合は、警告になります。</p>
+
+<pre data-log="ch30#mixed-c">
+&gt; &amp; { minilink c_main.obj c_line.obj; .\c_main.exe }
+minilink: warning ML3014: library 'LIBCMT.lib' must not be used with MSVCRT.lib(initializers.obj)
+hello
+[exit code: 0]</pre>
+
+<p>これで、第6部のマイルストーンに到達しました。<code>printf</code>、グローバルコンストラクター、<code>thread_local</code>、例外、<code>std::println</code>が、<code>/MD</code>でも<code>/MT</code>でも動きます。</p>
+
+<p>テストは累計137件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch30#link-c">
+&gt; link /nologo c_main.obj c_line.obj /OUT:ms.exe
+LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+[exit code: 0]</pre>
+
+<p>LNK4098のメッセージは「<code>/NODEFAULTLIB:library</code>を使え」と勧めています。しかし、警告を消すことと、問題を直すことは違います。<code>/NODEFAULTLIB:LIBCMT</code>でライブラリを外しても、<code>/MT</code>用にコンパイルされたコードはそのまま残ります。根本的な対処は、<b>すべてを同じオプションでコンパイルする</b>ことです。</p>
+
+<p><code>_MSC_VER=1900</code>という印も見えます。Visual Studio 2015以降は、この値を変えていません。異なる版でコンパイルしたオブジェクトを混ぜられる、という約束を表しています。ただし、リンカーは、使ったコンパイラーのうち最も新しいものと同じか、それより新しくなければなりません。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li><code>/FAILIFMISMATCH</code>は、混ぜてはいけないオブジェクトを見つけるための印</li>
+<li><code>/MD</code>と<code>/MT</code>、デバッグ用とリリース用を混ぜてはいけない</li>
+<li>LNK2038とLNK4098は、消すのではなく、コンパイルのオプションをそろえて直す</li>
+</ul>
+
+<ol>
+<li>LNK2038が<code>_ITERATOR_DEBUG_LEVEL</code>について出ました。何が混ざっていますか。</li>
+<li>自作のライブラリに、<code>struct</code>の並びを変えるマクロ<code>MYLIB_WIDE</code>があります。混在を防ぐには、ヘッダーに何を書けばよいですか。</li>
+<li><code>/MT</code>のEXEから、<code>/MD</code>のDLLを使うのは問題ありませんか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch30">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2038">Linker Tools Error LNK2038</a>、<a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-warning-lnk4098">Linker Tools Warning LNK4098</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/preprocessor/detect-mismatch">detect_mismatch pragma</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017">C++ binary compatibility between Visual Studio versions</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch29.html">← 第29章 C++例外とアンワインド</a> ／ <a href="index.html">目次</a> ／ <a href="ch31.html">第31章 ベース再配置とASLR →</a></footer>
+</body>
+</html>

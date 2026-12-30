@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第14章 書いていない関数が呼ばれる - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch13.html">← 第13章</a> ／ <a href="index.html">目次</a> ／ <a href="ch15.html">第15章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第14章 書いていない関数が呼ばれる</h1>
+
+<p>前章で、未定義のシンボルを見やすく報告できるようになりました。すると、奇妙なことに気付きます。<b>自分では一度も書いていない関数</b>が、未定義だと言われるのです。</p>
+
+<p>この章では、リンカーのコードを1行も変えません。調べるのは、コンパイラーとリンカーの間にある「暗黙の約束」です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>3つの小さなプログラムがあります。</p>
+
+<p class="file">samples/ch14/stack.cpp</p>
+<pre data-src="samples/ch14/stack.cpp">
+// 100KBのローカル配列を使う。
+extern "C" int entry() {
+    volatile char buffer[100 * 1024];
+    buffer[0] = 40;
+    buffer[sizeof(buffer) - 1] = 2;
+    return buffer[0] + buffer[sizeof(buffer) - 1];
+}</pre>
+
+<p class="file">samples/ch14/floating.cpp</p>
+<pre data-src="samples/ch14/floating.cpp">
+// 浮動小数点の計算をする。
+static double half(double x) {
+    return x * 0.5;
+}
+
+extern "C" int entry() {
+    volatile double value = 84.0;
+    return static_cast&lt;int&gt;(half(value));
+}</pre>
+
+<p class="file">samples/ch14/initialize.cpp</p>
+<pre data-src="samples/ch14/initialize.cpp">
+// 配列を0で初期化し、構造体を複製する。
+struct Table {
+    int values[500];
+};
+
+static int sum(const volatile Table&amp; table) {
+    int total = 0;
+    for (int i = 0; i &lt; 500; ++i) total += table.values[i];
+    return total;
+}
+
+Table source;
+
+extern "C" int entry() {
+    Table table = {};
+    table.values[3] = 42;
+    source = table;
+    return sum(source);
+}</pre>
+
+<p>どれも関数を外から借りてはいません。しかし、リンクすると失敗します。</p>
+
+<pre data-log="ch14-before#stack">
+&gt; minilink stack.obj /ENTRY:entry
+minilink: error ML3004: undefined symbol '__chkstk'
+    referenced by stack.obj in 'entry'
+[exit code: 1]</pre>
+
+<pre data-log="ch14-before#floating">
+&gt; minilink floating.obj /ENTRY:entry
+minilink: error ML3004: undefined symbol '_fltused'
+[exit code: 1]</pre>
+
+<pre data-log="ch14-before#initialize">
+&gt; minilink initialize.obj /ENTRY:entry
+minilink: error ML3004: undefined symbol 'memcpy'
+    referenced by initialize.obj in 'entry'
+minilink: error ML3004: undefined symbol 'memset'
+    referenced by initialize.obj in 'entry'
+[exit code: 1]</pre>
+
+<p><code>__chkstk</code>、<code>_fltused</code>、<code>memcpy</code>、<code>memset</code>を参照したのは、コンパイラーです。</p>
+
+<h2>2. 仕組み</h2>
+
+<p>コンパイラーは、命令だけでは済まない処理を、決まった名前の関数に任せます。普通は、その関数をCRTが提供します。<code>/Zl</code>でCRTとの結び付きを断っている今は、自分で用意しなければなりません。</p>
+
+<h3>__chkstk：スタックを1ページずつ伸ばす</h3>
+
+<p>Windowsは、スタック用の番地を最初に予約しますが、メモリーは一部にしか割り当てません。境目には<b>ガードページ（guard page）</b>があり、そこに触れると、Windowsがスタックを1ページ伸ばして、次のガードページを作ります。</p>
+
+<figure>
+<svg viewBox="0 0 740 54" role="img" aria-label="100KB下にいきなり触ると、ガードページを飛び越えてしまう">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="162" y="31" text-anchor="end">番地が大きい → 小さい</text>
+  <rect class="box" x="172" y="8" width="85" height="36"/><text x="214" y="31" text-anchor="middle">使用中</text>
+  <rect class="box" x="257" y="8" width="147" height="36"/><text x="330" y="31" text-anchor="middle">ガードページ</text>
+  <rect class="box" x="404" y="8" width="126" height="36"/><text x="467" y="31" text-anchor="middle">未割り当て</text>
+  <rect class="hot" x="531" y="8" width="124" height="36"/><text x="592" y="31" text-anchor="middle">100KB先</text>
+</svg>
+<figcaption>図14-1　100KB下にいきなり触ると、ガードページを飛び越えてしまう</figcaption>
+</figure>
+
+<p>ガードページを飛び越えると、未割り当ての場所に触れることになり、アクセス違反になります。そこで、1ページ（4KB）を超える領域を使う関数では、先頭で<code>__chkstk</code>を呼び、1ページずつ順番に触れます。</p>
+
+<pre data-log="ch14#disasm" data-lines="2-5">
+  0000000000000000: B8 08 90 01 00     mov         eax,19008h
+  0000000000000005: E8 00 00 00 00     call        __chkstk
+  000000000000000A: 48 2B E0           sub         rsp,rax
+  000000000000000D: C6 04 24 28        mov         byte ptr [rsp],28h</pre>
+
+<p><code>eax</code>に大きさ（<code>19008</code>、約100KB）を入れて呼び出し、戻ってから<code>rsp</code>を引いています。引数も戻り値も普通の関数とは違う、特別な約束です。</p>
+
+<h3>_fltused：浮動小数点を使う印</h3>
+
+<p><code>_fltused</code>は関数ではなく変数です。参照元が表示されなかったのは、再配置がないからです。値は使わず、「このオブジェクトは浮動小数点を使う」と知らせるためだけに、未定義シンボルとして置かれています。これが未定義シンボルになると、それを定義しているライブラリのメンバーが取り込まれます。</p>
+
+<h3>memsetとmemcpy：書いていない呼び出し</h3>
+
+<p><code>Table table = {};</code>は2,000バイトを0にし、<code>source = table;</code>は2,000バイトを複製します。コンパイラーは、これを<code>memset</code>と<code>memcpy</code>の呼び出しに変えることがあります。最適化によって結果は変わります。</p>
+
+<div class="table"><table>
+<tr><th>オプション</th><th>未定義シンボル</th></tr>
+<tr><td><code>/Od</code></td><td>なし</td></tr>
+<tr><td><code>/O1</code></td><td><code>memcpy</code>、<code>memset</code></td></tr>
+<tr><td><code>/O2</code></td><td><code>memcpy</code>、<code>memset</code></td></tr>
+</table></div>
+
+<p><code>/Od</code>では、その場で繰り返す命令になりました。<b>最適化を変えただけでリンクエラーが出る</b>ことがあるのは、このためです。</p>
+
+<h2>3. 実装</h2>
+
+<p>小さなランタイム<code>nocrt</code>を作ります。</p>
+
+<p class="file">samples/ch14/nocrt.cpp</p>
+<pre data-src="samples/ch14/nocrt.cpp">
+// CRTの代わりに使う、最小のランタイム。
+#include &lt;stddef.h&gt;
+
+// 浮動小数点を使うオブジェクトが参照する印。値は使われない。
+extern "C" int _fltused = 0;
+
+// コンパイラーが用意している関数ではなく、ここに書く関数を使う。
+#pragma function(memset, memcpy)
+
+extern "C" void __stosb(unsigned char*, unsigned char, size_t);
+extern "C" void __movsb(unsigned char*, const unsigned char*, size_t);
+#pragma intrinsic(__stosb, __movsb)
+
+// ループで書くと、最適化で memset の呼び出しに戻されることがある。
+extern "C" void* memset(void* target, int value, size_t size) {
+    __stosb(static_cast&lt;unsigned char*&gt;(target), static_cast&lt;unsigned char&gt;(value), size);
+    return target;
+}
+
+extern "C" void* memcpy(void* target, const void* source, size_t size) {
+    __movsb(static_cast&lt;unsigned char*&gt;(target), static_cast&lt;const unsigned char*&gt;(source), size);
+    return target;
+}</pre>
+
+<p><code>memset</code>の中身をループで書くと、コンパイラーが「これは<code>memset</code>だ」と気付き、自分自身の呼び出しに変えてしまうおそれがあります。<code>__stosb</code>は、<code>rep stosb</code>という1つの命令になる組み込み関数なので、その心配がありません。</p>
+
+<p><code>__chkstk</code>は、レジスターを細かく指定する必要があるので、アセンブリで書きます。</p>
+
+<p class="file">samples/ch14/chkstk.asm</p>
+<pre data-src="samples/ch14/chkstk.asm">
+; 大きなスタックを使う関数の先頭で、コンパイラーが呼ぶ。
+; rax = これから使う大きさ。rax を含め、r10 と r11 以外のレジスターを変えてはいけない。
+.code
+__chkstk proc
+    lea     r10, [rsp + 8]          ; 呼び出し元のスタックの先頭
+    mov     r11, r10
+    sub     r11, rax                ; 新しい底
+next_page:
+    sub     r10, 1000h              ; 1ページずつ下りて、
+    cmp     r10, r11
+    jbe     last_page
+    test    byte ptr [r10], 0       ; 読んで触れる
+    jmp     next_page
+last_page:
+    test    byte ptr [r11], 0
+    ret
+__chkstk endp
+end</pre>
+
+<p><code>test byte ptr [r10], 0</code>は、メモリーを読むだけの命令です。値を変えずに触れることができます。</p>
+
+<p><b>省いたもの</b>：本物の<code>__chkstk</code>は、すでに伸びている範囲を調べて、触れる回数を減らします。また、番地が0より小さくなる場合にも備えています。ここでは扱いません。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p>リンカーを変えていないので、新しい単体テストはありません。累計91件のまま、すべて通ります。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 14</pre>
+
+<p>それぞれ、必要なオブジェクトを加えてリンクします。</p>
+
+<pre data-log="ch14#stack">
+&gt; minilink stack.obj chkstk.obj /ENTRY:entry; .\stack.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch14#floating">
+&gt; minilink floating.obj nocrt.obj /ENTRY:entry; .\floating.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch14#initialize">
+&gt; minilink initialize.obj nocrt.obj chkstk.obj /ENTRY:entry; .\initialize.exe
+[exit code: 42]</pre>
+
+<p>3つとも42を返しました。</p>
+
+<h3>触れなければどうなるか</h3>
+
+<p><code>__chkstk</code>を「すぐに戻るだけの関数」に替えて、確かめます。リンカーから見れば、名前さえ合っていれば問題ありません。</p>
+
+<pre data-log="ch14#bad">
+&gt; minilink stack.obj bad.obj /ENTRY:entry /OUT:bad.exe; .\bad.exe
+[exit code: -1073741819]</pre>
+
+<p>リンクは成功し、実行するとアクセス違反（<code>C0000005</code>）になりました。<b>名前が解決できることと、正しく動くことは別です。</b> リンカーは、関数の中身が約束を守っているかどうかを確かめません。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>どちらのリンカーも、これらの名前を特別扱いしません。CRTのライブラリが定義を持っていて、普通のシンボルとして解決されます。</p>
+
+<p>CRTなしのプログラムを作るときは、コンパイラー側で参照を減らす方法もあります。<code>/GS-</code>は、スタックの破壊を検出する<code>__security_check_cookie</code>の呼び出しをなくします。本書のサンプルで使っているのは、そのためです。<code>/GS</code>は大切な保護機能なので、CRTを使う普通のプログラムでは外さないでください。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>コンパイラーは、書かれていない関数や変数を参照することがある</li>
+<li>普通はCRTが提供している。CRTを使わないなら、自分で用意する</li>
+<li>参照が増えるかどうかは、最適化の設定でも変わる</li>
+<li>リンカーは名前を結び付けるだけで、中身の正しさは保証しない</li>
+</ul>
+
+<ol>
+<li>ローカル配列を<code>char buffer[1000]</code>に減らすと、<code>__chkstk</code>は必要ですか。</li>
+<li><code>memset</code>を自分で書いたとき、<code>#pragma function(memset)</code>を付けないと何が起きると考えられますか。</li>
+<li><code>_fltused</code>を<code>extern "C" char _fltused;</code>と定義しても、リンクは成功しますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch14">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/gs-control-stack-checking-calls">/Gs（Control Stack Checking Calls）</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog">x64 prolog and epilog</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/preprocessor/function-c-cpp">function pragma</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size">Thread Stack Size</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch13.html">← 第13章 未定義と重複を診断する</a> ／ <a href="index.html">目次</a> ／ <a href="ch15.html">第15章 COMDAT：同じ関数がいくつもある →</a></footer>
+</body>
+</html>

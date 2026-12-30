@@ -1,0 +1,827 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第31章 ベース再配置とASLR - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch30.html">← 第30章</a> ／ <a href="index.html">目次</a> ／ <a href="ch32.html">第32章 →</a></nav>
+<p class="part">第7部 ローダーとの協調</p>
+<h1>第31章 ベース再配置とASLR</h1>
+
+<p>第7部では、EXE以外のものを作り、保護機能にも対応します。最初は、プログラムを毎回違う番地に置く仕組みです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch31/base.cpp</p>
+<pre data-src="samples/ch31/base.cpp">
+#include &lt;cstdio&gt;
+
+extern "C" char __ImageBase;  // リンカーが定義する、イメージの先頭
+
+const char* const colors[] = {"red", "green", "blue"};
+
+int main() {
+    std::printf("base: %p\n", &amp;__ImageBase);
+    for (const char* color : colors) std::puts(color);
+}</pre>
+
+<p>自分が置かれた番地を表示します。</p>
+
+<pre data-log="ch31-before#link">
+&gt; minilink base.obj; .\base.exe
+base: 0000000140000000
+red
+green
+blue
+[exit code: 0]</pre>
+
+<p>何度実行しても<code>140000000</code>です。いつも同じ番地にあると、攻撃者は「この関数はここにある」と前もって知ることができます。</p>
+
+<p>置き場所を変えてよいことを示す<code>/DYNAMICBASE</code>は、まだ使えません。</p>
+
+<pre data-log="ch31-before#dynamic">
+&gt; minilink base.obj /DYNAMICBASE
+minilink: error ML1001: unknown option '/DYNAMICBASE'
+[exit code: 1]</pre>
+
+<p>では、ヘッダーの「動かしてよい」という印だけを、手で立てたらどうなるでしょうか。</p>
+
+<pre data-log="ch31-before#move">
+&gt; $b = [IO.File]::ReadAllBytes("$PWD\base.exe"); $o = [BitConverter]::ToInt32($b, 60) + 24; $b[$o + 70] = $b[$o + 70] -bor 0x40; [IO.File]::WriteAllBytes("$PWD\flag.exe", $b); (dumpbin /nologo /headers flag.exe) -match "Dynamic base|Relocations stripped"; .\flag.exe
+                   Relocations stripped
+                   Dynamic base
+base: 0000000140000000
+red
+green
+blue
+[exit code: 0]</pre>
+
+<p>番地は変わりませんでした。動かすために必要な情報がないからです。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>動かすと何が壊れるか</h3>
+
+<p>起動のたびに置き場所を変える保護機能を、<b>ASLR（address space layout randomization）</b>と呼びます。EXEを<code>10000</code>だけずらして置くと、何を直す必要があるでしょうか。</p>
+
+<div class="table"><table>
+<tr><th>書かれている値</th><th>例</th><th>ずらすと</th></tr>
+<tr><td>次の命令からの距離</td><td><code>REL32</code>、<code>call main</code></td><td>両方が一緒に動くので、<b>変わらない</b></td></tr>
+<tr><td>イメージの先頭からの距離</td><td><code>ADDR32NB</code>、<code>.pdata</code></td><td><b>変わらない</b></td></tr>
+<tr><td>セクションの先頭からの距離</td><td><code>SECREL</code>、TLS</td><td><b>変わらない</b></td></tr>
+<tr><td>番地そのもの</td><td><code>ADDR64</code>、<code>colors[0]</code></td><td><code>10000</code>を足す必要がある</td></tr>
+</table></div>
+
+<p>直すのは<code>ADDR64</code>の場所だけです。x64の命令は、ほとんどがRIP相対（第10章）なので、直す場所はわずかです。</p>
+
+<p><code>ADDR64</code>でも、行き先が絶対シンボル（第18章）なら直してはいけません。番地ではなく、ただの数だからです。一方、<code>__ImageBase</code>（第25章）は番地なので、直す必要があります。</p>
+
+<h3><code>.reloc</code>セクション</h3>
+
+<p>リンカーは、直す場所の一覧を<code>.reloc</code>に書きます。ローダーが、起動のときに読んで直します。これを<b>ベース再配置（base relocation）</b>と呼びます。</p>
+
+<p>4KBのページごとに、ブロックを作ります。</p>
+
+<figure>
+<svg viewBox="0 0 740 104" role="img" aria-label="1つのブロック">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="62" y="31" text-anchor="end">ブロック</text>
+  <rect class="box" x="72" y="8" width="171" height="36"/><text x="158" y="31" text-anchor="middle">ページのRVA（4）</text>
+  <rect class="hot" x="243" y="8" width="235" height="36"/><text x="361" y="31" text-anchor="middle">ブロックの大きさ（4）</text>
+  <rect class="box" x="478" y="8" width="104" height="36"/><text x="530" y="31" text-anchor="middle">項目（2）</text>
+  <rect class="box" x="582" y="8" width="104" height="36"/><text x="634" y="31" text-anchor="middle">項目（2）</text>
+  <rect class="box" x="686" y="8" width="50" height="36"/><text x="711" y="31" text-anchor="middle">...</text>
+  <text x="62" y="81" text-anchor="end">項目</text>
+  <rect class="box" x="72" y="58" width="180" height="36"/><text x="162" y="81" text-anchor="middle">種類（4ビット）</text>
+  <rect class="hot" x="252" y="58" width="340" height="36"/><text x="422" y="81" text-anchor="middle">ページの中の位置（12ビット）</text>
+</svg>
+<figcaption>図31-1　1つのブロック</figcaption>
+</figure>
+
+<p>項目が2バイトで済むのは、ページの番号をブロックで1回だけ書くからです。RVA <code>2008</code>の<code>ADDR64</code>なら、ページは<code>2000</code>、項目は種類<code>A</code>（64ビットを直す）と位置<code>008</code>で、<code>A008</code>になります。項目が奇数個なら、0を1つ足してブロックを4の倍数にそろえます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/base_relocation.h</p>
+<pre data-src="src/minilink_core/base_relocation.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// .reloc セクションの中身を作る。rvas は、番地そのもの（8バイト）を書いた場所。順番は問わない。
+std::vector&lt;std::byte&gt; make_base_relocations(std::vector&lt;std::uint32_t&gt; rvas);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/base_relocation.cpp</p>
+<pre data-src="src/minilink_core/base_relocation.cpp">
+#include "minilink_core/base_relocation.h"
+
+#include &lt;algorithm&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/pe.h"
+
+namespace minilink {
+
+std::vector&lt;std::byte&gt; make_base_relocations(std::vector&lt;std::uint32_t&gt; rvas) {
+    constexpr std::uint32_t kPageMask = 0xFFF;
+    constexpr std::size_t kHeaderSize = sizeof(pe::BaseRelocationBlock);
+    std::ranges::sort(rvas);
+    std::vector&lt;std::byte&gt; out;
+    for (auto it = rvas.begin(); it != rvas.end();) {
+        // 同じページの分をまとめて、1つのブロックにする。
+        const std::uint32_t page = *it &amp; ~kPageMask;
+        const auto end = std::find_if(
+            it, rvas.end(), [&amp;](std::uint32_t rva) { return (rva &amp; ~kPageMask) != page; });
+        const auto count = static_cast&lt;std::size_t&gt;(end - it);
+        // 項目は2バイト。ブロックの大きさを4の倍数にするため、奇数なら0の項目を1つ加える。
+        const std::size_t size = kHeaderSize + (count + count % 2) * sizeof(std::uint16_t);
+        const std::size_t start = out.size();
+        out.resize(start + size);
+        const auto block = std::span(out).subspan(start);
+        store_le(block, offsetof(pe::BaseRelocationBlock, page_rva), page);
+        store_le(block, offsetof(pe::BaseRelocationBlock, size), static_cast&lt;std::uint32_t&gt;(size));
+        for (std::size_t offset = kHeaderSize; it != end; ++it, offset += sizeof(std::uint16_t)) {
+            const auto entry =
+                static_cast&lt;std::uint16_t&gt;(pe::kBaseRelocationDir64 &lt;&lt; 12 | (*it &amp; kPageMask));
+            store_le(block, offset, entry);
+        }
+    }
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -24,6 +24,7 @@ struct DataDirectory {
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
+ inline constexpr std::size_t kDirectoryException = 3;
++inline constexpr std::size_t kDirectoryBaseRelocation = 5;
+ inline constexpr std::size_t kDirectoryTls = 9;
+ inline constexpr std::size_t kDirectoryLoadConfig = 10;
+ inline constexpr std::size_t kDirectoryImportAddressTable = 12;
+@@ -57,6 +58,16 @@ struct RuntimeFunction {
+ };
+ static_assert(sizeof(RuntimeFunction) == 12);
+ 
++// .reloc は、ページごとのブロックの並び。この後に2バイトの項目が続く。
++struct BaseRelocationBlock {
++    std::uint32_t page_rva;
++    std::uint32_t size;  // この8バイトと項目を合わせた大きさ
++};
++static_assert(sizeof(BaseRelocationBlock) == 8);
++
++// 項目の上位4ビット。64ビットの番地に、ずれた距離を足す
++inline constexpr std::uint16_t kBaseRelocationDir64 = 10;
++
+ // PE32+（64ビット）のオプショナルヘッダー。
+ struct OptionalHeader {
+     std::uint16_t magic;
+@@ -105,6 +116,8 @@ inline constexpr std::uint16_t kFileExecutable = 0x0002;
+ inline constexpr std::uint16_t kFileLargeAddressAware = 0x0020;
+ 
+ // オプショナルヘッダーの dll_characteristics
++inline constexpr std::uint16_t kDllHighEntropyVa = 0x0020;  // 4GBより上のどこに置いてもよい
++inline constexpr std::uint16_t kDllDynamicBase = 0x0040;    // 起動のたびに置き場所を変えてよい
+ inline constexpr std::uint16_t kDllNxCompatible = 0x0100;
+ inline constexpr std::uint16_t kDllTerminalServerAware = 0x8000;
+ </pre>
+
+<p>場所を集めるのは、再配置を適用するときです。</p>
+
+<p class="file">src/minilink_core/relocation.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/relocation.h">
+@@ -37,6 +37,7 @@ struct RelocationTarget {
+     std::uint64_t rva = 0;
+     std::uint16_t section_number = 0;     // 出力セクションの番号。1から始まる
+     std::uint64_t offset_in_section = 0;  // 出力セクションの先頭からの距離
++    bool absolute = false;                // イメージを別の番地に置いても変わらない値か
+ };
+ 
+ // data はセクションの中身、section_rva はその先頭のRVA。</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -3,7 +3,10 @@
+ #include &lt;format&gt;
+ #include &lt;string&gt;
+ #include &lt;utility&gt;
++#include &lt;vector&gt;
+ 
++#include "minilink_core/align.h"
++#include "minilink_core/base_relocation.h"
+ #include "minilink_core/coff.h"
+ #include "minilink_core/comdat.h"
+ #include "minilink_core/common.h"
+@@ -68,13 +71,14 @@ std::optional&lt;std::uint32_t&gt; find_entry(const SymbolTable&amp; symbols, const Layout
+ }
+ 
+ // 定義の番地を求める。出力しないセクションにあるなら、値を返さない。
+-std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const Layout&amp; layout) {
++std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const Layout&amp; layout,
++                                            std::uint64_t image_base) {
+     const Symbol&amp; symbol = *definition.symbol;
+     if (symbol.section_number == kSymbolImage) return RelocationTarget{.rva = symbol.value};
+     if (symbol.section_number &lt; 0) {
+         // 絶対シンボルは番地そのものを表すので、イメージベースを引いてRVAにそろえる。
+         // 0より小さくなるときは、64ビットの2の補数で表す。
+-        return RelocationTarget{.rva = symbol.value - kImageBase};
++        return RelocationTarget{.rva = symbol.value - image_base, .absolute = true};
+     }
+     const Placement&amp; placement =
+         layout.placements[definition.object_index][symbol.section_number - 1];
+@@ -85,8 +89,10 @@ std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const
+ }
+ 
+ // 1つの出力セクションに、再配置を適用する。
++// 番地そのものを書いた場所のRVAを、base_relocations に加える。
+ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const ObjectList&amp; objects,
+-              const SymbolTable&amp; symbols, const Layout&amp; layout, Diagnostics&amp; diagnostics) {
++              const SymbolTable&amp; symbols, const Layout&amp; layout, std::uint64_t image_base,
++              std::vector&lt;std::uint32_t&gt;&amp; base_relocations, Diagnostics&amp; diagnostics) {
+     for (const PlacedSection&amp; input : output.inputs) {
+         const ObjectFile&amp; object = *objects[input.object_index];
+         if (input.section-&gt;relocations.empty()) continue;
+@@ -106,16 +112,19 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+                     std::format("{}: symbol '{}' is not defined", where(), symbol.name));
+                 continue;
+             }
+-            const auto target = find_target(definition, layout);
++            const auto target = find_target(definition, layout, image_base);
+             if (!target) {
+                 diagnostics.error(
+                     DiagCode::DiscardedSection,
+                     std::format("{}: symbol '{}' is in a discarded section", where(), symbol.name));
+                 continue;
+             }
+-            switch (apply_relocation(data, relocation, output.rva + input.offset, *target,
+-                                     kImageBase)) {
++            const std::uint32_t rva = output.rva + input.offset;
++            switch (apply_relocation(data, relocation, rva, *target, image_base)) {
+                 case RelocationResult::Applied:
++                    if (relocation.type == coff::kRelAddr64 &amp;&amp; !target-&gt;absolute) {
++                        base_relocations.push_back(rva + relocation.offset);
++                    }
+                     break;
+                 case RelocationResult::OutOfReach:
+                     diagnostics.error(
+@@ -132,6 +141,28 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+     }
+ }
+ 
++// 最後のセクションとして .reloc を加える。
++void add_reloc_section(std::vector&lt;std::uint32_t&gt; base_relocations, Image&amp; image,
++                       Diagnostics&amp; diagnostics) {
++    std::vector&lt;std::byte&gt; data = make_base_relocations(std::move(base_relocations));
++    if (data.empty()) return;
++    const ImageSection&amp; last = image.sections.back();
++    const auto size = static_cast&lt;std::uint32_t&gt;(data.size());
++    const auto rva =
++        static_cast&lt;std::uint32_t&gt;(align_up(last.rva + last.virtual_size, kSectionAlignment));
++    if (rva + data.size() &gt; kMaxImageSize) {
++        diagnostics.error(DiagCode::ImageTooLarge, "no room for .reloc within 2 GB");
++        return;
++    }
++    image.sections.push_back({.name = ".reloc",
++                              .characteristics = coff::kSectionInitializedData |
++                                                 coff::kSectionDiscardable | coff::kSectionRead,
++                              .rva = rva,
++                              .virtual_size = size,
++                              .data = std::move(data)});
++    image.directories[pe::kDirectoryBaseRelocation] = {.rva = rva, .size = size};
++}
++
+ }  // namespace
+ 
+ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+@@ -152,18 +183,25 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     const auto entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+-    Image image{.subsystem = entry-&gt;subsystem, .entry_rva = *entry_rva};
++    Image image{.base = options.image_base,
++                .dynamic_base = options.dynamic_base,
++                .subsystem = entry-&gt;subsystem,
++                .entry_rva = *entry_rva};
++    std::vector&lt;std::uint32_t&gt; base_relocations;
+     image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
+     image.directories[pe::kDirectoryLoadConfig] = find_load_config(symbols, *layout);
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
+-        relocate(section, output, objects, symbols, *layout, diagnostics);
++        relocate(section, output, objects, symbols, *layout, image.base, base_relocations,
++                 diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
+     set_tls_directory(symbols, *layout, image);
+     set_exception_directory(*layout, image, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
++    if (image.dynamic_base) add_reloc_section(std::move(base_relocations), image, diagnostics);
++    if (diagnostics.has_errors()) return std::nullopt;
+     return image;
+ }
+ </pre>
+
+<p><code>.reloc</code>の大きさは、再配置を適用し終わるまで分かりません。そこで、<b>最後のセクション</b>として加えます。ほかのセクションの番地は変わりません。<code>DISCARDABLE</code>は「起動した後は捨ててよい」という印です。</p>
+
+<p>ヘッダーの大きさだけは、先に1つ分の余裕を見ておく必要があります。</p>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -13,8 +13,7 @@
+ namespace minilink {
+ namespace {
+ 
+-constexpr std::uint64_t kMaxImageSize = 0x80000000;  // 2GB
+-constexpr std::size_t kMaxSections = 96;             // Windowsのローダーの上限
++constexpr std::size_t kMaxSections = 96;  // Windowsのローダーの上限
+ 
+ constexpr std::uint32_t kAccessMask =
+     coff::kSectionExecute | coff::kSectionRead | coff::kSectionWrite;
+@@ -118,10 +117,10 @@ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagno
+             output.inputs.push_back({.section = &amp;input, .object_index = i, .section_index = j});
+         }
+     }
+-    if (layout.sections.size() &gt; kMaxSections) {
++    if (layout.sections.size() &gt;= kMaxSections) {
+         diagnostics.error(DiagCode::TooManySections,
+                           std::format("the output would have {} sections; Windows allows {}",
+-                                      layout.sections.size(), kMaxSections));
++                                      layout.sections.size() + 1, kMaxSections));
+         return std::nullopt;
+     }
+ 
+@@ -138,7 +137,8 @@ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagno
+     }
+ 
+     // 2. 前から順に番地を割り当てる。計算は64ビットで行い、上限を超えたら止める。
+-    std::uint64_t rva = first_section_rva(layout.sections.size());
++    // 後で .reloc を加えられるように、ヘッダーに1つ分の余裕を持たせる。
++    std::uint64_t rva = first_section_rva(layout.sections.size() + 1);
+     std::uint16_t number = 0;
+     for (OutputSection&amp; output : layout.sections) {
+         output.rva = static_cast&lt;std::uint32_t&gt;(rva);</pre>
+
+<p class="file">src/minilink_core/image.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.h">
+@@ -10,8 +10,9 @@
+ 
+ namespace minilink {
+ 
+-inline constexpr std::uint64_t kImageBase = 0x140000000;
++inline constexpr std::uint64_t kDefaultExeBase = 0x140000000;
+ inline constexpr std::uint32_t kSectionAlignment = 0x1000;  // メモリー上の間隔
++inline constexpr std::uint64_t kMaxImageSize = 0x80000000;  // 2GB
+ inline constexpr std::uint32_t kFileAlignment = 0x200;      // ファイル上の間隔
+ 
+ struct ImageSection {
+@@ -24,6 +25,8 @@ struct ImageSection {
+ 
+ // 書き出す直前の実行可能ファイル。
+ struct Image {
++    std::uint64_t base = kDefaultExeBase;  // できれば置いてほしい番地
++    bool dynamic_base = false;             // 別の番地に置かれても動くか
+     std::uint16_t subsystem = pe::kSubsystemConsole;
+     std::uint32_t entry_rva = 0;
+     std::array&lt;pe::DataDirectory, 16&gt; directories{};</pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -36,7 +36,8 @@ coff::FileHeader make_file_header(const Image&amp; image) {
+         .time_date_stamp = 0,  // 同じ入力から、いつも同じ出力を作る
+         .size_of_optional_header = sizeof(pe::OptionalHeader),
+         .characteristics =
+-            pe::kFileRelocsStripped | pe::kFileExecutable | pe::kFileLargeAddressAware,
++            static_cast&lt;std::uint16_t&gt;(pe::kFileExecutable | pe::kFileLargeAddressAware |
++                                       (image.dynamic_base ? 0 : pe::kFileRelocsStripped)),
+     };
+ }
+ 
+@@ -44,14 +45,16 @@ pe::OptionalHeader make_optional_header(const Image&amp; image) {
+     pe::OptionalHeader header{
+         .magic = pe::kMagicPe32Plus,
+         .address_of_entry_point = image.entry_rva,
+-        .image_base = kImageBase,
++        .image_base = image.base,
+         .section_alignment = kSectionAlignment,
+         .file_alignment = kFileAlignment,
+         .major_os_version = 6,
+         .major_subsystem_version = 6,
+         .size_of_headers = headers_size(image.sections.size()),
+         .subsystem = image.subsystem,
+-        .dll_characteristics = pe::kDllNxCompatible | pe::kDllTerminalServerAware,
++        .dll_characteristics = static_cast&lt;std::uint16_t&gt;(
++            pe::kDllNxCompatible | pe::kDllTerminalServerAware |
++            (image.dynamic_base ? pe::kDllDynamicBase | pe::kDllHighEntropyVa : 0)),
+         .size_of_stack_reserve = 0x100000,
+         .size_of_stack_commit = 0x1000,
+         .size_of_heap_reserve = 0x100000,</pre>
+
+<p>オプションは3つです。<code>/BASE</code>は優先する番地、<code>/DYNAMICBASE:NO</code>と<code>/FIXED</code>は動かさない指定です。<b>既定では動かせるようにします。</b></p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -9,20 +9,23 @@
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/directive.h"
+ #include "minilink_core/file_system.h"
++#include "minilink_core/image.h"
+ #include "minilink_core/pe.h"
+ 
+ namespace minilink {
+ 
+ struct Options {
+-    std::vector&lt;std::string&gt; inputs;           // 指定された順
+-    std::string output;                        // /OUT。指定がなければ、最初の入力の名前から決める
+-    std::string entry;                         // /ENTRY。空なら、リンクするときに決める
+-    std::optional&lt;std::uint16_t&gt; subsystem;    // /SUBSYSTEM。同上
+-    std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
+-    Directives directives;                     // オブジェクトにも書ける指示
+-    bool verbose = false;                      // /VERBOSE
+-    bool show_help = false;                    // /HELP または /?
+-    bool dump = false;                         // /DUMP または --dump
++    std::vector&lt;std::string&gt; inputs;             // 指定された順
++    std::string output;                          // /OUT。指定がなければ、最初の入力の名前から決める
++    std::string entry;                           // /ENTRY。空なら、リンクするときに決める
++    std::optional&lt;std::uint16_t&gt; subsystem;      // /SUBSYSTEM。同上
++    std::uint64_t image_base = kDefaultExeBase;  // /BASE
++    bool dynamic_base = true;                    // /DYNAMICBASE。/FIXED なら false
++    std::vector&lt;std::string&gt; library_folders;    // /LIBPATH と、環境変数 LIB
++    Directives directives;                       // オブジェクトにも書ける指示
++    bool verbose = false;                        // /VERBOSE
++    bool show_help = false;                      // /HELP または /?
++    bool dump = false;                           // /DUMP または --dump
+ };
+ 
+ // 引数を解釈する。誤りがあっても最後まで調べ、すべて diagnostics に加える。</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -1,6 +1,7 @@
+ #include "minilink_core/command_line.h"
+ 
+ #include &lt;algorithm&gt;
++#include &lt;charconv&gt;
+ #include &lt;format&gt;
+ #include &lt;utility&gt;
+ 
+@@ -21,6 +22,36 @@ void parse_subsystem(const std::string&amp; arg, std::string_view value, Options&amp; op
+     }
+ }
+ 
++// "/BASE:0x180000000" の値を読む。0x がなければ10進数とみなす。
++void parse_base(const std::string&amp; arg, std::string_view value, Options&amp; options,
++                Diagnostics&amp; diagnostics) {
++    const bool hex = value.starts_with("0x") || value.starts_with("0X");
++    if (hex) value.remove_prefix(2);
++    std::uint64_t base = 0;
++    const char* const end = value.data() + value.size();
++    const auto [last, error] = std::from_chars(value.data(), end, base, hex ? 16 : 10);
++    constexpr std::uint64_t kLimit = 0x7FFF'0000'0000;  // 利用者のプログラムが使える範囲
++    if (error != std::errc{} || last != end || base == 0 || base % 0x10000 != 0 || base &gt; kLimit) {
++        diagnostics.error(DiagCode::InvalidOptionValue,
++                          std::format("option '{}' requires a multiple of 64 KB", arg));
++        return;
++    }
++    options.image_base = base;
++}
++
++// "/NAME" なら true、"/NAME:NO" なら false を設定する。
++void parse_switch(const std::string&amp; arg, std::string_view value, bool&amp; result,
++                  Diagnostics&amp; diagnostics) {
++    if (value.empty()) {
++        result = true;
++    } else if (equals_ignore_case(value, "NO")) {
++        result = false;
++    } else {
++        diagnostics.error(DiagCode::InvalidOptionValue,
++                          std::format("option '{}' accepts only NO", arg));
++    }
++}
++
+ // パスから、フォルダーと拡張子を除いた名前を取り出す。
+ std::string_view stem(std::string_view path) {
+     const std::size_t slash = path.find_last_of("/\\");
+@@ -63,6 +94,14 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         options.entry = value;
+     } else if (equals_ignore_case(name, "SUBSYSTEM")) {
+         parse_subsystem(arg, value, options, diagnostics);
++    } else if (equals_ignore_case(name, "BASE")) {
++        parse_base(arg, value, options, diagnostics);
++    } else if (equals_ignore_case(name, "DYNAMICBASE")) {
++        parse_switch(arg, value, options.dynamic_base, diagnostics);
++    } else if (equals_ignore_case(name, "FIXED")) {
++        bool fixed = false;
++        parse_switch(arg, value, fixed, diagnostics);
++        options.dynamic_base = !fixed;
+     } else if (equals_ignore_case(body, "NOLOGO")) {
+         // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+     } else if (equals_ignore_case(body, "VERBOSE")) {</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -25,6 +25,9 @@ constexpr const char* kHelp =
+     "  /OUT:file         output file name\n"
+     "  /ENTRY:function   where execution starts\n"
+     "  /SUBSYSTEM:name   CONSOLE or WINDOWS\n"
++    "  /BASE:address     preferred load address\n"
++    "  /DYNAMICBASE[:NO] allow (default) or forbid loading at a random address\n"
++    "  /FIXED            same as /DYNAMICBASE:NO\n"
+     "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
+     "  /DEFAULTLIB:name  search this library after the others\n"
+     "  /NODEFAULTLIB[:name]\n"</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -21,6 +21,8 @@
+     &lt;ClCompile Include="align.cpp" /&gt;
+     &lt;ClCompile Include="archive.cpp" /&gt;
+     &lt;ClInclude Include="archive.h" /&gt;
++    &lt;ClCompile Include="base_relocation.cpp" /&gt;
++    &lt;ClInclude Include="base_relocation.h" /&gt;
+     &lt;ClInclude Include="byte_reader.h" /&gt;
+     &lt;ClInclude Include="coff.h" /&gt;
+     &lt;ClCompile Include="comdat.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/base_relocation_test.cpp</p>
+<pre data-src="tests/base_relocation_test.cpp">
+#include "minilink_core/base_relocation.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "minilink_core/byte_reader.h"
+
+namespace minilink {
+namespace {
+
+TEST(MakeBaseRelocations, GroupsByPage) {
+    const auto bytes = make_base_relocations({0x2008, 0x1FF8, 0x2000, 0x2FF8, 0x5010, 0x5018});
+    ASSERT_EQ(bytes.size(), 12u + 16u + 12u);
+    const auto u32 = [&amp;](std::size_t offset) { return load_le&lt;std::uint32_t&gt;(bytes, offset); };
+    const auto u16 = [&amp;](std::size_t offset) { return load_le&lt;std::uint16_t&gt;(bytes, offset); };
+    EXPECT_EQ(u32(0), 0x1000u);
+    EXPECT_EQ(u32(4), 12u);
+    EXPECT_EQ(u16(8), 0xAFF8);
+    EXPECT_EQ(u16(10), 0);  // 詰め物
+    EXPECT_EQ(u32(12), 0x2000u);
+    EXPECT_EQ(u32(16), 16u);
+    EXPECT_EQ(u16(20), 0xA000);
+    EXPECT_EQ(u16(22), 0xA008);
+    EXPECT_EQ(u16(24), 0xAFF8);
+    EXPECT_EQ(u32(28), 0x5000u);
+    EXPECT_EQ(u32(32), 12u);
+}
+
+TEST(MakeBaseRelocations, EmptyInputMakesNothing) {
+    EXPECT_TRUE(make_base_relocations({}).empty());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -149,11 +149,23 @@ TEST_F(LinkerTest, AllocatesCommonAndUsesAbsoluteValue) {
+     builder.add_relocation(data, 8, absolute, coff::kRelAddr64);
+     const auto image = link();
+     ASSERT_TRUE(image.has_value());
+-    ASSERT_EQ(image-&gt;sections.size(), 2u);
++    ASSERT_EQ(image-&gt;sections.size(), 3u);
+     EXPECT_EQ(image-&gt;sections[1].data.size(), 16u);
+     EXPECT_EQ(image-&gt;sections[1].virtual_size, 0x20u + 100);  // 32の倍数の位置に100バイト
+     EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 0x140002020u);
+     EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 8), 42u);
++    // 絶対シンボルは動かないので、.reloc の項目は1つだけ（と詰め物）。
++    EXPECT_EQ(image-&gt;directories[5].rva, 0x3000u);
++    EXPECT_EQ(image-&gt;directories[5].size, 12u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[2].data, 8), 0xA000u);
++
++    options.dynamic_base = false;
++    options.image_base = 0x200000000;
++    const auto fixed = link();
++    ASSERT_TRUE(fixed.has_value());
++    EXPECT_EQ(fixed-&gt;sections.size(), 2u);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(fixed-&gt;sections[1].data, 0), 0x200002020u);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(fixed-&gt;sections[1].data, 8), 42u);
+ }
+ 
+ TEST_F(LinkerTest, DefinesLinkerSymbolsAndLoadConfig) {</pre>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -132,7 +132,8 @@ TEST_F(LayoutTest, RejectsTooLargeImage) {
+ 
+ TEST_F(LayoutTest, RejectsTooManySections) {
+     ObjBuilder builder;
+-    for (int i = 0; i &lt; 96; ++i) builder.add_section("s" + std::to_string(i), kData, "x");
++    // Windowsの上限は96個。1個は、後で加える .reloc のために残す。
++    for (int i = 0; i &lt; 95; ++i) builder.add_section("s" + std::to_string(i), kData, "x");
+     add(builder);
+     const auto layout = make_layout(objects, diagnostics);
+     ASSERT_TRUE(layout.has_value());</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -78,6 +78,19 @@ TEST_F(CommandLineTest, AcceptsMergeAndSection) {
+     EXPECT_EQ(diagnostics.error_count(), 4u);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsBaseAndSwitches) {
++    EXPECT_TRUE(parse({"a.obj"}).dynamic_base);
++    EXPECT_FALSE(parse({"a.obj", "/dynamicbase:no"}).dynamic_base);
++    EXPECT_FALSE(parse({"a.obj", "/FIXED"}).dynamic_base);
++    EXPECT_TRUE(parse({"a.obj", "/FIXED:NO"}).dynamic_base);
++    EXPECT_EQ(parse({"a.obj", "/BASE:0x200000000"}).image_base, 0x200000000u);
++    EXPECT_EQ(parse({"a.obj", "/BASE:65536"}).image_base, 0x10000u);
++    EXPECT_FALSE(diagnostics.has_errors());
++    parse({"a.obj", "/BASE:", "/BASE:0x1000", "/BASE:12z", "/BASE:0xFFFFFFFFFFFF0000",
++           "/DYNAMICBASE:YES"});
++    EXPECT_EQ(diagnostics.error_count(), 5u);
++}
++
+ TEST_F(CommandLineTest, RejectsBadEntryAndSubsystem) {
+     parse({"a.obj", "/ENTRY:", "/SUBSYSTEM:NATIVE", "/SUBSYSTEM"});
+     EXPECT_EQ(codes(), (std::vector{DiagCode::MissingOptionValue, DiagCode::InvalidOptionValue,</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -19,6 +19,7 @@
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
++    &lt;ClCompile Include="base_relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="import_table_test.cpp" /&gt;</pre>
+
+<p><code>layout_test.cpp</code>の上限を96から95に変えたのは、1つを<code>.reloc</code>のために残すようにしたからです。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 31</pre>
+
+<p>EXEを8つに複製し、それぞれ実行して番地を集めます。Windowsは、同じファイルには、しばらく同じ番地を使い続けることがあるので、名前を変えて試しています。</p>
+
+<pre data-log="ch31#bases">
+&gt; minilink mt.obj; Test-Bases base.exe; Test-Bases mt.exe
+base.exe: moved: True, several bases: True, output: red green blue
+mt.exe: moved: True, several bases: True, output: red green blue
+[exit code: 0]</pre>
+
+<p>どの実行でも<code>140000000</code>ではない番地に置かれ、何通りかの番地が現れました。<code>colors</code>の文字列も正しく表示されています。</p>
+
+<p>固定したいときは、<code>/FIXED</code>を付けます。</p>
+
+<pre data-log="ch31#fixed">
+&gt; minilink base.obj /FIXED /OUT:fixed.exe; .\fixed.exe
+base: 0000000140000000
+red
+green
+blue
+[exit code: 0]</pre>
+
+<p>優先する番地も変えられます。</p>
+
+<pre data-log="ch31#other">
+&gt; minilink base.obj /FIXED /BASE:0x200000000 /OUT:other.exe; .\other.exe
+base: 0000000200000000
+red
+green
+blue
+[exit code: 0]</pre>
+
+<p>ヘッダーと<code>.reloc</code>の中身を確かめます。</p>
+
+<pre data-log="ch31#headers">
+&gt; (dumpbin /nologo /headers base.exe) -match "Base Relocation Dir|Dynamic base|High Entropy|stripped|^  .reloc name"
+                   High Entropy Virtual Addresses
+                   Dynamic base
+            6000 [      30] RVA [size] of Base Relocation Directory
+  .reloc name
+[exit code: 0]</pre>
+
+<pre data-log="ch31#reloc">
+&gt; (dumpbin /nologo /relocations base.exe) | Select-Object -Skip 3 -First 14
+File Type: EXECUTABLE IMAGE
+
+BASE RELOCATIONS #5
+    1000 RVA,       30 SizeOfBlock
+       0  DIR64      0000000140002E50
+       8  DIR64      0000000140002E50
+      10  DIR64      00000001400035D0
+      18  DIR64      00000001400035F0
+      20  DIR64      00000001400035F0
+      30  DIR64      00000001400034DC
+      40  DIR64      0000000140002210
+      58  DIR64      0000000140002140
+      60  DIR64      0000000140002200
+     8B0  DIR64      0000000140001898
+[exit code: 0]</pre>
+
+<p>右の列は、その場所に書かれている番地です。<code>140001000</code>から<code>140001018</code>までは、インポートの処理で使う関数などです。</p>
+
+<p>テストは累計140件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch31#count">
+&gt; link /nologo base.obj /OUT:ms.exe; foreach ($e in "base.exe", "ms.exe") { "{0}: {1}" -f $e, @((dumpbin /nologo /relocations $e) -match " DIR64 ").Count }; $null
+base.exe: 20
+ms.exe: 21
+
+[exit code: 0]</pre>
+
+<p>直す場所の数は、<code>link.exe</code>とほぼ同じです。1つの差の理由は調べていません。</p>
+
+<p><code>link.exe</code>も、x64では<code>/DYNAMICBASE</code>と<code>/HIGHENTROPYVA</code>が既定で有効です。<code>HIGHENTROPYVA</code>は、4GBより上の広い範囲から置き場所を選んでよいという印です。選べる範囲が広いほど、番地を当てられにくくなります。</p>
+
+<p>保護機能は、番地が固定だと困る特別な理由がない限り、有効にしておきます。デバッグのために固定したい場合も、<code>/FIXED</code>は手元だけで使います。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ASLRは、置き場所を毎回変えて、番地を予想できなくする保護機能</li>
+<li>直す必要があるのは<code>ADDR64</code>で書いた番地だけ。絶対シンボルは直さない</li>
+<li><code>.reloc</code>は、直す場所をページごとにまとめた表。最後のセクションに置く</li>
+</ul>
+
+<ol>
+<li>RVA <code>3010</code>、<code>3018</code>、<code>4000</code>に番地があります。<code>.reloc</code>は何バイトになりますか。</li>
+<li>この章の<code>nocrt.exe</code>には<code>.reloc</code>がありません。それでも、別の番地に置けるのはなぜですか。</li>
+<li>1つのページに番地が512個並ぶとき、<code>.reloc</code>はその何%の大きさになりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch31">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .reloc Section (Image Only)」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/dynamicbase-use-address-space-layout-randomization">/DYNAMICBASE</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/highentropyva-support-64-bit-aslr">/HIGHENTROPYVA</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/base-base-address">/BASE</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch30.html">← 第30章 <code>std::println</code> と混ぜてはいけないもの</a> ／ <a href="index.html">目次</a> ／ <a href="ch32.html">第32章 DLLを作る →</a></footer>
+</body>
+</html>

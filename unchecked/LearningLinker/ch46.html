@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第46章 ほかのリンカーと、その先 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch45.html">← 第45章</a> ／ <a href="index.html">目次</a> ／ <a href="appA.html">付録A →</a></nav>
+<p class="part">第10部 総仕上げ</p>
+<h1>第46章 ほかのリンカーと、その先</h1>
+
+<p>minilinkの実装は、前の章で終わりました。最後の章では、minilinkに<b>できないこと</b>から出発して、ほかのリンカーを見渡します。新しいコードはありません。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>2つの関数を、別のファイルに分けて書きます。</p>
+
+<p class="file">samples/ch46/sum.c</p>
+<pre data-src="samples/ch46/sum.c">
+int sum(int a, int b) { return a + b; }</pre>
+
+<p class="file">samples/ch46/entry.c</p>
+<pre data-src="samples/ch46/entry.c">
+int sum(int a, int b);
+int entry(void) { return sum(40, 2); }</pre>
+
+<p><code>/GL</code>を付けてコンパイルすると、minilinkではリンクできません。</p>
+
+<pre data-log="ch46#gl">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- /GL sum.c entry.c; minilink sum.obj entry.obj /ENTRY:entry }
+sum.c
+entry.c
+minilink: error ML2004: sum.obj: this file is compiled with /GL and contains no machine code; recompile without /GL
+minilink: error ML2004: entry.obj: this file is compiled with /GL and contains no machine code; recompile without /GL
+[exit code: 1]</pre>
+
+<p>第7章で見分けた、機械語の入っていないオブジェクトです。Clangの<code>-flto</code>でも、同じことが起こります。</p>
+
+<pre data-log="ch46#clang-lto">
+&gt; &amp; { clang-cl /c /O2 /Zl /GS- -flto sum.c entry.c; minilink sum.obj entry.obj /ENTRY:entry }
+minilink: error ML2003: sum.obj: machine type 0x4342 is not supported (expected x64, 0x8664)
+minilink: error ML2003: entry.obj: machine type 0x4342 is not supported (expected x64, 0x8664)
+[exit code: 1]</pre>
+
+<p><code>0x4342</code>はマシンの種類ではありません。LLVMのビットコードの先頭にある<code>BC</code>という2文字を、マシンの種類として読んだ値です。minilinkはビットコードを見分けないので、分かりにくいメッセージになっています。</p>
+
+<p>もう1つの「できないこと」は、速さに関するものです。大きなプログラムの1か所だけを直しても、minilinkは毎回、全体をリンクし直します。</p>
+
+<p>この章では、この2つをほかのリンカーがどう扱っているかを調べます。そのあと、Windows以外のファイル形式を見ます。</p>
+
+<h2>2. リンク時の最適化</h2>
+
+<h3>コンパイラーには見えないもの</h3>
+
+<p>普通にコンパイルしてminilinkでリンクすると、次のコードになります。</p>
+
+<pre data-log="ch46#plain">
+&gt; &amp; { cl /nologo /c /O2 /Zl /GS- sum.c entry.c; minilink sum.obj entry.obj /ENTRY:entry /OUT:plain.exe; Get-Code plain.exe; .\plain.exe }
+sum.c
+entry.c
+Generating Code...
+  0000000140001000: 8D 04 11           lea         eax,[rcx+rdx]
+  0000000140001003: C3                 ret
+  0000000140001010: BA 02 00 00 00     mov         edx,2
+  0000000140001015: B9 28 00 00 00     mov         ecx,28h
+  000000014000101A: E9 E1 FF FF FF     jmp         0000000140001000
+[exit code: 42]</pre>
+
+<p><code>entry</code>は、引数を用意して<code>sum</code>へ移るだけです。コンパイラーは<code>entry.c</code>をコンパイルするとき、<code>sum</code>の中身を知りません。<code>sum.c</code>は別のファイルだからです。</p>
+
+<p>同じソースコードを<code>/GL</code>でコンパイルし、<code>link.exe /LTCG</code>でリンクします。</p>
+
+<pre data-log="ch46#ltcg">
+&gt; &amp; { link /NOLOGO /LTCG sum.obj entry.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ltcg.exe; Get-Code ltcg.exe; .\ltcg.exe }
+Generating code
+Finished generating code
+  0000000140001000: B8 2A 00 00 00     mov         eax,2Ah
+  0000000140001005: C3                 ret
+[exit code: 42]</pre>
+
+<p><code>sum</code>は消えて、計算の済んだ<code>2Ah</code>（42）だけが残りました。すべてのファイルがそろうのは、リンクのときです。そこで初めて、ファイルをまたいだ最適化ができます。これを<b>リンク時最適化</b>（Link-Time Optimization、LTO）と呼びます。</p>
+
+<figure>
+<svg viewBox="0 0 740 104" role="img" aria-label="機械語を作る時期">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="34" y="31" text-anchor="end">普通</text>
+  <rect class="box" x="44" y="8" width="85" height="36"/><text x="86" y="31" text-anchor="middle">ソース</text>
+  <rect class="box" x="129" y="8" width="147" height="36"/><text x="202" y="31" text-anchor="middle">コンパイラー</text>
+  <rect class="hot" x="276" y="8" width="108" height="36"/><text x="330" y="31" text-anchor="middle">機械語</text>
+  <rect class="box" x="384" y="8" width="106" height="36"/><text x="437" y="31" text-anchor="middle">リンカー</text>
+  <rect class="box" x="490" y="8" width="57" height="36"/><text x="518" y="31" text-anchor="middle">EXE</text>
+  <text x="34" y="81" text-anchor="end">LTO</text>
+  <rect class="box" x="44" y="58" width="85" height="36"/><text x="86" y="81" text-anchor="middle">ソース</text>
+  <rect class="box" x="129" y="58" width="147" height="36"/><text x="202" y="81" text-anchor="middle">コンパイラー</text>
+  <rect class="box" x="276" y="58" width="106" height="36"/><text x="329" y="81" text-anchor="middle">中間表現</text>
+  <rect class="hot" x="382" y="58" width="254" height="36"/><text x="509" y="81" text-anchor="middle">最適化と機械語の生成</text>
+  <rect class="box" x="636" y="58" width="57" height="36"/><text x="664" y="81" text-anchor="middle">EXE</text>
+</svg>
+<figcaption>図46-1　機械語を作る時期</figcaption>
+</figure>
+
+<p><code>/GL</code>のオブジェクトに入っているのは、機械語になる前の<b>中間表現</b>です。<code>/LTCG</code>を付けた<code>link.exe</code>は、コンパイラーを呼び出して機械語を作らせます。LLDは、LLVMのライブラリを自分の中に持っています。</p>
+
+<pre data-log="ch46#lld-lto">
+&gt; &amp; { lld-link sum.obj entry.obj /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:lto.exe; Get-Code lto.exe; .\lto.exe }
+  0000000140001000: B8 2A 00 00 00     mov         eax,2Ah
+  0000000140001005: C3                 ret
+[exit code: 42]</pre>
+
+<h3>必要なもの</h3>
+
+<p>LTOに対応するリンカーは、コンパイラーに次のことを伝えます。</p>
+
+<ul>
+<li>どの定義が選ばれたか（シンボル解決の結果）</li>
+<li>どのシンボルが、中間表現ではない普通のオブジェクトからも参照されているか</li>
+</ul>
+
+<p>2つ目を伝えないと、コンパイラーが「誰も使っていない」と判断して、必要な関数を消してしまいます。シンボル解決は、機械語がなくてもできます。機械語ができたら、普通のオブジェクトとして、続きの処理をします。</p>
+
+<p>中間表現の形式は、<code>/GL</code>では公開されていません。Microsoftの文書は、別のバージョンのツールでは読めないことが多いと注意しています。そのため、minilinkでは対応できません。</p>
+
+<h3>ThinLTO</h3>
+
+<p>全部のファイルを1つにまとめて最適化すると、時間もメモリーも多く使います。Clangの<b>ThinLTO</b>は、コンパイルのときに、ファイルごとの短い要約を作っておきます。リンクのときは要約だけを集めて全体を調べ、最適化はファイルごとに並列で行います。結果をキャッシュに保存して、変わっていないファイルを省くこともできます。</p>
+
+<h2>3. インクリメンタルリンク</h2>
+
+<p>第40章と同じ、400個のオブジェクトを使います。1つだけを毎回入れ替えて、リンクし直す時間を測ります。</p>
+
+<pre data-log="ch46#incremental">
+&gt; &amp; { Measure-Process 9 "link /INC" { Switch-Input; link "@files.rsp" extra.obj $same /INCREMENTAL /OUT:inc.exe }; Measure-Process 9 "link" { Switch-Input; link "@files.rsp" extra.obj $same /INCREMENTAL:NO /OUT:full.exe }; Measure-Process 9 "lld-link" { Switch-Input; lld-link "@files.rsp" extra.obj $same /OUT:lld.exe }; Measure-Process 9 "minilink" { Switch-Input; minilink "@files.rsp" extra.obj $same /OUT:mini.exe } }
+link /INC        62.2 ms  (min 60.5, max 74.8)
+link            239.4 ms  (min 229.8, max 242.8)
+lld-link        139.6 ms  (min 137.0, max 176.2)
+minilink        222.9 ms  (min 211.6, max 230.2)
+[exit code: 0]</pre>
+
+<p><code>link /INC</code>が、インクリメンタルリンクです。同じ<code>link.exe</code>で全体をリンクするときの、約4分の1の時間で終わりました。どのリンカーにも、使われない関数を消さない設定（<code>/OPT:NOREF</code>、<code>/OPT:NOICF</code>）を付けています。</p>
+
+<p><b>インクリメンタルリンク</b>（incremental linking）では、リンカーが前回の結果を覚えておき、変わった部分だけを書き換えます。できたファイルを比べます。</p>
+
+<pre data-log="ch46#incremental-files">
+&gt; &amp; { Get-Item inc.exe, inc.ilk, full.exe, lld.exe, mini.exe | ForEach-Object { "{0,-10}{1,10} bytes" -f $_.Name, $_.Length } }
+inc.exe      6674944 bytes
+inc.ilk     39833106 bytes
+full.exe     5164032 bytes
+lld.exe      5164032 bytes
+mini.exe     5163520 bytes
+[exit code: 0]</pre>
+
+<p><code>.ilk</code>が、前回の記録です。EXEの約6倍の大きさがあります。EXEも、ほかより約3割大きくなっています。Microsoftの文書は、理由を2つ挙げています。</p>
+
+<ul>
+<li>関数やデータが少し大きくなっても、その場に収まるように、すき間を空けておく</li>
+<li>関数を別の場所へ動かしたとき、呼び出し側を直さずに済むように、飛び先を1か所にまとめた<b>ジャンプサンク</b>を置くことがある</li>
+</ul>
+
+<p>第22章のインポートのサンクと、同じ考え方です。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="ジャンプサンクを挟む">
+  <defs><marker id="a2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="76" y="31" text-anchor="end">呼び出し側</text>
+  <rect class="box" x="86" y="8" width="68" height="36"/><text x="120" y="31" text-anchor="middle">call</text>
+  <rect class="box" x="154" y="8" width="68" height="36"/><text x="188" y="31" text-anchor="middle">call</text>
+  <rect class="box" x="222" y="8" width="68" height="36"/><text x="256" y="31" text-anchor="middle">call</text>
+  <text x="76" y="115" text-anchor="end">サンク</text>
+  <rect class="box" x="86" y="92" width="33" height="36"/><text x="102" y="115" text-anchor="middle"></text>
+  <rect class="hot" x="119" y="92" width="196" height="36"/><text x="217" y="115" text-anchor="middle">jmp 新しい場所</text>
+  <rect class="box" x="315" y="92" width="33" height="36"/><text x="331" y="115" text-anchor="middle"></text>
+  <text x="76" y="199" text-anchor="end">関数</text>
+  <rect class="box" x="86" y="176" width="189" height="36"/><text x="181" y="199" text-anchor="middle">元の場所（空き）</text>
+  <rect class="box" x="275" y="176" width="33" height="36"/><text x="292" y="199" text-anchor="middle"></text>
+  <rect class="box" x="308" y="176" width="126" height="36"/><text x="371" y="199" text-anchor="middle">新しい場所</text>
+  <path class="arrow" marker-end="url(#a2)" d="M120 44L217 89"/>
+  <path class="arrow" marker-end="url(#a2)" d="M188 44L217 89"/>
+  <path class="arrow" marker-end="url(#a2)" d="M256 44L217 89"/>
+  <path class="arrow" marker-end="url(#a2)" d="M217 128L371 173"/>
+</svg>
+<figcaption>図46-2　ジャンプサンクを挟む</figcaption>
+</figure>
+
+<p>引き換えに失うものもあります。出力が、それまでの履歴によって変わります。第40章で目指した「同じ入力からは同じ出力」は成り立ちません。また、<code>/OPT:REF</code>、<code>/OPT:ICF</code>とは同時に使えません。使われない関数を消したり、関数をまとめたりすると、1か所の変更の影響が全体に広がるからです。Microsoftの文書も、配布するビルドでは使わないように勧めています。</p>
+
+<p>LLDとminilinkは、いつも全体をリンクします。<code>lld-link</code>は<code>/INCREMENTAL</code>を受け付けますが、<code>.ilk</code>は作りません。ヘルプによると、「中身が変わらなければ、インポートライブラリを書き直さない」という意味に使っています。それでも十分に速ければ、履歴を管理する複雑さがいりません。</p>
+
+<h2>4. リンカーの比較</h2>
+
+<p>第30章のC++プログラムを、3つのリンカーで処理します。</p>
+
+<pre data-log="ch46#versions">
+&gt; &amp; { (link 2&gt;&amp;1)[0].ToString(); lld-link --version }
+Microsoft (R) Incremental Linker Version 14.52.37032.0
+LLD 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211)
+[exit code: 0]</pre>
+
+<pre data-log="ch46#compare">
+&gt; &amp; { minilink $common /OUT:minilink.exe; lld-link $common /OUT:lld-link.exe; link $common /INCREMENTAL:NO /OUT:link.exe.exe; Rename-Item link.exe.exe ms-link.exe; "minilink", "lld-link", "ms-link" | ForEach-Object { Show-Result $_ } }
+minilink    497152 bytes  6 sections  sorted: [1, 2, 3]
+lld-link    499200 bytes  8 sections  sorted: [1, 2, 3]
+ms-link     489472 bytes  6 sections  sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<p>どれも同じように動きます。セクションの分け方と大きさは違います。</p>
+
+<div class="table"><table>
+<tr><th>項目</th><th>minilink</th><th>link.exe</th><th>LLD</th><th>mold</th></tr>
+<tr><td>本書で動かしたか</td><td>はい</td><td>はい</td><td>はい（COFF、ELF）</td><td>いいえ</td></tr>
+<tr><td>主な対象</td><td>x64のPE</td><td>PE</td><td>PE、ELF、Mach-O、Wasm</td><td>ELF。Mach-OとPEはベータ版</td></tr>
+<tr><td>LTO</td><td>なし</td><td><code>/LTCG</code></td><td>LLVMのLTO、ThinLTO</td><td>本書では調べていない</td></tr>
+<tr><td>インクリメンタルリンク</td><td>なし</td><td>あり</td><td>なし</td><td>本書では調べていない</td></tr>
+<tr><td>並列化</td><td>第40章の範囲</td><td>文書では確認できていない</td><td>あり</td><td>ほぼすべての段階</td></tr>
+</table></div>
+
+<p>mold以外の行は、本書で動かしたか、参考資料の文書で確かめたことです。</p>
+
+<h3>LLDの設計</h3>
+
+<p>LLDは、ファイル形式ごとに別のリンカーとして作られています。設計は共通ですが、コードはほとんど共有していません。形式の違いを隠す層を作っても、複雑さに見合わないと判断したためです。</p>
+
+<p>本書では、次の考え方がLLDの設計に近くなりました。</p>
+
+<ul>
+<li>名前の検索は1回だけにして、あとはポインターや番号でたどる</li>
+<li>ライブラリの中のシンボルも、最初に全部覚えておく。ライブラリを書く順に、結果があまり左右されない</li>
+<li>入力のセクションを1つの部品として扱う。リンカーが作るデータも、同じ部品にする</li>
+</ul>
+
+<h3>moldの設計</h3>
+
+<p>moldは、LLDの元の作者が新しく作っているリンカーです。moldの作者は論文で、これまでのリンカーが並列化しにくい原因として、シンボル解決とライブラリの処理が絡み合っていることを挙げています。moldは両者を切り離し、処理全体を並列にしています。論文によると、実際の大きなプログラムで、LLDの2.4倍から16.1倍の速さです。<b>これは作者による計測で、本書では確かめていません。</b></p>
+
+<p>minilinkの第40章の計測でも、並列にしていないシンボル解決などが残っていました。同じ問題が、小さな規模で現れたものです。</p>
+
+<h2>5. ELFとMach-O</h2>
+
+<h3>ELF</h3>
+
+<p>ELFは、LinuxなどのOSで使われる形式です。付属のClangとLLDで、Windowsの上でも作れます。</p>
+
+<p class="file">samples/ch46/start.c</p>
+<pre data-src="samples/ch46/start.c">
+int sum(int a, int b);
+
+// Linuxには、CRTなしで呼べる ExitProcess がない。システムコールで終了する。
+void _start(void) {
+    __asm__ volatile("syscall" : : "a"(60L), "D"((long)sum(40, 2)));
+}</pre>
+
+<pre data-log="ch46#elf">
+&gt; &amp; { clang --target=x86_64-linux-gnu -O2 -c sum.c start.c; ld.lld sum.o start.o -o prog; llvm-readobj --elf-output-style=GNU -r start.o; llvm-readobj --elf-output-style=GNU -h -l prog }
+
+Relocation section '.rela.text' at offset 0x170 contains 1 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+000000000000000c  0000000400000004 R_X86_64_PLT32         0000000000000000 sum - 4
+
+Relocation section '.rela.eh_frame' at offset 0x188 contains 1 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000000020  0000000200000002 R_X86_64_PC32          0000000000000000 .text + 0
+ELF Header:
+  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
+  Class:                             ELF64
+  Data:                              2's complement, little endian
+  Version:                           1 (current)
+  OS/ABI:                            UNIX - System V
+  ABI Version:                       0
+  Type:                              EXEC (Executable file)
+  Machine:                           Advanced Micro Devices X86-64
+  Version:                           0x1
+  Entry point address:               0x201180
+  Start of program headers:          64 (bytes into file)
+  Start of section headers:          816 (bytes into file)
+  Flags:                             0x0
+  Size of this header:               64 (bytes)
+  Size of program headers:           56 (bytes)
+  Number of program headers:         4
+  Size of section headers:           64 (bytes)
+  Number of section headers:         7
+  Section header string table index: 5
+
+Elf file type is EXEC (Executable file)
+Entry point 0x201180
+There are 4 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  PHDR           0x000040 0x0000000000200040 0x0000000000200040 0x0000e0 0x0000e0 R   0x8
+  LOAD           0x000000 0x0000000000200000 0x0000000000200000 0x00016c 0x00016c R   0x1000
+  LOAD           0x000170 0x0000000000201170 0x0000000000201170 0x00002c 0x00002c R E 0x1000
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x0
+
+ Section to Segment mapping:
+  Segment Sections...
+   00
+   01     .eh_frame
+   02     .text
+   03
+   None   .comment .symtab .shstrtab .strtab
+[exit code: 0]</pre>
+
+<p>Linuxで実行してはいません。形式を見るだけです。</p>
+
+<div class="table"><table>
+<tr><th>COFFとPE</th><th>ELF</th></tr>
+<tr><td>オブジェクトと実行ファイルで、形式が違う</td><td>どちらも同じ形式</td></tr>
+<tr><td>セクションを、そのままメモリーに置く</td><td>セクションをまとめた<b>セグメント</b>を置く</td></tr>
+<tr><td>加数は、書き換える場所に入っている</td><td>加数は、再配置レコードに入っている（<code>sum - 4</code>）</td></tr>
+<tr><td><code>REL32</code>は、次の命令の先頭が基準</td><td><code>PC32</code>は、書き換える場所が基準。だから加数が-4になる</td></tr>
+<tr><td>COMDATセクション</td><td>COMDATグループ</td></tr>
+<tr><td>DLLの名前と関数名を、組で記録する</td><td>ライブラリの一覧と、シンボルの一覧は別</td></tr>
+</table></div>
+
+<p>最後の行は、動作の違いにつながります。Windowsでは「<code>KERNEL32.dll</code>の<code>ExitProcess</code>」のように、どのDLLの関数かまで、リンクのときに決まります。ELFでは普通、名前だけを記録し、実行時に読み込んだライブラリを順に探します。</p>
+
+<p>第10章で手計算した「P + 4」と、ELFの「加数が-4」は、同じ計算の別の書き方です。</p>
+
+<h3>Mach-O</h3>
+
+<p>Mach-Oは、macOSなどで使われる形式です。オブジェクトだけを作ってみます。</p>
+
+<pre data-log="ch46#macho">
+&gt; &amp; { clang --target=x86_64-apple-macos13 -O2 -c entry.c -o entry.o; llvm-readobj --file-headers -r entry.o }
+
+File: entry.o
+Format: Mach-O 64-bit x86-64
+Arch: x86_64
+AddressSize: 64bit
+MachHeader {
+  Magic: Magic64 (0xFEEDFACF)
+  CpuType: X86-64 (0x1000007)
+  CpuSubType: CPU_SUBTYPE_X86_64_ALL (0x3)
+  FileType: Relocatable (0x1)
+  NumOfLoadCommands: 4
+  SizeOfLoadCommands: 440
+  Flags [ (0x2000)
+    MH_SUBSECTIONS_VIA_SYMBOLS (0x2000)
+  ]
+  Reserved: 0x0
+}
+Relocations [
+  Section __text {
+    0x10 1 2 1 X86_64_RELOC_BRANCH 0 _sum
+  }
+  Section __compact_unwind {
+    0x0 0 3 0 X86_64_RELOC_UNSIGNED 0 __text
+  }
+]
+[exit code: 0]</pre>
+
+<p><code>MH_SUBSECTIONS_VIA_SYMBOLS</code>は、「シンボルの位置で、セクションを分割してよい」という印です。COFFの<code>/Gy</code>は、関数ごとに別のセクションを作りました（第35章）。Mach-Oは、1つのセクションをリンカーが切り分けます。使われない関数を消すという目的は同じです。</p>
+
+<p>ヘッダーのあとには、<b>ロードコマンド</b>が並びます。セグメントの置き方、使うライブラリ、エントリーポイントなどを、OSへの指示の列として書きます。</p>
+
+<h3>共通するもの</h3>
+
+<p>形式は違っても、リンカーの仕事は変わりません。</p>
+
+<ol>
+<li>オブジェクトを読む</li>
+<li>シンボルを解決する</li>
+<li>セクションを配置し、アドレスを決める</li>
+<li>再配置を適用する</li>
+<li>OSが読める形で書き出す</li>
+</ol>
+
+<p>本書の第2部から第5部で作ったものです。</p>
+
+<h2>6. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 46</pre>
+
+<p>計測の値は、コンピューターの状態によって変わります。</p>
+
+<h2>7. ここから先へ</h2>
+
+<p>minilinkを、自分で育ててみてください。おすすめの順に挙げます。</p>
+
+<ul>
+<li><b>ビットコードを見分ける。</b> 最初に見た分かりにくいメッセージを直します。第7章の<code>identify_file</code>に、1つ加えるだけです。</li>
+<li><b><code>/MANIFEST:EMBED</code>に対応する。</b> 第34章のリソースを、リンカーの中で作ります。</li>
+<li><b>並列にする範囲を広げる。</b> 第40章の計測で、残っていた段階を狙います。</li>
+<li><b>型情報をPDBに書く。</b> 第43章で省いた部分です。公開されている情報が少なく、手ごわい題材です。</li>
+<li><b>ELFを出力する。</b> オブジェクトの読み取りから始めて、もう1つのリンカーを作ります。</li>
+</ul>
+
+<p>リンカーのエラーが出たら、本書の始めの章を思い出してください。未解決のシンボルは名前と定義の問題、範囲外の再配置は距離の問題です。今なら、どの段階で何が起きたのかを、自分で追えます。</p>
+
+<h2>8. まとめと練習問題</h2>
+
+<ul>
+<li>LTOは、機械語を作る仕事をリンクのときまで遅らせて、ファイルをまたいだ最適化をする</li>
+<li>インクリメンタルリンクは、再現性と大きさを引き換えにして、開発中の待ち時間を減らす</li>
+<li>ELFとMach-Oでも、リンカーの5つの仕事は同じ</li>
+</ul>
+
+<ol>
+<li>LTOのとき、普通のオブジェクトから参照されている関数を、コンパイラーに伝えなかったら、どのようなエラーになりますか。</li>
+<li>インクリメンタルリンクと<code>/OPT:ICF</code>を、同時に使えないのはなぜですか。まとめた2つの関数の片方だけを変更した場合で考えてください。</li>
+<li>ELFの<code>sum - 4</code>の再配置を計算してください。書き換える場所は<code>20118C</code>、<code>sum</code>は<code>201170</code>とします。同じ配置で、COFFの<code>REL32</code>（書き換える場所の値は0）ではどうなりますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch46">付録G</a>にあります。</p>
+
+<h2>9. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/gl-whole-program-optimization">/GL (Whole program optimization)</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/ltcg-link-time-code-generation">/LTCG (Link-time code generation)</a>（Microsoft Learn）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/incremental-link-incrementally">/INCREMENTAL (Link incrementally)</a>（Microsoft Learn）</li>
+<li><a href="https://llvm.org/docs/LinkTimeOptimization.html">LLVM Link Time Optimization: Design and Implementation</a>（LLVM）</li>
+<li><a href="https://clang.llvm.org/docs/ThinLTO.html">ThinLTO</a>（Clang）</li>
+<li><a href="https://lld.llvm.org/NewLLD.html">The ELF, COFF and Wasm Linkers</a>（LLD）：Design、Efficient archive file handling</li>
+<li><a href="https://lld.llvm.org/MachO/index.html">Mach-O LLD Port</a>（LLD）</li>
+<li><a href="https://github.com/rui314/mold">mold: A Modern Linker</a>（GitHub）、<a href="https://arxiv.org/abs/2608.23228">mold: A Massively Parallel Linker</a>（arXiv）</li>
+<li><a href="https://gabi.xinuos.com/">System V Application Binary Interface</a>：ELFの仕様</li>
+</ul>
+
+<footer><a href="ch45.html">← 第45章 セルフホスト</a> ／ <a href="index.html">目次</a> ／ <a href="appA.html">付録A →</a></footer>
+</body>
+</html>

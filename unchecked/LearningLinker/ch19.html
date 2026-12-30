@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第19章 静的ライブラリの中身 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch18.html">← 第18章</a> ／ <a href="index.html">目次</a> ／ <a href="ch20.html">第20章 →</a></nav>
+<p class="part">第5部 ライブラリとDLLの利用</p>
+<h1>第19章 静的ライブラリの中身</h1>
+
+<p>オブジェクトが増えてくると、毎回すべてをコマンドラインに並べるのは大変です。そこで、オブジェクトをまとめた<b>静的ライブラリ（static library）</b>、つまり<code>.lib</code>を使います。この章では、まずライブラリを読めるようにします。取り込みは次章です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>2つのオブジェクトを、<code>lib</code>コマンドで1つにまとめます。</p>
+
+<p class="file">samples/ch19/add.cpp</p>
+<pre data-src="samples/ch19/add.cpp">
+int add(int a, int b) {
+    return a + b;
+}</pre>
+
+<p class="file">samples/ch19/a_function_with_long_name.cpp</p>
+<pre data-src="samples/ch19/a_function_with_long_name.cpp">
+int total = 0;
+
+int subtract(int a, int b) {
+    return a - b;
+}</pre>
+
+<pre data-log="ch19-before#dump">
+&gt; minilink --dump math.lib
+minilink: error ML2004: math.lib: this file is a library; libraries are not supported yet
+[exit code: 1]</pre>
+
+<p>第7章で「ライブラリだ」と見分けられるようにはしましたが、中は読めません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>ファイルを並べただけの入れ物</h3>
+
+<p>ライブラリの形式は<b>アーカイブ（archive）</b>と呼ばれます。圧縮も暗号化もなく、ファイルを順番に並べただけです。先頭には<code>!&lt;arch&gt;</code>という印があります。</p>
+
+<pre data-log="ch19#hex" data-lines="2-10">
+0000  21 3C 61 72 63 68 3E 0A 2F 20 20 20 20 20 20 20  !&lt;arch&gt;./
+0010  20 20 20 20 20 20 20 20 31 37 39 38 36 30 39 36          17986096
+0020  38 30 20 20 20 20 20 20 20 20 20 20 20 20 20 20  80
+0030  30 20 20 20 20 20 20 20 36 31 20 20 20 20 20 20  0       61
+0040  20 20 60 0A 00 00 00 03 00 00 01 5C 00 00 01 5C    `........\...\
+0050  00 00 04 6C 3F 73 75 62 74 72 61 63 74 40 40 59  ...l?subtract@@Y
+0060  41 48 48 48 40 5A 00 3F 74 6F 74 61 6C 40 40 33  AHHH@Z.?total@@3
+0070  48 41 00 3F 61 64 64 40 40 59 41 48 48 48 40 5A  HA.?add@@YAHHH@Z
+0080  00 0A                                            ..</pre>
+
+<p>それぞれのファイル（<b>メンバー</b>）の前に、60バイトのヘッダーが付きます。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>意味</th><th>例</th></tr>
+<tr><td>0</td><td>16</td><td>名前</td><td><code>/</code></td></tr>
+<tr><td>10</td><td>12</td><td>作成時刻</td><td></td></tr>
+<tr><td>1C</td><td>6 + 6</td><td>所有者とグループ</td><td></td></tr>
+<tr><td>28</td><td>8</td><td>ファイルのモード</td><td><code>0</code></td></tr>
+<tr><td>30</td><td>10</td><td>大きさ（<b>10進数の文字</b>）</td><td><code>61</code></td></tr>
+<tr><td>3A</td><td>2</td><td>終わりの印</td><td><code>60 0A</code></td></tr>
+</table></div>
+
+<p>数値が文字で書かれているのは、古いUnixの形式を受け継いでいるためです。メンバーは偶数の位置から始まるので、大きさが奇数なら1バイト詰めます。最初のメンバーは61バイトなので、<code>44 + 3D = 81</code>の次、<code>82</code>から次のメンバーが始まります。</p>
+
+<h3>索引</h3>
+
+<p>最初のメンバーの名前は<code>/</code>です。これは普通のファイルではなく、<b>シンボル名からメンバーを引く索引</b>です。ライブラリに数千のメンバーがあっても、全部を開かずに「<code>add</code>の定義はどこか」が分かります。</p>
+
+<figure>
+<svg viewBox="0 0 740 54" role="img" aria-label="ライブラリの構成">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="70" y="31" text-anchor="end">math.lib</text>
+  <rect class="box" x="80" y="8" width="34" height="36"/><text x="97" y="31" text-anchor="middle">印</text>
+  <rect class="hot" x="114" y="8" width="121" height="36"/><text x="175" y="31" text-anchor="middle">索引1（/）</text>
+  <rect class="hot" x="235" y="8" width="121" height="36"/><text x="295" y="31" text-anchor="middle">索引2（/）</text>
+  <rect class="box" x="356" y="8" width="136" height="36"/><text x="424" y="31" text-anchor="middle">長い名前（//）</text>
+  <rect class="box" x="491" y="8" width="163" height="36"/><text x="573" y="31" text-anchor="middle">a_function….obj</text>
+  <rect class="box" x="654" y="8" width="82" height="36"/><text x="695" y="31" text-anchor="middle">add.obj</text>
+</svg>
+<figcaption>図19-1　ライブラリの構成</figcaption>
+</figure>
+
+<p><code>44</code>からの中身を読んでみましょう。</p>
+
+<pre>00 00 00 03                          シンボルの数：3
+00 00 01 5C  00 00 01 5C  00 00 04 6C  メンバーの位置
+?subtract@@YAHHH@Z\0 ?total@@3HA\0 ?add@@YAHHH@Z\0</pre>
+
+<p>今までの整数と、バイトの順番が違います。<code>00 00 00 03</code>で3、つまり<b>ビッグエンディアン</b>です。</p>
+
+<p>MSVCの<code>lib</code>は、同じ<code>/</code>という名前で2つ目の索引も作ります。こちらはリトルエンディアンで、名前が辞書順に並んでいます。</p>
+
+<div class="table"><table>
+<tr><th></th><th>第1リンカーメンバー</th><th>第2リンカーメンバー</th></tr>
+<tr><td>バイトの順番</td><td>ビッグエンディアン</td><td>リトルエンディアン</td></tr>
+<tr><td>名前の順番</td><td>メンバーの順</td><td>辞書順（二分探索ができる）</td></tr>
+<tr><td>メンバーの指し方</td><td>位置を直接書く</td><td>位置の表の番号（16ビット）で書く</td></tr>
+</table></div>
+
+<h3>長い名前</h3>
+
+<p>ヘッダーの名前の欄は16バイトです。入りきらない名前は<code>//</code>というメンバーに集め、ヘッダーには<code>/0</code>のように位置を書きます。第4章で見た、セクション名の書き方と似ています。ただし、参照先は別の表で、こちらの位置には先頭の4バイトのような欄が含まれません。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/archive.h</p>
+<pre data-src="src/minilink_core/archive.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+
+namespace minilink {
+
+// ライブラリに入っている1つのファイル。
+struct ArchiveMember {
+    std::uint32_t offset = 0;  // メンバーヘッダーの位置。索引はこの値で指す
+    std::string name;
+    std::span&lt;const std::byte&gt; data;
+};
+
+// 索引の1項目：「この名前の定義は、このメンバーにある」。
+struct ArchiveSymbol {
+    std::string_view name;
+    std::size_t member_index = 0;
+};
+
+// 解析済みのライブラリ。
+struct Archive {
+    std::string path;
+    std::vector&lt;std::byte&gt; bytes;
+    std::vector&lt;ArchiveMember&gt; members;  // 索引などの特別なメンバーを除く。offset の小さい順
+    std::vector&lt;ArchiveSymbol&gt; symbols;
+
+    Archive() = default;
+    // data と name は bytes の中を指すので、複製を禁止する。
+    Archive(Archive&amp;&amp;) = default;
+    Archive&amp; operator=(Archive&amp;&amp;) = default;
+};
+
+// 形式に誤りがあれば diagnostics に加え、値を返さない。
+std::optional&lt;Archive&gt; parse_archive(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                     Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/archive.cpp</p>
+<pre data-src="src/minilink_core/archive.cpp">
+#include "minilink_core/archive.h"
+
+#include &lt;algorithm&gt;
+#include &lt;charconv&gt;
+#include &lt;format&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/byte_reader.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::size_t kMagicSize = 8;  // "!&lt;arch&gt;\n"
+
+// メンバーの前に付くヘッダー。すべての欄が文字で、余りは空白で埋める。
+struct MemberHeader {
+    char name[16];
+    char date[12];
+    char user_id[6];
+    char group_id[6];
+    char mode[8];
+    char size[10];  // 10進数。ヘッダーを含まない
+    char end[2];    // "`\n"
+};
+static_assert(sizeof(MemberHeader) == 60);
+static_assert(offsetof(MemberHeader, size) == 48);
+
+std::string_view as_text(std::span&lt;const std::byte&gt; bytes) {
+    return {reinterpret_cast&lt;const char*&gt;(bytes.data()), bytes.size()};
+}
+
+std::string_view trim_right(std::string_view text) {
+    const std::size_t last = text.find_last_not_of(' ');
+    return last == std::string_view::npos ? std::string_view{} : text.substr(0, last + 1);
+}
+
+std::optional&lt;std::uint32_t&gt; parse_decimal(std::string_view text) {
+    std::uint32_t value = 0;
+    const char* const end = text.data() + text.size();
+    const auto [last, error] = std::from_chars(text.data(), end, value);
+    if (error != std::errc{} || last != end) return std::nullopt;
+    return value;
+}
+
+class ArchiveParser {
+public:
+    ArchiveParser(Archive&amp; archive, Diagnostics&amp; diagnostics)
+        : archive_(archive), reader_(archive.bytes), diagnostics_(diagnostics) {}
+
+    bool parse() {
+        std::uint64_t offset = kMagicSize;
+        while (offset &lt; reader_.size()) {
+            const auto next = parse_member(offset);
+            if (!next) return false;
+            offset = *next;
+        }
+        // 第2リンカーメンバーがあれば、そちらを使う。
+        return second_index_ ? parse_second_index(*second_index_)
+                             : !first_index_ || parse_first_index(*first_index_);
+    }
+
+private:
+    // 次のメンバーの位置を返す。
+    std::optional&lt;std::uint64_t&gt; parse_member(std::uint64_t offset) {
+        const auto header = read(offset, sizeof(MemberHeader), "member header");
+        if (!header) return std::nullopt;
+        const std::string_view text = as_text(*header);
+        const std::string_view name =
+            trim_right(text.substr(offsetof(MemberHeader, name), sizeof(MemberHeader::name)));
+        const auto size = parse_decimal(
+            trim_right(text.substr(offsetof(MemberHeader, size), sizeof(MemberHeader::size))));
+        if (!size || !text.ends_with("`\n")) {
+            malformed(std::format("member at 0x{:X} has an invalid header", offset));
+            return std::nullopt;
+        }
+        const auto data = read(offset + sizeof(MemberHeader), *size, "archive member");
+        if (!data || !add_member(static_cast&lt;std::uint32_t&gt;(offset), name, *data)) {
+            return std::nullopt;
+        }
+        const std::uint64_t end = offset + sizeof(MemberHeader) + *size;
+        return end + end % 2;  // メンバーは偶数の位置から始まる
+    }
+
+    bool add_member(std::uint32_t offset, std::string_view name, std::span&lt;const std::byte&gt; data) {
+        if (name == "/") {
+            // 同じ名前で2つある。1つ目と2つ目で形式が違う。
+            (first_index_ ? second_index_ : first_index_) = data;
+            return true;
+        }
+        if (name == "//") {
+            long_names_ = as_text(data);
+            return true;
+        }
+        if (name.starts_with("/&lt;")) return true;  // 知らない特別なメンバーは読み飛ばす
+
+        ArchiveMember member{.offset = offset, .data = data};
+        if (name.starts_with('/')) {
+            const auto position = parse_decimal(name.substr(1));
+            if (!position || *position &gt;= long_names_.size()) {
+                return malformed(std::format("member at 0x{:X} has an invalid name", offset));
+            }
+            const std::string_view rest = long_names_.substr(*position);
+            member.name = rest.substr(0, rest.find_first_of(std::string_view("\0\n", 2)));
+        } else {
+            member.name = name;
+        }
+        if (member.name.ends_with('/')) member.name.pop_back();
+        archive_.members.push_back(std::move(member));
+        return true;
+    }
+
+    // 第1リンカーメンバー。整数はビッグエンディアンで、位置と名前が1対1に並ぶ。
+    bool parse_first_index(std::span&lt;const std::byte&gt; data) {
+        auto u32 = [&amp;](std::size_t offset) {
+            return std::byteswap(load_le&lt;std::uint32_t&gt;(data, offset));
+        };
+        if (data.size() &lt; 4) return bad_index();
+        const std::uint32_t count = u32(0);
+        if (count &gt; (data.size() - 4) / 4) return bad_index();
+        std::string_view names = as_text(data.subspan(4 + std::size_t{count} * 4));
+        for (std::size_t i = 0; i &lt; count; ++i) {
+            if (!add_symbol(names, u32(4 + i * 4))) return bad_index();
+        }
+        return true;
+    }
+
+    // 第2リンカーメンバー。リトルエンディアンで、名前は辞書順に並ぶ。
+    bool parse_second_index(std::span&lt;const std::byte&gt; data) {
+        if (data.size() &lt; 4) return bad_index();
+        const std::uint32_t member_count = load_le&lt;std::uint32_t&gt;(data, 0);
+        if (member_count &gt; (data.size() - 4) / 4) return bad_index();
+        const auto offsets = data.subspan(4, std::size_t{member_count} * 4);
+        const auto rest = data.subspan(4 + offsets.size());
+        if (rest.size() &lt; 4) return bad_index();
+        const std::uint32_t symbol_count = load_le&lt;std::uint32_t&gt;(rest, 0);
+        if (symbol_count &gt; (rest.size() - 4) / 2) return bad_index();
+        std::string_view names = as_text(rest.subspan(4 + std::size_t{symbol_count} * 2));
+        for (std::size_t i = 0; i &lt; symbol_count; ++i) {
+            const auto number = load_le&lt;std::uint16_t&gt;(rest, 4 + i * 2);  // 1から始まる
+            if (number == 0 || number &gt; member_count) return bad_index();
+            if (!add_symbol(names, load_le&lt;std::uint32_t&gt;(offsets, (number - 1) * 4u))) {
+                return bad_index();
+            }
+        }
+        return true;
+    }
+
+    // names の先頭から名前を1つ取り出し、offset にあるメンバーと結び付ける。
+    bool add_symbol(std::string_view&amp; names, std::uint32_t offset) {
+        const std::size_t end = names.find('\0');
+        const auto member =
+            std::ranges::lower_bound(archive_.members, offset, {}, &amp;ArchiveMember::offset);
+        if (end == std::string_view::npos || member == archive_.members.end() ||
+            member-&gt;offset != offset) {
+            return false;
+        }
+        archive_.symbols.push_back(
+            {.name = names.substr(0, end),
+             .member_index = static_cast&lt;std::size_t&gt;(member - archive_.members.begin())});
+        names.remove_prefix(end + 1);
+        return true;
+    }
+
+    bool bad_index() { return malformed("the symbol index is broken"); }
+
+    bool malformed(std::string_view message) {
+        diagnostics_.error(DiagCode::MalformedArchive,
+                           std::format("{}: {}", archive_.path, message));
+        return false;
+    }
+
+    std::optional&lt;std::span&lt;const std::byte&gt;&gt; read(std::uint64_t offset, std::uint64_t size,
+                                                   std::string_view what) {
+        const auto bytes = reader_.slice(offset, size);
+        if (bytes) return *bytes;
+        malformed(std::format("{} is outside the file (offset 0x{:X}, size 0x{:X})", what,
+                              bytes.error().offset, bytes.error().size));
+        return std::nullopt;
+    }
+
+    Archive&amp; archive_;
+    ByteReader reader_;
+    Diagnostics&amp; diagnostics_;
+    std::optional&lt;std::span&lt;const std::byte&gt;&gt; first_index_;
+    std::optional&lt;std::span&lt;const std::byte&gt;&gt; second_index_;
+    std::string_view long_names_;
+};
+
+}  // namespace
+
+std::optional&lt;Archive&gt; parse_archive(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                     Diagnostics&amp; diagnostics) {
+    Archive archive;
+    archive.path = std::move(path);
+    archive.bytes = std::move(bytes);
+    if (!ArchiveParser(archive, diagnostics).parse()) return std::nullopt;
+    return archive;
+}
+
+}  // namespace minilink</pre>
+
+<p>設計で注意したことは3つです。</p>
+
+<ul>
+<li><b>件数は掛け算の前に検査する。</b> <code>count &gt; (size - 4) / 4</code>のように割り算で比べると、あふれません</li>
+<li><b>知らない特別なメンバーは読み飛ばす。</b> 名前が<code>/&lt;</code>で始まるものには、<code>/&lt;XFGHASHMAP&gt;/</code>のような例があります。将来増えても、必要な情報でなければ失敗しません</li>
+<li><b>索引が、実在するメンバーを指しているか確かめる。</b> 途中の位置を指していたら、壊れたライブラリです</li>
+</ul>
+
+<p><code>std::byteswap</code>は、C++23で加わったバイトの順番を逆にする関数です。</p>
+
+<p class="file">src/minilink_core/dump.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.h">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;string&gt;
+ 
++#include "minilink_core/archive.h"
+ #include "minilink_core/object_file.h"
+ 
+ namespace minilink {
+@@ -9,4 +10,7 @@ namespace minilink {
+ // /DUMP の表示を作る。
+ std::string dump_object(const ObjectFile&amp; object);
+ 
++// ライブラリのメンバーと索引を、人が読める形にする。
++std::string dump_archive(const Archive&amp; archive);
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/dump.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.cpp">
+@@ -136,4 +136,20 @@ std::string dump_object(const ObjectFile&amp; object) {
+     return out;
+ }
+ 
++std::string dump_archive(const Archive&amp; archive) {
++    std::string out = std::format("{}: library, {} bytes\n", archive.path, archive.bytes.size());
++    auto it = std::back_inserter(out);
++    std::format_to(it, "\nmembers: {}\n{:&gt;8} {:&gt;8}  {}\n", archive.members.size(), "offset", "size",
++                   "name");
++    for (const ArchiveMember&amp; member : archive.members) {
++        std::format_to(it, "{:&gt;8X} {:&gt;8X}  {}\n", member.offset, member.data.size(), member.name);
++    }
++    std::format_to(it, "\nindex: {}\n{:&gt;8}  {}\n", archive.symbols.size(), "member", "symbol");
++    for (const ArchiveSymbol&amp; symbol : archive.symbols) {
++        std::format_to(it, "{:&gt;8X}  {}\n", archive.members[symbol.member_index].offset,
++                       symbol.name);
++    }
++    return out;
++}
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -7,9 +7,11 @@
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
++#include "minilink_core/archive.h"
+ #include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/dump.h"
++#include "minilink_core/file_kind.h"
+ #include "minilink_core/linker.h"
+ #include "minilink_core/object_file.h"
+ 
+@@ -25,9 +27,19 @@ constexpr const char* kHelp =
+     "  /NOLOGO           accepted for compatibility\n"
+     "  /HELP, /?         show this help\n";
+ 
+-// 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
+-ObjectList load_objects(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagnostics) {
++struct Inputs {
+     ObjectList objects;
++    std::vector&lt;Archive&gt; archives;
++    std::string dump;  // /DUMP で表示する内容。入力の順に並べる
++};
++
++// 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
++Inputs load_inputs(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagnostics) {
++    Inputs inputs;
++    auto add_dump = [&amp;](const std::string&amp; text) {
++        if (!inputs.dump.empty()) inputs.dump += '\n';
++        inputs.dump += text;
++    };
+     for (const std::string&amp; path : options.inputs) {
+         auto bytes = files.read(path);
+         if (!bytes) {
+@@ -35,11 +47,17 @@ ObjectList load_objects(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp;
+                               std::format("cannot read '{}': {}", path, describe(bytes.error())));
+             continue;
+         }
+-        if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
+-            objects.push_back(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
++        if (identify_file(*bytes) == FileKind::Archive) {
++            if (auto archive = parse_archive(path, std::move(*bytes), diagnostics)) {
++                if (options.dump) add_dump(dump_archive(*archive));
++                inputs.archives.push_back(std::move(*archive));
++            }
++        } else if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
++            if (options.dump) add_dump(dump_object(*object));
++            inputs.objects.push_back(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
+         }
+     }
+-    return objects;
++    return inputs;
+ }
+ 
+ RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+@@ -58,18 +76,15 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler de
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+-    ObjectList objects = load_objects(options, files, diagnostics);
+-    if (options.dump) {
+-        std::string output;
+-        for (const auto&amp; object : objects) {
+-            if (!output.empty()) output += '\n';
+-            output += dump_object(*object);
+-        }
+-        return finish(std::move(output), diagnostics);
+-    }
++    Inputs inputs = load_inputs(options, files, diagnostics);
++    if (options.dump) return finish(std::move(inputs.dump), diagnostics);
+ 
++    if (!inputs.archives.empty()) {
++        diagnostics.error(DiagCode::NotImplemented,
++                          "linking with libraries is not implemented yet");
++    }
+     if (diagnostics.has_errors()) return finish("", diagnostics);
+-    const std::optional&lt;Image&gt; image = link_objects(objects, options, diagnostics);
++    const std::optional&lt;Image&gt; image = link_objects(inputs.objects, options, diagnostics);
+     if (!image) return finish("", diagnostics);
+ 
+     if (const auto written = files.write(options.output, write_image(*image)); !written) {</pre>
+
+<p>拡張子ではなく中身で見分けるので、<code>.lib</code>でない名前のライブラリも読めます。リンクに使おうとすると、まだ「未実装」のエラーになります。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -26,6 +26,7 @@ enum class DiagCode {
+     MalformedObject = 2002,
+     UnsupportedMachine = 2003,
+     UnsupportedFileKind = 2004,
++    MalformedArchive = 2005,
+     InvalidEntryPoint = 3001,
+     ImageTooLarge = 3002,
+     TooManySections = 3003,</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -19,6 +19,8 @@
+   &lt;ItemGroup&gt;
+     &lt;ClInclude Include="align.h" /&gt;
+     &lt;ClCompile Include="align.cpp" /&gt;
++    &lt;ClCompile Include="archive.cpp" /&gt;
++    &lt;ClInclude Include="archive.h" /&gt;
+     &lt;ClInclude Include="byte_reader.h" /&gt;
+     &lt;ClInclude Include="coff.h" /&gt;
+     &lt;ClCompile Include="comdat.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p>ライブラリのバイト列を作る<code>ArchiveBuilder</code>を用意します。</p>
+
+<p class="file">tests/archive_builder.h</p>
+<pre data-src="tests/archive_builder.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;string&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+
+// テスト用に、ライブラリのバイト列を組み立てる。
+class ArchiveBuilder {
+public:
+    bool second_index = true;  // 第2リンカーメンバーを付ける
+
+    // symbols は、このメンバーが定義するシンボルの名前。
+    void add(std::string name, const std::vector&lt;std::byte&gt;&amp; data,
+             std::vector&lt;std::string&gt; symbols) {
+        std::string text;
+        for (const std::byte b : data) text.push_back(std::to_integer&lt;char&gt;(b));
+        members_.push_back({std::move(name), std::move(text), std::move(symbols)});
+    }
+
+    // 名前をそのまま書いた、特別なメンバーを加える。
+    void add_special(std::string name, std::string data) { specials_ += member(name, data); }
+
+    std::string build() const {
+        std::string long_names;
+        std::vector&lt;std::string&gt; names;
+        std::uint32_t symbol_count = 0;
+        std::string symbol_names;
+        for (const Entry&amp; e : members_) {
+            if (e.name.size() &lt; 16) {
+                names.push_back(e.name + "/");
+            } else {
+                names.push_back("/" + std::to_string(long_names.size()));
+                long_names += e.name + '\0';
+            }
+            for (const std::string&amp; symbol : e.symbols) symbol_names += symbol + '\0';
+            symbol_count += static_cast&lt;std::uint32_t&gt;(e.symbols.size());
+        }
+
+        // 索引の大きさは中身によらないので、先に位置を計算できる。
+        const auto count = static_cast&lt;std::uint32_t&gt;(members_.size());
+        const std::size_t first_size = 4 + 4 * symbol_count + symbol_names.size();
+        const std::size_t second_size =
+            4 + 4 * members_.size() + 4 + 2 * symbol_count + symbol_names.size();
+        std::size_t offset = 8 + padded(first_size) + (second_index ? padded(second_size) : 0) +
+                             padded(long_names.size()) + specials_.size();
+        std::string first = big_endian(symbol_count);
+        std::string second = ObjBuilder::le(count);
+        std::string numbers;
+        std::string body;
+        for (std::size_t i = 0; i &lt; members_.size(); ++i) {
+            const auto position = static_cast&lt;std::uint32_t&gt;(offset + body.size());
+            second += ObjBuilder::le(position);
+            for (std::size_t k = 0; k &lt; members_[i].symbols.size(); ++k) {
+                first += big_endian(position);
+                numbers += ObjBuilder::le(static_cast&lt;std::uint16_t&gt;(i + 1));
+            }
+            body += member(names[i], members_[i].data);
+        }
+        second += ObjBuilder::le(symbol_count) + numbers;
+        return "!&lt;arch&gt;\n" + member("/", first + symbol_names) +
+               (second_index ? member("/", second + symbol_names) : "") + member("//", long_names) +
+               specials_ + body;
+    }
+
+private:
+    struct Entry {
+        std::string name;
+        std::string data;
+        std::vector&lt;std::string&gt; symbols;
+    };
+
+    static std::size_t padded(std::size_t size) { return 60 + size + size % 2; }
+
+    static std::string member(const std::string&amp; name, const std::string&amp; data) {
+        std::string text =
+            std::format("{:&lt;16}{:&lt;12}{:&lt;6}{:&lt;6}{:&lt;8}{:&lt;10}`\n", name, 0, "", "", 0, data.size()) +
+            data;
+        if (text.size() % 2) text += '\n';
+        return text;
+    }
+
+    static std::string big_endian(std::uint32_t value) {
+        const std::string text = ObjBuilder::le(value);
+        return {text.rbegin(), text.rend()};
+    }
+
+    std::vector&lt;Entry&gt; members_;
+    std::string specials_;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">tests/archive_test.cpp</p>
+<pre data-src="tests/archive_test.cpp">
+#include "minilink_core/archive.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+
+#include "archive_builder.h"
+
+namespace minilink {
+namespace {
+
+std::vector&lt;std::byte&gt; to_bytes(std::string_view text) {
+    std::vector&lt;std::byte&gt; bytes(text.size());
+    std::ranges::transform(text, bytes.begin(), [](char c) { return static_cast&lt;std::byte&gt;(c); });
+    return bytes;
+}
+
+ArchiveBuilder sample() {
+    ArchiveBuilder builder;
+    builder.add("a.obj", to_bytes("123"), {"f", "g"});  // 奇数バイト
+    builder.add("a_member_with_long_name.obj", to_bytes("45"), {"h"});
+    return builder;
+}
+
+void expect_sample(const Archive&amp; archive) {
+    ASSERT_EQ(archive.members.size(), 2u);
+    EXPECT_EQ(archive.members[0].name, "a.obj");
+    EXPECT_EQ(archive.members[1].name, "a_member_with_long_name.obj");
+    EXPECT_EQ(archive.members[1].data.size(), 2u);
+    ASSERT_EQ(archive.symbols.size(), 3u);
+    EXPECT_EQ(archive.symbols[1].name, "g");
+    EXPECT_EQ(archive.symbols[1].member_index, 0u);
+    EXPECT_EQ(archive.symbols[2].name, "h");
+    EXPECT_EQ(archive.symbols[2].member_index, 1u);
+}
+
+TEST(ParseArchive, ReadsEitherIndex) {
+    for (const bool second : {true, false}) {
+        SCOPED_TRACE(second);
+        ArchiveBuilder builder = sample();
+        builder.second_index = second;
+        Diagnostics diagnostics;
+        const auto archive = parse_archive("a.lib", to_bytes(builder.build()), diagnostics);
+        ASSERT_TRUE(archive.has_value());
+        expect_sample(*archive);
+    }
+}
+
+TEST(ParseArchive, SkipsUnknownSpecialMembers) {
+    ArchiveBuilder builder = sample();
+    builder.add_special("/&lt;XFGHASHMAP&gt;/", "anything");
+    Diagnostics diagnostics;
+    const auto archive = parse_archive("a.lib", to_bytes(builder.build()), diagnostics);
+    ASSERT_TRUE(archive.has_value());
+    expect_sample(*archive);
+}
+
+TEST(ParseArchive, NeverReadsOutsideFile) {
+    const std::string text = sample().build();
+    // どこで切れても、メンバーの境目でなければ誤りになる。
+    for (std::size_t size = 8; size &lt; text.size(); ++size) {
+        Diagnostics diagnostics;
+        const auto archive =
+            parse_archive("a.lib", to_bytes(std::string_view(text).substr(0, size)), diagnostics);
+        EXPECT_EQ(archive.has_value(), !diagnostics.has_errors()) &lt;&lt; size;
+    }
+}
+
+TEST(ParseArchive, RejectsBrokenHeader) {
+    std::string text = sample().build();
+    text[8 + 48] = 'x';  // 最初のメンバーの、大きさの欄
+    Diagnostics diagnostics;
+    EXPECT_FALSE(parse_archive("a.lib", to_bytes(text), diagnostics).has_value());
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MalformedArchive);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>NeverReadsOutsideFile</code>は、ファイルをあらゆる位置で切り詰めて読ませます。どこで切れても、落ちずに成功か診断のどちらかになることを確かめています。</p>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -18,6 +18,7 @@
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+   &lt;ItemGroup&gt;
++    &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 19</pre>
+
+<pre data-log="ch19#dump">
+&gt; minilink --dump math.lib
+math.lib: library, 1776 bytes
+
+members: 2
+  offset     size  name
+     15C      2D3  a_function_with_long_name.obj
+     46C      247  add.obj
+
+index: 3
+  member  symbol
+     46C  ?add@@YAHHH@Z
+     15C  ?subtract@@YAHHH@Z
+     15C  ?total@@3HA
+[exit code: 0]</pre>
+
+<p>本物のライブラリでも試します。<code>dumpbin /linkermember:2</code>の表示と、シンボル名とメンバーの位置を1つずつ比べました。</p>
+
+<pre data-log="ch19#compare" data-lines="2-4">
+libcmt.lib: 1499 symbols, same as dumpbin: True
+libcpmt.lib: 5918 symbols, same as dumpbin: True
+kernel32.lib: 2795 symbols, same as dumpbin: True</pre>
+
+<p>合わせて1万個を超えるシンボルが、すべて一致しました。</p>
+
+<p>テストは累計106件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>LLVMの<code>llvm-lib</code>で作ったライブラリも読めます。</p>
+
+<pre data-log="ch19#llvm" data-lines="2-6">
+     15C      2D3  a_function_with_long_name.obj
+     46C      247  add.obj
+     46C  ?add@@YAHHH@Z
+     15C  ?subtract@@YAHHH@Z
+     15C  ?total@@3HA</pre>
+
+<p>位置まで同じになりました。形式が文書で定められているので、別の道具で作ったものを混ぜて使えます。</p>
+
+<p><code>lib</code>でまとめたオブジェクトの順番が、指定した順と逆になっている点にも気付いたでしょうか。<code>add.obj</code>を先に指定したのに、後ろに置かれています。<code>llvm-lib</code>も同じ順番にしています。順番に意味があると思わないほうが安全です。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ライブラリは、ファイルを並べた入れ物に、シンボルの索引を付けたもの</li>
+<li>索引は2つあり、バイトの順番が違う</li>
+<li>大きさなどの欄は、10進数の文字で書かれている</li>
+<li>知らない特別なメンバーは、読み飛ばす</li>
+</ul>
+
+<ol>
+<li>大きさが67バイトのメンバーのヘッダーが<code>82</code>から始まるとき、次のメンバーはどこから始まりますか。</li>
+<li>第2リンカーメンバーの番号は16ビットです。メンバーが65,535個を超えるライブラリでは、どんな問題が起きますか。</li>
+<li>第1リンカーメンバーをリトルエンディアンだと思って読むと、シンボルの数はいくつに見えますか。minilinkの検査で気付けますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch19">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Archive (Library) File Format」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/lib-reference">LIB Reference</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch18.html">← 第18章 COMMONと絶対シンボル</a> ／ <a href="index.html">目次</a> ／ <a href="ch20.html">第20章 必要なメンバーだけを取り込む →</a></footer>
+</body>
+</html>

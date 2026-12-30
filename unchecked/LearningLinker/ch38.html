@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第38章 遅さを測る - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch37.html">← 第37章</a> ／ <a href="index.html">目次</a> ／ <a href="ch39.html">第39章 →</a></nav>
+<p class="part">第8部 小さく、速く</p>
+<h1>第38章 遅さを測る</h1>
+
+<p>ここからの3章では、速くします。最初にすることは、コードを変えることではありません。<b>どこが遅いのかを測る</b>ことです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>大きなプログラムに似た入力を作り、リンクしました。400個のオブジェクト、合計62MBです。</p>
+
+<pre data-log="ch38-before#link">
+&gt; (Measure-Command { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe }).TotalMilliseconds
+1457.8159
+[exit code: 0]</pre>
+
+<p>約1.5秒かかりました。この入力は、どこで時間を使っているのでしょうか。</p>
+
+<pre data-log="ch38-before#time">
+&gt; minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME
+minilink: error ML1001: unknown option '/TIME'
+[exit code: 1]</pre>
+
+<p>調べる手段がありません。</p>
+
+<h2>2. 仕組み</h2>
+
+<p>計測は、次の順に範囲を絞ります。</p>
+
+<div class="table"><table>
+<tr><th>道具</th><th>分かること</th></tr>
+<tr><td>段階ごとの時間（<code>/TIME</code>）</td><td>どの段階が遅いか</td></tr>
+<tr><td>プロファイラー</td><td>その段階の、どの関数が遅いか</td></tr>
+<tr><td>ベンチマーク</td><td>変更の前後で、どれだけ変わったか</td></tr>
+</table></div>
+
+<h3>計測で間違えないために</h3>
+
+<ul>
+<li><b>Releaseビルドで測る。</b> Debugビルドは、遅い場所まで変わってしまう</li>
+<li><b>何度も測り、中央値を使う。</b> ほかのプログラムの影響で、たまに遅い回がある。平均値は、その1回に引きずられる</li>
+<li><b>ファイルのキャッシュを意識する。</b> Windowsは、一度読んだファイルの中身をメモリーに残す。1回目と2回目では、条件が違う</li>
+<li><b>環境を書いておく。</b> CPUが違えば、結果も変わる</li>
+</ul>
+
+<p>この本では、キャッシュに入った状態で測ります。入っていない状態は、PCを再起動した直後のように、毎回同じ条件を作るのが難しいためです。【未計測】</p>
+
+<h3>同じ入力を何度でも作る</h3>
+
+<p>計測用の入力は、プログラムで作ります。乱数を使いますが、種（シード）を固定するので、いつも同じものができます。</p>
+
+<p>乱数の生成器<code>std::mt19937</code>の出力は、C++の規格で1つに決められています。一方、<code>std::uniform_int_distribution</code>などの分布は、標準ライブラリによって結果が違っても構いません。そこで、分布は使わずに余りを使います。偏りはわずかにありますが、計測には影響しません。</p>
+
+<h2>3. 実装</h2>
+
+<h3>段階ごとの時間</h3>
+
+<p class="file">src/minilink_core/stage_timer.h</p>
+<pre data-src="src/minilink_core/stage_timer.h">
+#pragma once
+
+#include &lt;chrono&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// 処理の段階ごとに、かかった時間を合計する。
+class StageTimer {
+public:
+    // 今の段階を終えて、name の段階を始める。同じ名前の時間は合計する。
+    void start(std::string_view name);
+
+    // 今の段階を終えて、始めた順に並べた表を作る。
+    std::string report();
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Stage {
+        std::string name;
+        Clock::duration time{};
+    };
+
+    void stop();
+
+    std::vector&lt;Stage&gt; stages_;
+    std::size_t current_ = SIZE_MAX;
+    Clock::time_point started_;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/stage_timer.cpp</p>
+<pre data-src="src/minilink_core/stage_timer.cpp">
+#include "minilink_core/stage_timer.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;iterator&gt;
+
+namespace minilink {
+
+void StageTimer::start(std::string_view name) {
+    stop();
+    const auto it = std::ranges::find(stages_, name, &amp;Stage::name);
+    current_ = static_cast&lt;std::size_t&gt;(it - stages_.begin());
+    if (it == stages_.end()) stages_.push_back({std::string(name)});
+    started_ = Clock::now();
+}
+
+void StageTimer::stop() {
+    if (current_ == SIZE_MAX) return;
+    stages_[current_].time += Clock::now() - started_;
+    current_ = SIZE_MAX;
+}
+
+std::string StageTimer::report() {
+    stop();
+    using Milliseconds = std::chrono::duration&lt;double, std::milli&gt;;
+    std::string out;
+    Clock::duration total{};
+    for (const Stage&amp; stage : stages_) {
+        total += stage.time;
+        std::format_to(std::back_inserter(out), "{:&lt;20}{:&gt;9.1f} ms\n", stage.name,
+                       Milliseconds(stage.time).count());
+    }
+    std::format_to(std::back_inserter(out), "{:&lt;20}{:&gt;9.1f} ms\n", "total",
+                   Milliseconds(total).count());
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<p>時計には<code>steady_clock</code>を使います。<code>system_clock</code>は、時刻合わせで戻ることがあるからです。</p>
+
+<p class="file">src/minilink_core/linker.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.h">
+@@ -7,6 +7,7 @@
+ #include "minilink_core/image.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/resolver.h"
++#include "minilink_core/stage_timer.h"
+ 
+ namespace minilink {
+ 
+@@ -17,7 +18,8 @@ struct LinkResult {
+ 
+ // 集めた入力をつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
+ // 不要なセクションの live を false に変え、リンカーが作るオブジェクトを入力に加える。
++// 段階ごとの時間を timer に加える。
+ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+-                                       Diagnostics&amp; diagnostics);
++                                       StageTimer&amp; timer, Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -177,7 +177,8 @@ void check_resources(const ObjectList&amp; objects, Diagnostics&amp; diagnostics) {
+ }  // namespace
+ 
+ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+-                                       Diagnostics&amp; diagnostics) {
++                                       StageTimer&amp; timer, Diagnostics&amp; diagnostics) {
++    timer.start("resolve symbols");
+     const auto entry = choose_entry_point(options, resolver.symbols(), diagnostics);
+     if (!entry) return std::nullopt;
+     if (!entry-&gt;name.empty()) resolver.require(entry-&gt;name, "the entry point");
+@@ -194,11 +195,16 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+     check_resources(objects, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+     if (options.discard_unreferenced) {
++        timer.start("discard (REF)");
+         discard_unreferenced(objects, symbols, resolver.roots(), diagnostics);
+     }
+     std::vector&lt;Fold&gt; folds;
+-    if (options.fold_identical) folds = fold_identical_functions(objects, symbols, diagnostics);
++    if (options.fold_identical) {
++        timer.start("fold (ICF)");
++        folds = fold_identical_functions(objects, symbols, diagnostics);
++    }
+ 
++    timer.start("layout");
+     std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+     if (!layout) return std::nullopt;
+     apply_folds(folds, *layout);
+@@ -219,11 +225,14 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+     image.directories[pe::kDirectoryLoadConfig] = find_load_config(symbols, *layout);
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {
++        timer.start("copy sections");
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
++        timer.start("relocate");
+         relocate(section, output, objects, symbols, *layout, image.base, base_relocations,
+                  diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
++    timer.start("finish tables");
+     set_tls_directory(symbols, *layout, image);
+     set_exception_directory(*layout, image, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -19,6 +19,7 @@
+ #include "minilink_core/map_file.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/resolver.h"
++#include "minilink_core/stage_timer.h"
+ #include "minilink_core/text.h"
+ 
+ namespace minilink {
+@@ -51,20 +52,23 @@ constexpr const char* kHelp =
+     "  /SECTION:name,ERW set access rights of an output section\n"
+     "  /DUMP             print the contents of object files\n"
+     "  /VERBOSE          show which library members are loaded and why\n"
++    "  /TIME             show the time spent in each stage\n"
+     "  /NOLOGO           accepted for compatibility\n"
+     "  /HELP, /?         show this help\n";
+ 
+ // 入力をすべて読んで解析し、resolver に渡す。誤りがあった入力は、報告して飛ばす。
+ // /DUMP が指定されていれば、表示する内容を入力の順に並べて返す。
+ std::string load_inputs(const Options&amp; options, FileSystem&amp; files, Resolver&amp; resolver,
+-                        Diagnostics&amp; diagnostics) {
++                        StageTimer&amp; timer, Diagnostics&amp; diagnostics) {
+     std::string dump;
+     auto add_dump = [&amp;](const std::string&amp; text) {
+         if (!dump.empty()) dump += '\n';
+         dump += text;
+     };
+     for (const std::string&amp; path : options.inputs) {
++        timer.start("read files");
+         auto file = find_file(files, options.library_folders, path);
++        timer.start("parse files");
+         if (!file) {
+             diagnostics.error(DiagCode::CannotReadFile,
+                               std::format("cannot read '{}': {}", path, describe(file.error())));
+@@ -79,6 +83,7 @@ std::string load_inputs(const Options&amp; options, FileSystem&amp; files, Resolver&amp; res
+             if (options.dump) {
+                 add_dump(dump_object(*object));
+             } else {
++                timer.start("resolve symbols");
+                 resolver.add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
+             }
+         }
+@@ -105,11 +110,12 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+ 
+     diagnostics.set_verbose(options.verbose);
+     Resolver resolver(options, files, diagnostics);
+-    std::string dump = load_inputs(options, files, resolver, diagnostics);
++    StageTimer timer;
++    std::string dump = load_inputs(options, files, resolver, timer, diagnostics);
+     if (options.dump) return finish(std::move(dump), diagnostics);
+ 
+     if (diagnostics.has_errors()) return finish("", diagnostics);
+-    const std::optional&lt;LinkResult&gt; result = link_objects(resolver, options, diagnostics);
++    const std::optional&lt;LinkResult&gt; result = link_objects(resolver, options, timer, diagnostics);
+     if (!result) return finish(diagnostics.verbose_text(), diagnostics);
+ 
+     auto write = [&amp;](const std::string&amp; path, std::span&lt;const std::byte&gt; bytes) {
+@@ -118,6 +124,7 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+                                                                      describe(written.error())));
+         }
+     };
++    timer.start("write files");
+     write(options.output, write_image(result-&gt;image));
+     if (options.make_map) {
+         const std::string map = make_map(std::string(file_name(options.output)), result-&gt;image,
+@@ -128,7 +135,9 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+         write(options.import_library,
+               make_import_library(std::string(file_name(options.output)), exports));
+     }
+-    return finish(diagnostics.verbose_text(), diagnostics);
++    std::string output = diagnostics.verbose_text();
++    if (options.show_time) output += timer.report();
++    return finish(std::move(output), diagnostics);
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -31,6 +31,7 @@ struct Options {
+     std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
+     Directives directives;                     // オブジェクトにも書ける指示
+     bool verbose = false;                      // /VERBOSE
++    bool show_time = false;                    // /TIME
+     bool show_help = false;                    // /HELP または /?
+     bool dump = false;                         // /DUMP または --dump
+ };</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -148,6 +148,8 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+     } else if (equals_ignore_case(body, "VERBOSE")) {
+         options.verbose = true;
++    } else if (equals_ignore_case(body, "TIME")) {
++        options.show_time = true;
+     } else if (equals_ignore_case(body, "HELP") || body == "?") {
+         options.show_help = true;
+     } else if (equals_ignore_case(body, "DUMP")) {</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -79,6 +79,8 @@
+     &lt;ClCompile Include="relocation.cpp" /&gt;
+     &lt;ClCompile Include="resolver.cpp" /&gt;
+     &lt;ClInclude Include="resolver.h" /&gt;
++    &lt;ClCompile Include="stage_timer.cpp" /&gt;
++    &lt;ClInclude Include="stage_timer.h" /&gt;
+     &lt;ClCompile Include="symbol_table.cpp" /&gt;
+     &lt;ClInclude Include="symbol_table.h" /&gt;
+     &lt;ClCompile Include="synthetic.cpp" /&gt;</pre>
+
+<h3>入力の生成</h3>
+
+<p class="file">benchmarks/input_generator.h</p>
+<pre data-src="benchmarks/input_generator.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+struct InputShape {
+    int objects = 100;
+    int functions = 100;        // 1つのオブジェクトの、固有の関数の数
+    int inline_functions = 50;  // 1つのオブジェクトにある、ほかとも重なるinline関数の数
+    std::uint32_t seed = 1;
+};
+
+struct GeneratedFile {
+    std::string name;
+    std::vector&lt;std::byte&gt; bytes;
+};
+
+// 大きなC++プログラムに似たオブジェクトを作る。同じ shape からは、いつも同じものができる。
+// entry という関数があり、42を返す。
+std::vector&lt;GeneratedFile&gt; generate_objects(const InputShape&amp; shape);
+
+}  // namespace minilink</pre>
+
+<p class="file">benchmarks/input_generator.cpp</p>
+<pre data-src="benchmarks/input_generator.cpp">
+#include "input_generator.h"
+
+#include &lt;format&gt;
+#include &lt;map&gt;
+#include &lt;random&gt;
+
+#include "../tests/obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kCode = coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead |
+                                coff::kSectionComdat | 0x00500000;
+constexpr std::uint32_t kData =
+    coff::kSectionInitializedData | coff::kSectionRead | coff::kSectionComdat | 0x00300000;
+constexpr std::uint16_t kFunctionType = 0x20;
+
+// 標準の分布クラスは、処理系によって結果が違ってよい。余りを使えば、いつも同じになる。
+int pick(std::mt19937&amp; random, int count) {
+    return static_cast&lt;int&gt;(random() % static_cast&lt;std::uint32_t&gt;(count));
+}
+
+// C++の修飾名に似た、長い名前を作る。
+std::string unique_name(int object, int function) {
+    return std::format(
+        "?function_{}@Class_{}@generated_namespace_{}@@QEAAHAEBV?$vector@HV?$allocator@H@std@@@std"
+        "@@H@Z",
+        function, function % 10, object);
+}
+
+std::string inline_name(int number) {
+    return std::format(
+        "??$inline_function_{}@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@"
+        "shared_namespace@@YAHAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z",
+        number);
+}
+
+class ObjectGenerator {
+public:
+    ObjectGenerator(const InputShape&amp; shape, int object, std::mt19937&amp; random)
+        : shape_(shape), object_(object), random_(random) {}
+
+    std::vector&lt;std::byte&gt; build() {
+        if (object_ == 0) add_entry();
+        for (int i = 0; i &lt; shape_.functions; ++i) {
+            std::vector&lt;std::string&gt; calls;
+            // 次の関数を呼ぶことで、すべての関数が entry から届くようにする。
+            if (i + 1 &lt; shape_.functions) calls.push_back(unique_name(object_, i + 1));
+            for (int k = 0; k &lt; 3; ++k) {
+                calls.push_back(
+                    unique_name(pick(random_, shape_.objects), pick(random_, shape_.functions)));
+            }
+            calls.push_back(inline_name(inline_number(pick(random_, shape_.inline_functions))));
+            add_function(unique_name(object_, i), coff::kSelectNoDuplicates, calls,
+                         static_cast&lt;std::uint32_t&gt;(random_()));
+        }
+        for (int i = 0; i &lt; shape_.inline_functions; ++i) {
+            const int number = inline_number(i);
+            add_function(inline_name(number), coff::kSelectAny, {},
+                         static_cast&lt;std::uint32_t&gt;(number / 2));  // 2つずつ同じ中身にする
+        }
+        return builder_.build();
+    }
+
+private:
+    // オブジェクトごとに、少しずつ違う範囲のinline関数を持つ。
+    int inline_number(int i) const { return object_ % 10 * shape_.inline_functions / 2 + i; }
+
+    std::uint32_t reference(const std::string&amp; name) {
+        const auto [it, added] = references_.try_emplace(name, 0);
+        if (added) {
+            it-&gt;second = builder_.add_symbol(name, 0, 0, coff::kClassExternal, "", kFunctionType);
+        }
+        return it-&gt;second;
+    }
+
+    // mov eax, 42 / ret に続けて、各オブジェクトの最初の関数を呼ぶ（実行はされない）。
+    void add_entry() {
+        std::string code("\xB8\x2A\0\0\0\xC3", 6);
+        const std::size_t first_call = code.size();
+        for (int i = 0; i &lt; shape_.objects; ++i) code += std::string("\xE8\0\0\0\0", 5);
+        const int section = builder_.add_section(".text$mn", kCode &amp; ~coff::kSectionComdat, code);
+        builder_.add_symbol("entry", 0, section, coff::kClassExternal, "", kFunctionType);
+        for (int i = 0; i &lt; shape_.objects; ++i) {
+            builder_.add_relocation(section, static_cast&lt;std::uint32_t&gt;(first_call + i * 5 + 1),
+                                    reference(unique_name(i, 0)), coff::kRelRel32);
+        }
+    }
+
+    // 関数と、その .pdata、.xdata、.rdata を加える。
+    void add_function(const std::string&amp; name, std::uint8_t selection,
+                      const std::vector&lt;std::string&gt;&amp; calls, std::uint32_t constant) {
+        std::string code = "\xB8" + ObjBuilder::le(constant);  // mov eax, 定数
+        std::vector&lt;std::uint32_t&gt; places;
+        for (std::size_t i = 0; i &lt; calls.size(); ++i) {
+            code += '\xE8';
+            places.push_back(static_cast&lt;std::uint32_t&gt;(code.size()));
+            code += std::string(4, '\0');
+        }
+        code += std::string(20 + constant % 100, '\x90') + '\xC3';
+        const int text = builder_.add_section(".text$mn", kCode, code);
+        builder_.add_comdat_symbol(text, selection);
+        const std::uint32_t symbol =
+            builder_.add_symbol(name, 0, text, coff::kClassExternal, "", kFunctionType);
+        references_[name] = symbol;
+        for (std::size_t i = 0; i &lt; calls.size(); ++i) {
+            builder_.add_relocation(text, places[i], reference(calls[i]), coff::kRelRel32);
+        }
+
+        const int xdata = builder_.add_section(".xdata", kData, std::string(8, '\1'));
+        builder_.add_comdat_symbol(xdata, coff::kSelectAssociative, text);
+        const std::uint32_t unwind =
+            builder_.add_symbol("$unwind$" + name, 0, xdata, coff::kClassStatic);
+        const int pdata = builder_.add_section(
+            ".pdata", kData,
+            ObjBuilder::le(0u) + ObjBuilder::le(static_cast&lt;std::uint32_t&gt;(code.size())) +
+                ObjBuilder::le(0u));
+        builder_.add_comdat_symbol(pdata, coff::kSelectAssociative, text);
+        builder_.add_relocation(pdata, 0, symbol, coff::kRelAddr32Nb);
+        builder_.add_relocation(pdata, 4, symbol, coff::kRelAddr32Nb);
+        builder_.add_relocation(pdata, 8, unwind, coff::kRelAddr32Nb);
+    }
+
+    const InputShape&amp; shape_;
+    int object_;
+    std::mt19937&amp; random_;
+    ObjBuilder builder_;
+    std::map&lt;std::string, std::uint32_t&gt; references_;
+};
+
+}  // namespace
+
+std::vector&lt;GeneratedFile&gt; generate_objects(const InputShape&amp; shape) {
+    std::mt19937 random(shape.seed);  // 結果は、規格で決められている
+    std::vector&lt;GeneratedFile&gt; files;
+    for (int i = 0; i &lt; shape.objects; ++i) {
+        files.push_back({std::format("g{:04}.obj", i), ObjectGenerator(shape, i, random).build()});
+    }
+    return files;
+}
+
+}  // namespace minilink</pre>
+
+<p>次の点を、実際のC++のプログラムに似せました。</p>
+
+<ul>
+<li>関数は1つずつCOMDATにあり、<code>.pdata</code>と<code>.xdata</code>を持つ</li>
+<li>名前は100文字前後の修飾名</li>
+<li>一部はinline関数で、多くのオブジェクトに重複する</li>
+</ul>
+
+<p>ただし、本物とは違います。デバッグ情報がなく、データも少なく、関数の大きさもそろいすぎています。<b>この入力で速くなっても、実際の入力でも速くなるとは限りません。</b> そこで、<code>std::println</code>を使うプログラムも一緒に測ります。</p>
+
+<h3>ベンチマーク</h3>
+
+<p class="file">benchmarks/link_benchmark.cpp</p>
+<pre data-src="benchmarks/link_benchmark.cpp">
+#include &lt;benchmark/benchmark.h&gt;
+
+#include "../tests/memory_file_system.h"
+#include "input_generator.h"
+#include "minilink_core/driver.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+namespace {
+
+// 1つのオブジェクトの解析。bytes の複製は、時間に含めない。
+void BM_ParseObject(benchmark::State&amp; state) {
+    const auto files = generate_objects({.objects = 1, .functions = 1000});
+    std::int64_t bytes = 0;
+    for (auto _ : state) {
+        state.PauseTiming();
+        std::vector&lt;std::byte&gt; copy = files[0].bytes;
+        Diagnostics diagnostics;
+        bytes += static_cast&lt;std::int64_t&gt;(copy.size());
+        state.ResumeTiming();
+        auto object = parse_object("t.obj", std::move(copy), diagnostics);
+        benchmark::DoNotOptimize(object);
+    }
+    state.SetBytesProcessed(bytes);
+}
+BENCHMARK(BM_ParseObject)-&gt;Unit(benchmark::kMillisecond);
+
+// リンク全体。ファイルはメモリー上に置き、ディスクの影響を除く。
+void BM_Link(benchmark::State&amp; state) {
+    const int objects = static_cast&lt;int&gt;(state.range(0));
+    MemoryFileSystem files;
+    std::vector&lt;std::string&gt; args = {"/ENTRY:entry", "/OUT:out.exe"};
+    for (GeneratedFile&amp; file : generate_objects({.objects = objects})) {
+        args.push_back(file.name);
+        files.add(file.name, std::move(file.bytes));
+    }
+    for (auto _ : state) {
+        const RunResult result = run(args, files, {});
+        if (result.exit_code != 0) state.SkipWithError(result.errors.c_str());
+    }
+    state.SetItemsProcessed(state.iterations() * objects);
+}
+BENCHMARK(BM_Link)-&gt;Arg(10)-&gt;Arg(100)-&gt;Arg(400)-&gt;Unit(benchmark::kMillisecond);
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>DoNotOptimize</code>は、「この値は使われた」とコンパイラーに思わせます。ないと、結果を使わない計算が丸ごと消され、「0ナノ秒」になることがあります。<code>BM_Link</code>では、ファイルをメモリー上に置いて、ディスクの影響を除いています。</p>
+
+<p>生成した入力は、ファイルにも書けるようにしました。</p>
+
+<p class="file">benchmarks/main.cpp（前章からの差分）</p>
+<pre data-diff="benchmarks/main.cpp">
+@@ -1,3 +1,42 @@
+ #include &lt;benchmark/benchmark.h&gt;
+ 
+-BENCHMARK_MAIN();
++#include &lt;cstdlib&gt;
++#include &lt;filesystem&gt;
++#include &lt;fstream&gt;
++#include &lt;iostream&gt;
++#include &lt;string_view&gt;
++
++#include "input_generator.h"
++
++namespace {
++
++// --generate フォルダー オブジェクト数 [関数の数]
++// 計測に使う入力をファイルに書く。ほかのリンカーと比べるときに使う。
++int generate(int argc, char** argv) {
++    minilink::InputShape shape{.objects = std::atoi(argv[3])};
++    if (argc &gt; 4) shape.functions = std::atoi(argv[4]);
++    if (shape.objects &lt;= 0 || shape.functions &lt;= 0) {
++        std::cerr &lt;&lt; "the counts must be positive\n";
++        return 1;
++    }
++    const std::filesystem::path folder = argv[2];
++    std::filesystem::create_directories(folder);
++    std::ofstream list(folder / "files.rsp");
++    for (const auto&amp; file : minilink::generate_objects(shape)) {
++        std::ofstream(folder / file.name, std::ios::binary)
++            .write(reinterpret_cast&lt;const char*&gt;(file.bytes.data()),
++                   static_cast&lt;std::streamsize&gt;(file.bytes.size()));
++        list &lt;&lt; file.name &lt;&lt; '\n';
++    }
++    return list.good() ? 0 : 1;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc &gt;= 4 &amp;&amp; std::string_view(argv[1]) == "--generate") return generate(argc, argv);
++    benchmark::Initialize(&amp;argc, argv);
++    if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
++    benchmark::RunSpecifiedBenchmarks();
++    benchmark::Shutdown();
++}</pre>
+
+<p class="file">benchmarks/minilink_benchmarks.vcxproj（前章からの差分）</p>
+<pre data-diff="benchmarks/minilink_benchmarks.vcxproj">
+@@ -26,6 +26,9 @@
+     &lt;/Link&gt;
+   &lt;/ItemDefinitionGroup&gt;
+   &lt;ItemGroup&gt;
++    &lt;ClCompile Include="input_generator.cpp" /&gt;
++    &lt;ClInclude Include="input_generator.h" /&gt;
++    &lt;ClCompile Include="link_benchmark.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_benchmark.cpp" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<h3>計測用のスクリプト</h3>
+
+<p class="file">tools/measure.ps1</p>
+<pre data-src="tools/measure.ps1">
+#requires -Version 7
+# minilink の /TIME を何回か実行し、段階ごとの中央値を表示する。
+# 使い方:  . .\tools\measure.ps1;  Measure-Stages 5 { minilink a.obj /TIME }
+function Get-Median([double[]]$Values) {
+    $sorted = @($Values | Sort-Object)
+    $sorted[[Math]::Floor($sorted.Count / 2)]
+}
+
+function Measure-Stages([int]$Count, [scriptblock]$Command) {
+    $times = [ordered]@{}
+    &amp; $Command | Out-Null  # 1回目は、ファイルがキャッシュに入っていないことがあるので捨てる
+    foreach ($i in 1..$Count) {
+        $elapsed = Measure-Command { $script:lines = &amp; $Command }
+        foreach ($line in $script:lines) {
+            if ($line -match '^(.+?) +([\d.]+) ms$') { $times[$Matches[1]] += @([double]$Matches[2]) }
+        }
+        $times['process'] += @($elapsed.TotalMilliseconds)
+    }
+    foreach ($name in $times.Keys) {
+        '{0,-20}{1,9:f1} ms  (min {2:f1}, max {3:f1})' -f $name, (Get-Median $times[$name]),
+            ($times[$name] | Measure-Object -Minimum).Minimum, ($times[$name] | Measure-Object -Maximum).Maximum
+    }
+}
+
+# プロセス全体の時間だけを測る。
+function Measure-Process([int]$Count, [string]$Name, [scriptblock]$Command) {
+    &amp; $Command | Out-Null
+    $times = foreach ($i in 1..$Count) { (Measure-Command { &amp; $Command }).TotalMilliseconds }
+    '{0,-12}{1,9:f1} ms  (min {2:f1}, max {3:f1})' -f $Name, (Get-Median $times),
+        ($times | Measure-Object -Minimum).Minimum, ($times | Measure-Object -Maximum).Maximum
+}</pre>
+
+<p class="file">tools/profile.ps1</p>
+<pre data-src="tools/profile.ps1">
+#requires -Version 7
+# minilink を実行し、CPU時間の多い関数を表示する。
+# Visual Studioのプロファイラーと、Windows SDKの Windows Performance Toolkit を使う。
+# 使い方:  .\tools\profile.ps1 '@files.rsp /ENTRY:entry' [-Top 15]
+param([Parameter(Mandatory)][string]$Arguments, [int]$Top = 15)
+
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\DevEnv.ps1"
+$hub = "$env:VSINSTALLDIR\Team Tools\DiagnosticsHub\Collector"
+$xperf = "${env:ProgramFiles(x86)}\Windows Kits\10\Windows Performance Toolkit\xperf.exe"
+$work = "$root\build\profile"
+if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+New-Item -ItemType Directory $work | Out-Null
+
+$program = "$root\build\Release\minilink.exe"
+$session = 77
+&amp; "$hub\VSDiagnostics.exe" start $session "/launch:$program" "/launchArgs:$Arguments /OUT:$work\out.exe" "/loadConfig:$hub\AgentConfigs\CpuUsageBase.json" | Out-Null
+do { Start-Sleep -Milliseconds 200 } while (Get-Process minilink -ErrorAction Ignore | Where-Object Path -EQ $program)
+&amp; "$hub\VSDiagnostics.exe" stop $session "/output:$work\result.diagsession" | Out-Null
+
+# .diagsession はZIP形式。中の .etl に、一定の間隔で記録した「実行中の番地」が入っている。
+Expand-Archive "$work\result.diagsession" "$work\files"
+$trace = (Get-ChildItem "$work\files" -Recurse -Filter *.etl | Select-Object -First 1).FullName
+$env:_NT_SYMBOL_PATH = "$root\build\Release"
+&amp; $xperf -i $trace -symbols -o "$work\profile.txt" -a profile -detail 2&gt;&amp;1 | Out-Null
+
+$times = @{}
+foreach ($line in Get-Content "$work\profile.txt") {
+    # プロセス, マイクロ秒, 割合, モジュール!関数
+    if ($line -match '^\s+minilink\.exe \(\s*\d+\),\s+(\d+),\s+[\d.]+,\s+(.+)$') {
+        $name = $Matches[2].Replace('"', '')
+        $times[$name] += [double]$Matches[1] / 1000
+    }
+}
+$total = ($times.Values | Measure-Object -Sum).Sum
+'{0:f0} ms in total' -f $total
+$times.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First $Top | ForEach-Object {
+    '{0,7:f1} ms {1,5:p1}  {2}' -f $_.Value, ($_.Value / $total), $_.Key.Substring(0, [Math]::Min(100, $_.Key.Length))
+}</pre>
+
+<p>プロファイラーは、Visual Studioに付属する<code>VSDiagnostics</code>を使います。約1ミリ秒ごとに「今、どこを実行しているか」を記録します。結果はVisual Studioでも開けますが、ここではWindows Performance Toolkitの<code>xperf</code>で表にします。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/stage_timer_test.cpp</p>
+<pre data-src="tests/stage_timer_test.cpp">
+#include "minilink_core/stage_timer.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+namespace minilink {
+namespace {
+
+TEST(StageTimer, KeepsFirstOrderAndAddsTotal) {
+    StageTimer timer;
+    timer.start("read");
+    timer.start("parse");
+    timer.start("read");
+    const std::string report = timer.report();
+    const auto read = report.find("read ");
+    const auto parse = report.find("parse ");
+    const auto total = report.find("total ");
+    ASSERT_NE(total, std::string::npos);
+    EXPECT_LT(read, parse);
+    EXPECT_LT(parse, total);
+    EXPECT_EQ(report.find("read ", read + 1), std::string::npos);
+    EXPECT_TRUE(StageTimer().report().starts_with("total"));
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>時間そのものは毎回違うので、テストでは順番と合計の行だけを確かめます。</p>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -28,7 +28,8 @@ protected:
+         };
+         add("t.obj", builder);
+         for (std::size_t i = 0; i &lt; more.size(); ++i) add(std::format("t{}.obj", i + 1), more[i]);
+-        auto result = link_objects(resolver, options, diagnostics);
++        StageTimer timer;
++        auto result = link_objects(resolver, options, timer, diagnostics);
+         if (!result) return std::nullopt;
+         map = make_map("t.exe", result-&gt;image, result-&gt;layout, resolver.objects(),
+                        resolver.symbols());</pre>
+
+<p class="file">tests/import_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_table_test.cpp">
+@@ -68,7 +68,8 @@ TEST(ImportTable, CanBeWalkedLikeLoader) {
+     resolver.add_import("A", {.symbol = "f", .dll = "A.dll", .name = "f"}, 0);
+     resolver.add_import("B", {.symbol = "x", .dll = "B.dll", .ordinal = 9}, 0);
+     resolver.add_import("A", {.symbol = "g", .dll = "A.dll", .name = "long_name"}, 0);
+-    const auto result = link_objects(resolver, options, diagnostics);
++    StageTimer timer;
++    const auto result = link_objects(resolver, options, timer, diagnostics);
+     ASSERT_TRUE(result.has_value());
+     const Image&amp; image = result-&gt;image;
+     EXPECT_EQ(read_imports(image), (std::vector&lt;std::string&gt;{"A.dll:f,long_name", "B.dll:#9"}));</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -78,6 +78,11 @@ TEST_F(CommandLineTest, AcceptsMergeAndSection) {
+     EXPECT_EQ(diagnostics.error_count(), 4u);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsTime) {
++    EXPECT_FALSE(parse({"a.obj"}).show_time);
++    EXPECT_TRUE(parse({"a.obj", "/time"}).show_time);
++}
++
+ TEST_F(CommandLineTest, AcceptsMap) {
+     EXPECT_FALSE(parse({"a.obj"}).make_map);
+     EXPECT_TRUE(parse({"a.obj", "/MAP"}).make_map);</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -42,6 +42,7 @@
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="resolver_test.cpp" /&gt;
++    &lt;ClCompile Include="stage_timer_test.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table_test.cpp" /&gt;
+     &lt;ClCompile Include="synthetic_test.cpp" /&gt;
+     &lt;ClCompile Include="undefined_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 38</pre>
+
+<p>計測した環境です。</p>
+
+<pre data-log="ch38#environment">
+&gt; &amp; { (Get-CimInstance Win32_Processor).Name.Trim(); "{0:f0} GB memory" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB); (Get-CimInstance Win32_OperatingSystem).Caption + " " + [Environment]::OSVersion.Version; ((cl 2&gt;&amp;1) -match "Version")[0].ToString() }
+12th Gen Intel(R) Core(TM) i9-12900K
+128 GB memory
+Microsoft Windows 11 Pro 10.0.26300.0
+Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for x64
+[exit code: 0]</pre>
+
+<p>入力が毎回同じになること、作ったEXEが正しく動くことを確かめます。</p>
+
+<pre data-log="ch38#generate">
+&gt; &amp; { minilink_benchmarks --generate gen 400; $f = Get-ChildItem gen\*.obj; "{0} files, {1:n0} bytes" -f $f.Count, ($f | Measure-Object Length -Sum).Sum }
+400 files, 62,577,601 bytes
+[exit code: 0]</pre>
+
+<pre data-log="ch38#same">
+&gt; &amp; { minilink_benchmarks --generate again 3; (Get-FileHash again\g0002.obj).Hash.Substring(0, 16); minilink_benchmarks --generate again 3; (Get-FileHash again\g0002.obj).Hash.Substring(0, 16) }
+95B9BD2C036F415C
+95B9BD2C036F415C
+[exit code: 0]</pre>
+
+<pre data-log="ch38#link">
+&gt; &amp; { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe; .\big.exe }
+[exit code: 42]</pre>
+
+<p>段階ごとの基準値です。5回の中央値です。</p>
+
+<pre data-log="ch38#baseline">
+&gt; &amp; { Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME } }
+read files               75.3 ms  (min 71.8, max 78.6)
+parse files             235.6 ms  (min 228.5, max 238.9)
+resolve symbols         185.7 ms  (min 178.0, max 238.9)
+discard (REF)           210.0 ms  (min 204.3, max 219.9)
+fold (ICF)              482.2 ms  (min 473.7, max 516.6)
+layout                   17.5 ms  (min 15.8, max 18.6)
+copy sections             4.6 ms  (min 4.3, max 4.9)
+relocate                142.3 ms  (min 136.4, max 145.5)
+finish tables             1.7 ms  (min 1.5, max 2.1)
+write files               3.9 ms  (min 3.8, max 4.0)
+total                  1368.1 ms  (min 1361.3, max 1414.0)
+process                1418.5 ms  (min 1408.7, max 1460.1)
+[exit code: 0]</pre>
+
+<p><b>最も遅いのは、同じ関数をまとめるICFで、全体の3分の1</b>を占めています。ファイルの書き出しやセクションの複製は、ほとんど時間がかかっていません。勘で「ファイルの読み書きが遅いはずだ」と考えて直していたら、効果はありませんでした。</p>
+
+<p><code>total</code>と<code>process</code>の差の約50ミリ秒は、プロセスの起動と、終了するときのメモリーの解放などです。</p>
+
+<p>次に、関数ごとに見ます。</p>
+
+<pre data-log="ch38#profile">
+&gt; &amp; "$root\tools\profile.ps1" "@files.rsp /ENTRY:entry" -Top 12
+1417 ms in total
+  410.9 ms 29.0%  minilink.exe!memcmp
+  202.0 ms 14.3%  minilink.exe!minilink::resolve
+  139.1 ms  9.8%  ntdll.dll!Unknown
+  130.1 ms  9.2%  ntoskrnl.exe!Unknown
+   67.0 ms  4.7%  minilink.exe!minilink::`anonymous namespace'::Folder::paint_by_references
+   61.0 ms  4.3%  minilink.exe!minilink::`anonymous namespace'::ObjectParser::read_string
+   55.0 ms  3.9%  minilink.exe!minilink::ObjectFile::find_symbol
+   51.0 ms  3.6%  minilink.exe!minilink::Resolver::load_pending
+   26.0 ms  1.8%  minilink.exe!minilink::`anonymous namespace'::Marker::run
+   17.0 ms  1.2%  minilink.exe!std::_Tree&lt;std::_Tmap_traits&lt;std::basic_string_view&lt;char,std::char_traits&lt;char&gt; &gt;,minil
+   14.9 ms  1.1%  minilink.exe!minilink::`anonymous namespace'::relocate
+   13.9 ms  1.0%  minilink.exe!minilink::`anonymous namespace'::Marker::mark
+[exit code: 0]</pre>
+
+<p><code>memcmp</code>と<code>resolve</code>で、4割を超えています。<code>resolve</code>は、シンボルの名前から定義を探す関数（第35章で共通にしたもの）です。<code>memcmp</code>は、名前を比べるときに呼ばれます。つまり、<b>同じ名前を、何度も探している</b>ようです。これを次の章の仮説にします。</p>
+
+<p><code>Unknown</code>は、関数名の情報がないWindowsの内部です。</p>
+
+<p>実際のプログラムでは、様子が違います。</p>
+
+<pre data-log="ch38#real">
+&gt; &amp; { Copy-Item "$root\samples\ch30\println.cpp" .; cl /nologo /c /EHsc /std:c++latest /MT println.cpp | Out-Null; Measure-Stages 5 { minilink println.obj /TIME } }
+read files                0.8 ms  (min 0.8, max 0.8)
+parse files               3.3 ms  (min 3.1, max 3.5)
+resolve symbols         110.7 ms  (min 109.4, max 115.4)
+discard (REF)             4.0 ms  (min 4.0, max 4.3)
+fold (ICF)               16.7 ms  (min 16.5, max 17.1)
+layout                    0.8 ms  (min 0.7, max 0.8)
+copy sections             0.2 ms  (min 0.2, max 0.3)
+relocate                  1.5 ms  (min 1.5, max 1.7)
+finish tables             0.1 ms  (min 0.1, max 0.1)
+write files               1.0 ms  (min 0.9, max 1.2)
+total                   138.8 ms  (min 137.6, max 144.3)
+process                 159.2 ms  (min 154.9, max 162.0)
+[exit code: 0]</pre>
+
+<p>時間の大半を「resolve symbols」が占めています。この段階には、ライブラリの読み込みと、メンバーの解析も含まれます。入力の性質によって、遅い場所は変わります。</p>
+
+<p>最後に、ベンチマークです。</p>
+
+<pre data-log="ch38#benchmark">
+&gt; &amp; { minilink_benchmarks --benchmark_filter="Parse|Link" --benchmark_repetitions=3 --benchmark_report_aggregates_only=true 2&gt;$null }
+--------------------------------------------------------------------------------
+Benchmark                      Time             CPU   Iterations UserCounters...
+--------------------------------------------------------------------------------
+BM_ParseObject_mean         2.94 ms         2.89 ms            3 bytes_per_second=271.466Mi/s
+BM_ParseObject_median       2.82 ms         2.79 ms            3 bytes_per_second=279.79Mi/s
+BM_ParseObject_stddev      0.215 ms        0.236 ms            3 bytes_per_second=21.3045Mi/s
+BM_ParseObject_cv           7.32 %          8.17 %             3 bytes_per_second=7.85%
+BM_Link/10_mean             15.0 ms         14.7 ms            3 items_per_second=680.399/s
+BM_Link/10_median           15.0 ms         14.6 ms            3 items_per_second=685.714/s
+BM_Link/10_stddev          0.132 ms        0.200 ms            3 items_per_second=9.20691/s
+BM_Link/10_cv               0.88 %          1.36 %             3 items_per_second=1.35%
+BM_Link/100_mean             222 ms          220 ms            3 items_per_second=453.599/s
+BM_Link/100_median           222 ms          219 ms            3 items_per_second=457.143/s
+BM_Link/100_stddev          1.21 ms         3.01 ms            3 items_per_second=6.13794/s
+BM_Link/100_cv              0.55 %          1.36 %             3 items_per_second=1.35%
+BM_Link/400_mean            1287 ms         1271 ms            3 items_per_second=315.503/s
+BM_Link/400_median          1257 ms         1234 ms            3 items_per_second=324.051/s
+BM_Link/400_stddev          57.0 ms         77.1 ms            3 items_per_second=18.5199/s
+BM_Link/400_cv              4.43 %          6.07 %             3 items_per_second=5.87%
+[exit code: 0]</pre>
+
+<p>オブジェクトが10個から400個へ40倍になると、時間は約80倍になりました。1個当たりでは、2倍遅くなっています。入力が増えるほど、効率が悪くなる処理があることを示しています。</p>
+
+<p>テストは累計159件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>にも、文書に載っていない<code>/TIME</code>があり、段階ごとの時間を表示します。LLDでは<code>/TIME</code>や<code>/TIME-TRACE</code>が使えます。後者は、ブラウザーで見られる形のファイルを作ります。</p>
+
+<p><code>link.exe</code>との速さの比較は、並列化した後の第40章で行います。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>変える前に測る。段階、関数の順に範囲を絞る</li>
+<li>同じ入力、同じ条件で、何度も測って中央値を使う</li>
+<li>作った入力と実際のプログラムでは、遅い場所が違うことがある</li>
+</ul>
+
+<ol>
+<li>ある段階が全体の10%の時間を使っています。この段階を10倍速くすると、全体は何%速くなりますか。</li>
+<li><code>BM_InlineAlign_ResultUnused</code>（第2章）の結果が、0ナノ秒に近いのはなぜですか。</li>
+<li>計測のたびに結果が20%ほどばらつきます。何を疑いますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch38">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://google.github.io/benchmark/user_guide.html">User Guide</a>（Google Benchmark）：「Preventing Optimization」</li>
+<li><a href="https://learn.microsoft.com/en-us/visualstudio/profiling/profile-apps-from-command-line">Measure application performance from the command line</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows-hardware/test/wpt/">Windows Performance Toolkit</a>（Microsoft）</li>
+<li><a href="https://eel.is/c++draft/rand.eng.mers">rand.eng.mers</a>（C++規格の草案）</li>
+</ul>
+
+<footer><a href="ch37.html">← 第37章 マップファイルで大きさを調べる</a> ／ <a href="index.html">目次</a> ／ <a href="ch39.html">第39章 データ構造を変える →</a></footer>
+</body>
+</html>

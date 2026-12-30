@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第35章 使わないコードを捨てる - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch34.html">← 第34章</a> ／ <a href="index.html">目次</a> ／ <a href="ch36.html">第36章 →</a></nav>
+<p class="part">第8部 小さく、速く</p>
+<h1>第35章 使わないコードを捨てる</h1>
+
+<p>第8部では、小さく、速くします。最初は、最も効果の大きい「使わないものを入れない」です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch35/unused.cpp</p>
+<pre data-src="samples/ch35/unused.cpp">
+#include &lt;windows.h&gt;
+
+#include &lt;cstdio&gt;
+
+void used() {
+    std::puts("used");
+}
+
+// どこからも呼ばれない。
+void unused_leaf() {
+    MessageBoxW(nullptr, L"never shown", L"unused", MB_OK);
+}
+
+// unused_leaf を呼ぶが、自分も呼ばれない。
+void unused_root() {
+    unused_leaf();
+}
+
+int main() {
+    used();
+}</pre>
+
+<pre data-log="ch35-before#link">
+&gt; &amp; { minilink unused.obj user32.lib; .\unused.exe; (dumpbin /nologo /imports unused.exe) -match "\.dll|MessageBox" }
+used
+    USER32.dll
+                         29E MessageBoxW
+    api-ms-win-crt-runtime-l1-1-0.dll
+    VCRUNTIME140.dll
+    KERNEL32.dll
+    api-ms-win-crt-stdio-l1-1-0.dll
+    api-ms-win-crt-math-l1-1-0.dll
+    api-ms-win-crt-locale-l1-1-0.dll
+    api-ms-win-crt-heap-l1-1-0.dll
+[exit code: 0]</pre>
+
+<p><code>MessageBoxW</code>を呼ぶ関数は、一度も使われません。それなのに、EXEは<code>USER32.dll</code>を必要としています。<code>link.exe</code>の結果には、ありません。</p>
+
+<pre data-log="ch35-before#link-ms">
+&gt; &amp; { link /nologo unused.obj user32.lib /OUT:ms.exe; (dumpbin /nologo /imports ms.exe) -match "\.dll|MessageBox" }
+    KERNEL32.dll
+    VCRUNTIME140.dll
+    api-ms-win-crt-stdio-l1-1-0.dll
+    api-ms-win-crt-runtime-l1-1-0.dll
+    api-ms-win-crt-math-l1-1-0.dll
+    api-ms-win-crt-locale-l1-1-0.dll
+    api-ms-win-crt-heap-l1-1-0.dll
+[exit code: 0]</pre>
+
+<p>大きさを比べると、静的CRTで差がはっきりします。</p>
+
+<pre data-log="ch35-before#size">
+&gt; &amp; { minilink mt.obj user32.lib; link /nologo mt.obj user32.lib /OUT:ms_mt.exe; Get-Item unused.exe, ms.exe, mt.exe, ms_mt.exe | ForEach-Object { "{0,-10} {1,7}" -f $_.Name, $_.Length } }
+unused.exe   11776
+ms.exe        9728
+mt.exe      549888
+ms_mt.exe   111104
+[exit code: 0]</pre>
+
+<p>約5倍です。ライブラリはメンバー単位で取り込むので（第20章）、1つの関数のために、同じメンバーのほかの関数もすべて入ってしまいます。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>たどり着けるかどうか</h3>
+
+<p>ごみ集め（ガベージコレクション）と同じ考え方を使います。</p>
+
+<ol>
+<li>必ず必要なものに印を付ける。これを<b>根（root）</b>と呼ぶ</li>
+<li>印を付けたセクションの再配置を見て、参照先にも印を付ける</li>
+<li>新しく印を付けるものがなくなったら終わり。<b>印のないものを捨てる</b></li>
+</ol>
+
+<p><code>unused_root</code>が<code>unused_leaf</code>を呼んでいても、どちらも根から届かないので捨てられます。「参照されている数」を数える方法では、互いに呼び合う2つの関数を捨てられません。</p>
+
+<h3>捨ててよいもの</h3>
+
+<p>関数の途中だけを捨てることはできません。単位はセクションです。1つのセクションに多くの関数が入っていると、1つでも使われれば全部が残ります。</p>
+
+<p><code>cl</code>の<code>/Gy</code>は、関数を1つずつ別のCOMDATセクション（第15章）にするオプションです。<code>/O1</code>と<code>/O2</code>では、自動で有効になります。</p>
+
+<p>捨ててよいのは<b>COMDATだけ</b>とします。<code>link.exe</code>の<code>/OPT:REF</code>も、文書でそう説明されています。COMDATでないセクションは、どこからも参照されなくても意味があるかもしれません。初期化関数の番地を並べた<code>.CRT$XCU</code>（第27章）がその例です。</p>
+
+<p>根は次のとおりです。</p>
+
+<div class="table"><table>
+<tr><th>根</th><th>理由</th></tr>
+<tr><td>エントリーポイント</td><td>実行が始まる場所</td></tr>
+<tr><td>COMDATではないセクション</td><td>参照されなくても必要なことがある</td></tr>
+<tr><td>公開する関数（<code>/EXPORT</code>）</td><td>ほかのプログラムが使う</td></tr>
+<tr><td><code>/INCLUDE</code>の名前</td><td>利用者やCRTが必要と言っている</td></tr>
+<tr><td><code>_load_config_used</code></td><td>ローダーが使う（第25章）</td></tr>
+</table></div>
+
+<h3>道連れになるもの</h3>
+
+<p>関数を残すなら、その<code>.pdata</code>と<code>.xdata</code>（第16章）も残します。<code>.xdata</code>は例外の処理をする関数を参照しているので、そこから先もたどります。反対に、<code>.pdata</code>が関数を参照しているからといって、関数を残す理由にはなりません。<code>.pdata</code>は、関数に従う側だからです。</p>
+
+<p>デバッグ情報からの参照もたどりません。デバッグ情報は、すべての関数を参照しているからです。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/gc.h</p>
+<pre data-src="src/minilink_core/gc.h">
+#pragma once
+
+#include &lt;span&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// COMDATのセクションのうち、どこからも参照されないものの live を false にする。
+// COMDATではないセクションと、roots のシンボルから、再配置をたどって調べる。
+void discard_unreferenced(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                          std::span&lt;const std::string&gt; roots, Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/gc.cpp</p>
+<pre data-src="src/minilink_core/gc.cpp">
+#include "minilink_core/gc.h"
+
+#include &lt;cstddef&gt;
+#include &lt;format&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/coff.h"
+#include "minilink_core/comdat.h"
+
+namespace minilink {
+namespace {
+
+struct SectionId {
+    std::size_t object_index;
+    std::size_t section_index;
+};
+
+bool can_discard(const Section&amp; section) {
+    return (section.characteristics &amp; coff::kSectionComdat) != 0;
+}
+
+bool is_debug(const Section&amp; section) {
+    return section.name.starts_with(".debug$");
+}
+
+class Marker {
+public:
+    Marker(const ObjectList&amp; objects, const SymbolTable&amp; symbols)
+        : objects_(objects), symbols_(symbols) {
+        for (const auto&amp; object : objects) {
+            reached_.emplace_back(object-&gt;sections.size());
+            followers_.emplace_back(object-&gt;sections.size());
+            for (const Comdat&amp; comdat : find_comdats(*object)) {
+                if (comdat.selection != coff::kSelectAssociative) continue;
+                followers_.back()[comdat.associated_section - 1].push_back(comdat.section_index);
+            }
+        }
+    }
+
+    void mark(std::size_t object_index, std::size_t section_index) {
+        if (!objects_[object_index]-&gt;sections[section_index].live) return;
+        if (reached_[object_index][section_index]) return;
+        reached_[object_index][section_index] = true;
+        waiting_.push_back({object_index, section_index});
+    }
+
+    void mark(const Definition&amp; definition) {
+        if (definition.symbol &amp;&amp; definition.symbol-&gt;section_number &gt; 0) {
+            mark(definition.object_index, definition.symbol-&gt;section_number - 1);
+        }
+    }
+
+    // 印を付けたセクションから参照されるものに、印を付けていく。
+    void run() {
+        while (!waiting_.empty()) {
+            const SectionId id = waiting_.back();
+            waiting_.pop_back();
+            const ObjectFile&amp; object = *objects_[id.object_index];
+            for (const std::size_t follower : followers_[id.object_index][id.section_index]) {
+                mark(id.object_index, follower);
+            }
+            const Section&amp; section = object.sections[id.section_index];
+            if (is_debug(section)) continue;  // デバッグ情報のために残すことはしない
+            for (const Relocation&amp; relocation : section.relocations) {
+                const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
+                mark(resolve(id.object_index, object, symbol, symbols_));
+            }
+        }
+    }
+
+    bool reached(std::size_t object_index, std::size_t section_index) const {
+        return reached_[object_index][section_index];
+    }
+
+private:
+    const ObjectList&amp; objects_;
+    const SymbolTable&amp; symbols_;
+    std::vector&lt;std::vector&lt;bool&gt;&gt; reached_;
+    // followers_[オブジェクト][セクション] は、道連れになるセクション（第16章）
+    std::vector&lt;std::vector&lt;std::vector&lt;std::size_t&gt;&gt;&gt; followers_;
+    std::vector&lt;SectionId&gt; waiting_;
+};
+
+}  // namespace
+
+void discard_unreferenced(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                          std::span&lt;const std::string&gt; roots, Diagnostics&amp; diagnostics) {
+    Marker marker(objects, symbols);
+    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+        for (std::size_t j = 0; j &lt; objects[i]-&gt;sections.size(); ++j) {
+            if (!can_discard(objects[i]-&gt;sections[j])) marker.mark(i, j);
+        }
+    }
+    for (const std::string&amp; name : roots) {
+        if (const Definition* definition = symbols.find(name)) marker.mark(*definition);
+    }
+    marker.run();
+
+    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+        ObjectFile&amp; object = *objects[i];
+        for (const Comdat&amp; comdat : find_comdats(object)) {
+            if (!comdat.leader || !object.sections[comdat.section_index].live ||
+                marker.reached(i, comdat.section_index)) {
+                continue;
+            }
+            diagnostics.verbose([&amp;] {
+                return std::format("discarded {} from {}",
+                                   diagnostics.display_name(comdat.leader-&gt;name), object.path);
+            });
+        }
+        for (std::size_t j = 0; j &lt; object.sections.size(); ++j) {
+            if (!marker.reached(i, j)) object.sections[j].live = false;
+        }
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>ほかのセクションから参照先を求める処理は、再配置と同じです。共通に使えるように移しました。</p>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -47,4 +47,8 @@ private:
+     std::map&lt;std::string_view, Definition&gt; weak_;  // 名前から、代わりに使うシンボルへ
+ };
+ 
++// あるオブジェクトから見たシンボルの、定義を探す。見つからなければ symbol が nullptr になる。
++Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
++                   const SymbolTable&amp; symbols);
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -96,4 +96,15 @@ const Definition* SymbolTable::find(std::string_view name) const {
+     return nullptr;
+ }
+ 
++Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
++                   const SymbolTable&amp; symbols) {
++    // 外部シンボルは、自分の中に定義があっても表で探す。
++    // COMDATでは、別のオブジェクトの定義が選ばれていることがある。
++    if (symbol.is_global()) {
++        const Definition* definition = symbols.find(symbol.name);
++        return definition ? *definition : Definition{};
++    }
++    return symbol.section_number != 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
++}
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -13,6 +13,7 @@
+ #include "minilink_core/common.h"
+ #include "minilink_core/entry_point.h"
+ #include "minilink_core/export.h"
++#include "minilink_core/gc.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
+@@ -25,18 +26,6 @@
+ namespace minilink {
+ namespace {
+ 
+-// あるオブジェクトから見たシンボルの、定義を探す。見つからなければ nullptr を持つ。
+-Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
+-                   const SymbolTable&amp; symbols) {
+-    // 外部シンボルは、自分の中に定義があっても表で探す。
+-    // COMDATでは、別のオブジェクトの定義が選ばれていることがある。
+-    if (symbol.is_global()) {
+-        const Definition* definition = symbols.find(symbol.name);
+-        return definition ? *definition : Definition{};
+-    }
+-    return symbol.section_number != 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
+-}
+-
+ // 入力セクションの中身を、決められた位置に並べる。
+ ImageSection make_image_section(const OutputSection&amp; output) {
+     ImageSection result{.name = output.name,
+@@ -203,6 +192,9 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     report_undefined(objects, symbols, diagnostics);
+     check_resources(objects, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
++    if (options.discard_unreferenced) {
++        discard_unreferenced(objects, symbols, resolver.roots(), diagnostics);
++    }
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+     if (!layout) return std::nullopt;</pre>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -48,6 +48,9 @@ public:
+     // 出力セクションのまとめ方。コマンドライン、オブジェクト、既定値の順に優先する。
+     LayoutRules layout_rules() const;
+ 
++    // require で加えた名前。参照されていなくても、捨ててはいけない。
++    const std::vector&lt;std::string&gt;&amp; roots() const { return roots_; }
++
+     // 公開するもの。番号の順。
+     std::vector&lt;Export&gt; exports() const;
+ 
+@@ -95,6 +98,7 @@ private:
+     std::vector&lt;SectionMerge&gt; merges_;                         // オブジェクトに埋め込まれたもの
+     std::vector&lt;SectionAccess&gt; section_access_;                // 同上
+     std::vector&lt;Export&gt; exports_;                              // 同上
++    std::vector&lt;std::string&gt; roots_ = {"_load_config_used"};
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -28,6 +28,7 @@ void Resolver::require(const std::string&amp; name, const std::string&amp; requester) {
+     SyntheticObject object(requester);
+     object.add_symbol(name, 0, 0);
+     add_object(object.finish());
++    roots_.push_back(name);
+ }
+ 
+ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library) {</pre>
+
+<h3>インポートも捨てる</h3>
+
+<p>インポート表は、リンカーが作るオブジェクト（第22章）です。使わないものを捨てるには、「一緒に残すもの」を表す必要があります。ILTとIATは、同じ並びでなければならないので、片方だけを捨てられません。</p>
+
+<p>ここで、種類が<code>ABS</code>の再配置を使います。「何も書き換えない」という再配置です。本来は詰め物ですが、「このセクションは、あのシンボルを必要とする」という関係だけを表せます。</p>
+
+<p class="file">src/minilink_core/import.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/import.cpp">
+@@ -14,7 +14,10 @@
+ namespace minilink {
+ namespace {
+ 
+-constexpr std::uint32_t kReadOnlyData = coff::kSectionInitializedData | coff::kSectionRead;
++// 使われないインポートを捨てられるように、COMDATの印を付ける。
++constexpr std::uint32_t kReadOnlyData =
++    coff::kSectionInitializedData | coff::kSectionRead | coff::kSectionComdat;
++constexpr const char* kEndSymbol = "__minilink_import_end";
+ constexpr std::uint64_t kOrdinalFlag = std::uint64_t{1} &lt;&lt; 63;
+ 
+ template &lt;typename T&gt;
+@@ -30,6 +33,15 @@ std::vector&lt;std::byte&gt; bytes_of(const std::string&amp; text) {
+     return bytes;
+ }
+ 
++std::string descriptor_symbol(std::size_t dll_number) {
++    return std::format("__minilink_import_{:04}", dll_number);
++}
++
++// 「section を残すなら、target も残す」という関係を表す。種類が ABS の再配置は、何も書き換えない。
++void keep_together(SyntheticObject&amp; object, int section, std::uint32_t target) {
++    object.add_relocation(section, 0, target, coff::kRelAbsolute);
++}
++
+ // NULで終わる文字列を1つ取り出し、text を次の位置へ進める。
+ std::optional&lt;std::string&gt; take_string(std::string_view&amp; text) {
+     const std::size_t end = text.find('\0');
+@@ -107,6 +119,9 @@ std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Im
+     const int address = object.add_section(std::format(".idata$5${:04}$i", dll_number),
+                                            kReadOnlyData | alignment_flag(8), entry);
+     const std::uint32_t slot = object.add_symbol("__imp_" + import.symbol, address, 0);
++    // ILTとIATは同じ並びでなければならないので、必ず一緒に残す。
++    keep_together(object, address, object.add_symbol("lookup", lookup, 0, coff::kClassStatic));
++    keep_together(object, address, object.add_symbol(descriptor_symbol(dll_number), 0, 0));
+     if (by_name) {
+         std::vector&lt;std::byte&gt; hint_name = bytes_of(import.ordinal);
+         hint_name.append_range(bytes_of(import.name));
+@@ -118,7 +133,7 @@ std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Im
+     }
+     if (import.type != ImportType::Data) {
+         constexpr std::uint32_t kCode =
+-            coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
++            coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead | coff::kSectionComdat;
+         constexpr std::uint8_t kJump[6] = {0xFF, 0x25};  // jmp qword ptr [rip + ...]
+         const int thunk =
+             object.add_section(".text$mn", kCode | alignment_flag(2), bytes_of(kJump));
+@@ -150,15 +165,20 @@ std::unique_ptr&lt;ObjectFile&gt; make_import_descriptor(const std::string&amp; dll, std::
+     object.add_relocation(section, offsetof(Descriptor, name), name_symbol, coff::kRelAddr32Nb);
+     object.add_relocation(section, offsetof(Descriptor, address_table), address,
+                           coff::kRelAddr32Nb);
++    object.add_symbol(descriptor_symbol(dll_number), section, 0);
++    keep_together(object, section, object.add_symbol(kEndSymbol, 0, 0));
+     return object.finish();
+ }
+ 
+ std::unique_ptr&lt;ObjectFile&gt; make_import_end() {
+     SyntheticObject object("import table end");
+-    object.add_section(".idata$2$end", kReadOnlyData | alignment_flag(4),
+-                       std::vector&lt;std::byte&gt;(sizeof(pe::ImportDescriptor)));
++    const int end = object.add_section(".idata$2$end", kReadOnlyData | alignment_flag(4),
++                                       std::vector&lt;std::byte&gt;(sizeof(pe::ImportDescriptor)));
++    object.add_symbol(kEndSymbol, end, 0);
+     for (const char* name : {".idata$4$end", ".idata$5$end"}) {
+-        object.add_section(name, kReadOnlyData | alignment_flag(8), std::vector&lt;std::byte&gt;(8));
++        const int section =
++            object.add_section(name, kReadOnlyData | alignment_flag(8), std::vector&lt;std::byte&gt;(8));
++        keep_together(object, end, object.add_symbol("end", section, 0, coff::kClassStatic));
+     }
+     return object.finish();
+ }</pre>
+
+<p>DLLの関数を1つも使わなければ、ディスクリプターも捨てられ、そのDLLは必要なくなります。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -24,6 +24,7 @@ struct Options {
+     std::string import_library;                // /IMPLIB。指定がなければ /OUT から決める
+     std::optional&lt;std::uint64_t&gt; image_base;   // /BASE
+     bool dynamic_base = true;                  // /DYNAMICBASE。/FIXED なら false
++    bool discard_unreferenced = true;          // /OPT:REF
+     std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
+     Directives directives;                     // オブジェクトにも書ける指示
+     bool verbose = false;                      // /VERBOSE</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -3,6 +3,7 @@
+ #include &lt;algorithm&gt;
+ #include &lt;charconv&gt;
+ #include &lt;format&gt;
++#include &lt;ranges&gt;
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/text.h"
+@@ -52,6 +53,22 @@ void parse_switch(const std::string&amp; arg, std::string_view value, bool&amp; result,
+     }
+ }
+ 
++// "/OPT:REF" など。コンマで区切って、いくつでも書ける。
++void parse_opt(const std::string&amp; arg, std::string_view value, Options&amp; options,
++               Diagnostics&amp; diagnostics) {
++    for (const auto part : std::views::split(value, ',')) {
++        const std::string_view word(part);
++        if (equals_ignore_case(word, "REF")) {
++            options.discard_unreferenced = true;
++        } else if (equals_ignore_case(word, "NOREF")) {
++            options.discard_unreferenced = false;
++        } else {
++            diagnostics.error(DiagCode::InvalidOptionValue,
++                              std::format("option '{}' accepts REF and NOREF", arg));
++        }
++    }
++}
++
+ // パスから、フォルダーと拡張子を除いた名前を取り出す。
+ std::string_view stem(std::string_view path) {
+     path = file_name(path);
+@@ -115,6 +132,8 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         parse_base(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(name, "DYNAMICBASE")) {
+         parse_switch(arg, value, options.dynamic_base, diagnostics);
++    } else if (equals_ignore_case(name, "OPT")) {
++        parse_opt(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(name, "FIXED")) {
+         bool fixed = false;
+         parse_switch(arg, value, fixed, diagnostics);</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -36,6 +36,7 @@ constexpr const char* kHelp =
+     "  /BASE:address     preferred load address\n"
+     "  /DYNAMICBASE[:NO] allow (default) or forbid loading at a random address\n"
+     "  /FIXED            same as /DYNAMICBASE:NO\n"
++    "  /OPT:REF|NOREF    discard (default) or keep unreferenced functions\n"
+     "  /LIBPATH:folder   where to look for libraries, before the LIB variable\n"
+     "  /DEFAULTLIB:name  search this library after the others\n"
+     "  /NODEFAULTLIB[:name]\n"</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -50,6 +50,8 @@
+     &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;
+     &lt;ClCompile Include="file_system.cpp" /&gt;
++    &lt;ClCompile Include="gc.cpp" /&gt;
++    &lt;ClInclude Include="gc.h" /&gt;
+     &lt;ClInclude Include="image.h" /&gt;
+     &lt;ClCompile Include="image.cpp" /&gt;
+     &lt;ClCompile Include="import.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -256,6 +256,45 @@ TEST_F(LinkerTest, SetsResourceDirectory) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MultipleResources);
+ }
+ 
++TEST_F(LinkerTest, DiscardsUnreferencedComdats) {
++    constexpr std::uint32_t kComdatCode = kCode | coff::kSectionComdat;
++    const auto add_function = [&amp;](const char* name, char byte) {
++        const int section = builder.add_section(".text$mn", kComdatCode, std::string(8, byte));
++        builder.add_comdat_symbol(section, coff::kSelectAny);
++        return std::pair{section, builder.add_symbol(name, 0, section, coff::kClassExternal)};
++    };
++    const auto [entry, entry_symbol] = add_function("entry", '1');
++    const auto [used, used_symbol] = add_function("used", '2');
++    const auto [dead, dead_symbol] = add_function("dead", '3');
++    const auto [dead_leaf, dead_leaf_symbol] = add_function("dead_leaf", '4');
++    const auto [included, included_symbol] = add_function("included", '5');
++    builder.add_relocation(entry, 0, used_symbol, coff::kRelRel32);
++    builder.add_relocation(used, 0, entry_symbol, coff::kRelRel32);  // 輪になっていてもよい
++    builder.add_relocation(dead, 0, dead_leaf_symbol, coff::kRelRel32);
++    // used の道連れ。ここからの参照も生きる。
++    const int unwind = builder.add_section(".xdata", 0x40001040, std::string(4, 'u'));
++    builder.add_comdat_symbol(unwind, coff::kSelectAssociative, used);
++    const auto [handler, handler_symbol] = add_function("handler", '6');
++    builder.add_relocation(unwind, 0, handler_symbol, coff::kRelAddr32Nb);
++    options.directives.includes = {"included"};
++
++    auto image = link();
++    ASSERT_TRUE(image.has_value());
++    const auto text = [&amp;] {
++        std::string result;
++        for (const std::byte b : image-&gt;sections[0].data) {
++            const char c = std::to_integer&lt;char&gt;(b);
++            if (c &gt;= '1' &amp;&amp; c &lt;= '6' &amp;&amp; !result.ends_with(c)) result += c;
++        }
++        return result;
++    };
++    EXPECT_EQ(text(), "1256");
++    options.discard_unreferenced = false;
++    image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(text(), "123456");
++}
++
+ TEST_F(LinkerTest, SortsUnwindEntriesByAddress) {
+     const int text = builder.add_section(".text$mn", kCode, std::string(48, '\xC3'));
+     const int first = builder.add_section(".pdata", 0x40300040, std::string(24, '\0'));</pre>
+
+<p class="file">tests/import_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/import_table_test.cpp">
+@@ -61,7 +61,7 @@ TEST(ImportTable, CanBeWalkedLikeLoader) {
+ 
+     Diagnostics diagnostics;
+     MemoryFileSystem files;
+-    const Options options{.entry = "entry"};
++    const Options options{.entry = "entry", .discard_unreferenced = false};
+     Resolver resolver(options, files, diagnostics);
+     resolver.add_object(
+         std::make_unique&lt;ObjectFile&gt;(parse_object("t.obj", builder.build(), diagnostics).value()));</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -78,6 +78,15 @@ TEST_F(CommandLineTest, AcceptsMergeAndSection) {
+     EXPECT_EQ(diagnostics.error_count(), 4u);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsOpt) {
++    EXPECT_TRUE(parse({"a.obj"}).discard_unreferenced);
++    EXPECT_FALSE(parse({"a.obj", "/OPT:NOREF"}).discard_unreferenced);
++    EXPECT_TRUE(parse({"a.obj", "/OPT:NOREF,ref"}).discard_unreferenced);
++    EXPECT_FALSE(diagnostics.has_errors());
++    parse({"a.obj", "/OPT:FAST"});
++    EXPECT_EQ(diagnostics.error_count(), 1u);
++}
++
+ TEST_F(CommandLineTest, AcceptsDllOptions) {
+     const Options options = parse({"a.obj", "/dll", "/NOENTRY", "/EXPORT:f=g,@3"});
+     EXPECT_TRUE(options.dll &amp;&amp; options.no_entry);</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 35</pre>
+
+<pre data-log="ch35#link">
+&gt; &amp; { minilink unused.obj user32.lib; .\unused.exe; (dumpbin /nologo /imports unused.exe) -match "\.dll|MessageBox" }
+used
+    api-ms-win-crt-runtime-l1-1-0.dll
+    VCRUNTIME140.dll
+    KERNEL32.dll
+    api-ms-win-crt-stdio-l1-1-0.dll
+    api-ms-win-crt-math-l1-1-0.dll
+    api-ms-win-crt-locale-l1-1-0.dll
+    api-ms-win-crt-heap-l1-1-0.dll
+[exit code: 0]</pre>
+
+<p><code>USER32.dll</code>が消えました。<code>/VERBOSE</code>を付けると、捨てたものが分かります。</p>
+
+<pre data-log="ch35#verbose">
+&gt; (minilink unused.obj user32.lib /VERBOSE 2&gt;&amp;1) -match "discarded.*unused.obj"
+discarded '?unused_leaf@@YAXXZ' (void __cdecl unused_leaf(void)) from unused.obj
+discarded '?unused_root@@YAXXZ' (void __cdecl unused_root(void)) from unused.obj
+discarded '?used@@YAXXZ' (void __cdecl used(void)) from unused.obj
+discarded '??_C@_1O@FPCJMCBE@?$AAu?$AAn?$AAu?$AAs?$AAe?$AAd@' (`string') from unused.obj
+discarded '??_C@_1BI@GHNPIABM@?$AAn?$AAe?$AAv?$AAe?$AAr?$AA?5?$AAs?$AAh?$AAo?$AAw?$AAn@' (`string') from unused.obj
+[exit code: 0]</pre>
+
+<p>使っているはずの<code>used</code>もあります。<code>/O2</code>では、<code>main</code>の中に<code>puts</code>の呼び出しが直接埋め込まれた（インライン展開された）ので、元の関数は要らなくなったのです。</p>
+
+<pre data-log="ch35#size">
+&gt; &amp; { minilink mt.obj user32.lib; .\mt.exe; minilink unused.obj user32.lib /OPT:NOREF /OUT:noref.exe; minilink mt.obj user32.lib /OPT:NOREF /OUT:mt_noref.exe; link /nologo unused.obj user32.lib /OUT:ms.exe; link /nologo mt.obj user32.lib /OUT:mt_ms.exe; Show-Size noref.exe, unused.exe, ms.exe, mt_noref.exe, mt.exe, mt_ms.exe }
+used
+noref.exe        11776 bytes,    42 functions
+unused.exe        9216 bytes,    27 functions
+ms.exe            9728 bytes,    27 functions
+mt_noref.exe    549888 bytes,  1765 functions
+mt.exe          112640 bytes,   368 functions
+mt_ms.exe       111104 bytes,   355 functions
+[exit code: 0]</pre>
+
+<p>静的CRTのEXEは、549,888バイトから112,640バイトになりました。約5分の1です。</p>
+
+<p><code>/Gy-</code>でコンパイルすると、4つの関数が1つのセクションに入るので、捨てられません。</p>
+
+<pre data-log="ch35#no-gy">
+&gt; &amp; { cl /nologo /c /Od /Gy- /MD unused.cpp /Foone.obj; minilink one.obj user32.lib; (dumpbin /nologo /imports one.exe) -match "MessageBox" }
+unused.cpp
+                         29E MessageBoxW
+[exit code: 0]</pre>
+
+<p>捨てすぎていないことを、第27章から第29章のプログラムで確かめます。初期化関数、TLS、例外の処理は、どれも「普通の呼び出し」では参照されないからです。</p>
+
+<pre data-log="ch35#features">
+&gt; &amp; { foreach ($c in "27 order", "28 tls", "29 throw") { $n, $s = $c -split " "; Copy-Item "$root\samples\ch$n\$s.cpp" .; cl /nologo /c /MT /EHsc /O2 "$s.cpp" | Out-Null; minilink "$s.obj"; "--- $s"; &amp; ".\$s.exe" }; $global:LASTEXITCODE = 0 }
+--- order
+constructor
+main
+atexit
+destructor
+--- tls
+main  : counter = 8, buffer = "aligned", aligned = 1
+thread: counter = 8, buffer = "aligned", aligned = 1
+main  : counter = 9, buffer = "aligned", aligned = 1
+--- throw
+destructor
+caught: something failed
+[exit code: 0]</pre>
+
+<p>テストは累計150件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>/MD</code>では、関数の数が27個で<code>link.exe</code>と同じになりました。<code>/MT</code>では368個と355個で、13個の差があります。<code>link.exe</code>は、同じ中身の関数もまとめているからだと考えられます。次の章で確かめます。</p>
+
+<p><code>/OPT:REF</code>は、<code>link.exe</code>でも既定で有効です。ただし、<code>/DEBUG</code>を付けると既定が<code>/OPT:NOREF</code>に変わります。デバッグ情報付きのリリース版を作るときは、<code>/OPT:REF</code>を自分で指定します。</p>
+
+<p>ELFのリンカーでは、<code>--gc-sections</code>というオプションに当たります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>根から再配置をたどり、届かないCOMDATを捨てる</li>
+<li>単位はセクションなので、<code>/Gy</code>が効果を左右する</li>
+<li>捨てすぎると、「初期化が動かない」のような、気付きにくい不具合になる</li>
+</ul>
+
+<ol>
+<li>仮想関数は、直接呼び出されていなくても残ることがあります。どの参照が残すのでしょうか。</li>
+<li>DLLを作るとき、<code>/EXPORT</code>していない関数は捨てられますか。</li>
+<li>プラグインの登録のために「コンストラクターだけが意味を持つグローバル変数」を、静的ライブラリに置きました。EXEに入らないことがあります。<code>/OPT:NOREF</code>で直りますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch35">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/opt-optimizations">/OPT (Optimizations)</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/gy-enable-function-level-linking">/Gy (Enable Function-Level Linking)</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch34.html">← 第34章 リソースとマニフェスト</a> ／ <a href="index.html">目次</a> ／ <a href="ch36.html">第36章 同じコードをまとめる →</a></footer>
+</body>
+</html>

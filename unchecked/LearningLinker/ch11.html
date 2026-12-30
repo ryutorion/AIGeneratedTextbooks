@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第11章 絶対アドレスと残りの再配置 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch10.html">← 第10章</a> ／ <a href="index.html">目次</a> ／ <a href="ch12.html">第12章 →</a></nav>
+<p class="part">第3部 最初のEXE</p>
+<h1>第11章 絶対アドレスと残りの再配置</h1>
+
+<p>前章では、命令の中の空欄を「距離」で埋めました。しかしデータの中には、番地そのものが必要な場所もあります。ポインター変数の初期値です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>ポインターの表を経由して計算するプログラムです。</p>
+
+<p class="file">samples/ch11/pointers.cpp</p>
+<pre data-src="samples/ch11/pointers.cpp">
+int values[3] = {40, 2, 7};
+int* first = &amp;values[0];
+int* second = &amp;values[1];
+
+int add(int a, int b) {
+    return a + b;
+}
+
+int (*operations[])(int, int) = {add};
+
+extern "C" int entry() {
+    return operations[0](*first, *second);
+}</pre>
+
+<p>前章のminilinkの結果です。</p>
+
+<pre data-log="ch11-before#link">
+&gt; minilink pointers.obj /ENTRY:entry
+minilink: warning ML9002: pointers.obj: some relocations in section '.data' are not applied yet
+minilink: warning ML9002: pointers.obj: some relocations in section '.pdata' are not applied yet
+[exit code: 0]</pre>
+
+<pre data-log="ch11-before#run">
+&gt; .\pointers.exe
+[exit code: -1073741819]</pre>
+
+<p>アクセス違反です。<code>first</code>、<code>second</code>、<code>operations</code>は初期値が埋まらず、行き先のない値のまま使われました。</p>
+
+<pre data-log="ch11-before#dump" data-lines="2-7">
+  00000010  ADDR64          0  #8 ?values@@3PAHA
+  00000018  ADDR64          4  #8 ?values@@3PAHA
+  00000020  ADDR64          0  #D ?add@@YAHHH@Z
+  00000000  ADDR32NB        0  #10 $LN3
+  00000004  ADDR32NB       3A  #10 $LN3
+  00000008  ADDR32NB        0  #13 $unwind$entry</pre>
+
+<p>残っているのは<code>ADDR64</code>と<code>ADDR32NB</code>です。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>ADDR64：番地そのもの</h3>
+
+<p>ポインター変数は8バイトで、番地をそのまま持ちます。イメージベースも足します。</p>
+
+<pre>ADDR64    イメージベース + S + A</pre>
+
+<p><code>second = &amp;values[1]</code>を計算してみます。<code>.data</code>はRVA<code>1000</code>、<code>values</code>はその先頭、加数は4です。</p>
+
+<pre>140000000 + 1000 + 4 = 140001004</pre>
+
+<h3>残りのタイプ</h3>
+
+<div class="table"><table>
+<tr><th>タイプ</th><th>書く値</th><th>幅</th><th>使う場所</th></tr>
+<tr><td><code>ADDR32NB</code></td><td>S + A（RVA）</td><td>4</td><td><code>.pdata</code>など、EXEの中の表</td></tr>
+<tr><td><code>SECTION</code></td><td>行き先のある出力セクションの番号 + A</td><td>2</td><td>デバッグ情報（第43章）</td></tr>
+<tr><td><code>SECREL</code></td><td>出力セクションの先頭からの距離 + A</td><td>4</td><td>デバッグ情報、TLS（第28章）</td></tr>
+<tr><td><code>ADDR32</code></td><td>イメージベース + S + A</td><td>4</td><td>x64では、ほとんど使えない</td></tr>
+</table></div>
+
+<p><code>NB</code>は「No Base」、つまりイメージベースを含まないという意味です。RVAは4バイトで足りるので、EXEの中の表には<code>ADDR32NB</code>がよく使われます。</p>
+
+<p><code>ADDR32</code>は、4バイトに番地全体を入れようとします。イメージベースが<code>140000000</code>のとき、これは32ビットに収まりません。<b>収まらない値を切り捨てずに、エラーにします。</b></p>
+
+<h3>番地を直接書いて、なぜ動くのか</h3>
+
+<p><code>ADDR64</code>で書いた<code>140001004</code>は、EXEが<code>140000000</code>に置かれたときだけ正しい値です。第8章でminilinkは「番地を動かさないでください」というEXEを作ることにしたので、今は問題ありません。</p>
+
+<p>これは<b>簡略な実装</b>です。番地を毎回変えるASLRに対応するには、<code>ADDR64</code>で書いた場所の一覧をEXEに付け、Windowsに直してもらう必要があります。第31章で実装します。</p>
+
+<h2>3. 実装</h2>
+
+<p><code>SECTION</code>と<code>SECREL</code>には、RVAのほかに出力セクションの番号と距離が要ります。配置の結果を持つ型を広げます。</p>
+
+<p class="file">src/minilink_core/layout.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.h">
+@@ -28,10 +28,17 @@ struct OutputSection {
+     std::vector&lt;PlacedSection&gt; inputs;
+ };
+ 
++// 入力セクションを置いた場所。
++struct Placement {
++    std::uint32_t rva = 0;
++    std::uint32_t offset = 0;          // 出力セクションの先頭からの距離
++    std::uint16_t section_number = 0;  // 出力セクションの番号。1から始まり、0は出力しない印
++};
++
+ struct Layout {
+     std::vector&lt;OutputSection&gt; sections;
+-    // section_rvas[オブジェクトの番号][セクション番号 - 1]。出力しないセクションは0。
+-    std::vector&lt;std::vector&lt;std::uint32_t&gt;&gt; section_rvas;
++    // placements[オブジェクトの番号][セクション番号 - 1]
++    std::vector&lt;std::vector&lt;Placement&gt;&gt; placements;
+ };
+ 
+ // 入力セクションを名前ごとにまとめ、番地を決める。objects は結果より長く残しておく。</pre>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -45,10 +45,10 @@ OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp;
+ }  // namespace
+ 
+ std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnostics&amp; diagnostics) {
+-    // 出力しないセクションの番地は、0のまま残る。
++    // 出力しないセクションの section_number は、0のまま残る。
+     Layout layout;
+     for (const ObjectFile&amp; object : objects) {
+-        layout.section_rvas.emplace_back(object.sections.size());
++        layout.placements.emplace_back(object.sections.size());
+     }
+ 
+     // 1. 入力セクションを、見つけた順にまとめる。
+@@ -70,14 +70,18 @@ std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnosti
+ 
+     // 2. 前から順に番地を割り当てる。計算は64ビットで行い、上限を超えたら止める。
+     std::uint64_t rva = first_section_rva(layout.sections.size());
++    std::uint16_t number = 0;
+     for (OutputSection&amp; output : layout.sections) {
+         output.rva = static_cast&lt;std::uint32_t&gt;(rva);
++        ++number;
+         for (PlacedSection&amp; input : output.inputs) {
+             const std::uint32_t alignment = input.section-&gt;alignment();
+             rva = align_up(rva, alignment == 0 ? 16 : alignment);
+             input.offset = static_cast&lt;std::uint32_t&gt;(rva - output.rva);
+-            layout.section_rvas[input.object_index][input.section_index] =
+-                static_cast&lt;std::uint32_t&gt;(rva);
++            layout.placements[input.object_index][input.section_index] = {
++                .rva = static_cast&lt;std::uint32_t&gt;(rva),
++                .offset = input.offset,
++                .section_number = number};
+             rva += input.section-&gt;size;
+             if (rva &gt; kMaxImageSize) {
+                 diagnostics.error(</pre>
+
+<p>前章までは「RVAが0なら、捨てたセクション」と判断していました。これからは番号0で判断します。</p>
+
+<p class="file">src/minilink_core/relocation.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/relocation.h">
+@@ -32,8 +32,16 @@ enum class RelocationResult {
+     Unsupported,  // 対応していないタイプ
+ };
+ 
+-// data はセクションの中身、section_rva はその先頭のRVA、target_rva は行き先のRVA。
++// 再配置の行き先。
++struct RelocationTarget {
++    std::uint64_t rva = 0;
++    std::uint16_t section_number = 0;     // 出力セクションの番号。1から始まる
++    std::uint64_t offset_in_section = 0;  // 出力セクションの先頭からの距離
++};
++
++// data はセクションの中身、section_rva はその先頭のRVA。
+ RelocationResult apply_relocation(std::span&lt;std::byte&gt; data, const Relocation&amp; relocation,
+-                                  std::uint32_t section_rva, std::uint64_t target_rva);
++                                  std::uint32_t section_rva, const RelocationTarget&amp; target,
++                                  std::uint64_t image_base);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/relocation.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/relocation.cpp">
+@@ -1,5 +1,6 @@
+ #include "minilink_core/relocation.h"
+ 
++#include &lt;concepts&gt;
+ #include &lt;iterator&gt;
+ #include &lt;utility&gt;
+ 
+@@ -35,16 +36,41 @@ std::int64_t read_addend(std::span&lt;const std::byte&gt; data, const Relocation&amp; relo
+ }
+ 
+ RelocationResult apply_relocation(std::span&lt;std::byte&gt; data, const Relocation&amp; relocation,
+-                                  std::uint32_t section_rva, std::uint64_t target_rva) {
++                                  std::uint32_t section_rva, const RelocationTarget&amp; target,
++                                  std::uint64_t image_base) {
+     const std::uint16_t type = relocation.type;
+-    if (type == coff::kRelAbsolute) return RelocationResult::Applied;
++    const std::int64_t addend = read_addend(data, relocation);
++    const std::int64_t rva = static_cast&lt;std::int64_t&gt;(target.rva) + addend;
++
++    // 値が収まるときだけ、T の幅で書き込む。
++    auto store = [&amp;]&lt;std::unsigned_integral T&gt;(std::int64_t value, T) {
++        if (!std::in_range&lt;T&gt;(value)) return RelocationResult::OutOfReach;
++        store_le(data, relocation.offset, static_cast&lt;T&gt;(value));
++        return RelocationResult::Applied;
++    };
++
++    switch (type) {
++        case coff::kRelAbsolute:
++            return RelocationResult::Applied;
++        case coff::kRelAddr64:
++            return store(static_cast&lt;std::int64_t&gt;(image_base) + rva, std::uint64_t{});
++        case coff::kRelAddr32:
++            return store(static_cast&lt;std::int64_t&gt;(image_base) + rva, std::uint32_t{});
++        case coff::kRelAddr32Nb:
++            return store(rva, std::uint32_t{});
++        case coff::kRelSection:
++            return store(target.section_number + addend, std::uint16_t{});
++        case coff::kRelSecRel:
++            return store(static_cast&lt;std::int64_t&gt;(target.offset_in_section) + addend,
++                         std::uint32_t{});
++        default:
++            break;
++    }
+     if (type &lt; coff::kRelRel32 || type &gt; coff::kRelRel32 + 5) return RelocationResult::Unsupported;
+ 
+     // CPUは、次の命令の先頭から数える。REL32_n では、空欄の後ろにさらにnバイトある。
+     const std::int64_t place = std::int64_t{section_rva} + relocation.offset;
+-    const std::int64_t next = place + 4 + (type - coff::kRelRel32);
+-    const std::int64_t value =
+-        static_cast&lt;std::int64_t&gt;(target_rva) + read_addend(data, relocation) - next;
++    const std::int64_t value = rva - (place + 4 + (type - coff::kRelRel32));
+     if (!std::in_range&lt;std::int32_t&gt;(value)) return RelocationResult::OutOfReach;
+     store_le(data, relocation.offset, static_cast&lt;std::uint32_t&gt;(value));
+     return RelocationResult::Applied;</pre>
+
+<p><code>store</code>は、幅を型で受け取るラムダ式です。<code>[]&lt;std::unsigned_integral T&gt;</code>はC++20で加わった書き方で、ラムダ式をテンプレートにします。どのタイプでも、検査と書き込みが同じ場所を通ります。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -47,14 +47,14 @@ std::optional&lt;std::uint32_t&gt; find_entry(const ObjectFile&amp; object, const Layout&amp;
+     }
+     const std::size_t index = entry-&gt;section_number - 1;
+     const Section&amp; section = object.sections[index];
+-    const std::uint32_t section_rva = layout.section_rvas[0][index];
+-    if (section_rva == 0 || !(section.characteristics &amp; coff::kSectionExecute) ||
++    const Placement&amp; placement = layout.placements[0][index];
++    if (placement.section_number == 0 || !(section.characteristics &amp; coff::kSectionExecute) ||
+         entry-&gt;value &gt;= section.data.size()) {
+         diagnostics.error(DiagCode::InvalidEntryPoint,
+                           std::format("entry point '{}' is not in executable code", name));
+         return std::nullopt;
+     }
+-    return section_rva + entry-&gt;value;
++    return placement.rva + entry-&gt;value;
+ }
+ 
+ // 1つの出力セクションに、再配置を適用する。
+@@ -64,8 +64,6 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+         const ObjectFile&amp; object = objects[input.object_index];
+         if (input.section-&gt;relocations.empty()) continue;
+         const auto data = std::span(image_section.data).subspan(input.offset, input.section-&gt;size);
+-        bool unsupported = false;
+-
+         for (const Relocation&amp; relocation : input.section-&gt;relocations) {
+             if (relocation.type == coff::kRelAbsolute) continue;
+             const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
+@@ -79,16 +77,20 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                                               where(), symbol.name));
+                 continue;
+             }
+-            const std::uint64_t target_section =
+-                layout.section_rvas[input.object_index][symbol.section_number - 1];
+-            if (target_section == 0) {
++            const Placement&amp; placement =
++                layout.placements[input.object_index][symbol.section_number - 1];
++            if (placement.section_number == 0) {
+                 diagnostics.error(
+                     DiagCode::DiscardedSection,
+                     std::format("{}: symbol '{}' is in a discarded section", where(), symbol.name));
+                 continue;
+             }
+-            switch (apply_relocation(data, relocation, output.rva + input.offset,
+-                                     target_section + symbol.value)) {
++            const RelocationTarget target{
++                .rva = std::uint64_t{placement.rva} + symbol.value,
++                .section_number = placement.section_number,
++                .offset_in_section = std::uint64_t{placement.offset} + symbol.value};
++            switch (
++                apply_relocation(data, relocation, output.rva + input.offset, target, kImageBase)) {
+                 case RelocationResult::Applied:
+                     break;
+                 case RelocationResult::OutOfReach:
+@@ -97,16 +99,12 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                         std::format("{}: symbol '{}' is out of reach", where(), symbol.name));
+                     break;
+                 case RelocationResult::Unsupported:
+-                    unsupported = true;
++                    diagnostics.error(DiagCode::UnsupportedRelocation,
++                                      std::format("{}: unsupported relocation type 0x{:X}", where(),
++                                                  relocation.type));
+                     break;
+             }
+         }
+-        if (unsupported) {
+-            diagnostics.warning(
+-                DiagCode::RelocationsNotApplied,
+-                std::format("{}: some relocations in section '{}' are not applied yet", object.path,
+-                            input.section-&gt;name));
+-        }
+     }
+ }
+ </pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -29,9 +29,9 @@ enum class DiagCode {
+     UndefinedSymbol = 3004,
+     DiscardedSection = 3005,
+     RelocationOutOfReach = 3006,
++    UnsupportedRelocation = 3007,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+-    RelocationsNotApplied = 9002,  // 第11章でなくなる
+ };
+ 
+ struct Diagnostic {</pre>
+
+<p>すべての再配置に対応したので、警告<code>ML9002</code>は不要になりました。知らないタイプは、<code>ML3007</code>というエラーにします。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -102,14 +102,35 @@ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     EXPECT_EQ(diagnostics.items()[2].code, DiagCode::RelocationOutOfReach);
+ }
+ 
+-TEST_F(LinkerTest, WarnsAboutUnsupportedRelocations) {
++TEST_F(LinkerTest, AppliesAbsoluteAndSectionRelocations) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    builder.add_section(".data", 0xC0300040, "12345678");
++    const int data = builder.add_section(".data", 0xC0300040, std::string(24, '\0'));
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto x = builder.add_symbol("x", 4, data, coff::kClassExternal);
++    builder.add_relocation(data, 0, x, coff::kRelAddr64);
++    builder.add_relocation(data, 8, x, coff::kRelAddr32Nb);
++    builder.add_relocation(data, 12, x, coff::kRelSecRel);
++    builder.add_relocation(data, 16, x, coff::kRelSection);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    // x は .data（2000）の、8バイトのセクションの後ろのさらに4バイト目。
++    const auto bytes = std::span(image-&gt;sections[1].data).subspan(8);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(bytes, 0), 0x14000200Cu);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, 8), 0x200Cu);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(bytes, 12), 0xCu);
++    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(bytes, 16), 2u);
++}
++
++TEST_F(LinkerTest, RejectsUnsupportedRelocations) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const auto entry = builder.add_symbol("entry", 0, text, coff::kClassExternal);
+-    builder.add_relocation(text, 0, entry, coff::kRelAddr64);
+-    EXPECT_TRUE(link().has_value());
+-    ASSERT_EQ(diagnostics.items().size(), 1u);
+-    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::RelocationsNotApplied);
+-    EXPECT_FALSE(diagnostics.has_errors());
++    builder.add_relocation(text, 0, entry, 0xF);
++    builder.add_relocation(text, 0, entry, coff::kRelAddr32);
++    EXPECT_FALSE(link().has_value());
++    ASSERT_EQ(diagnostics.items().size(), 2u);
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UnsupportedRelocation);
++    EXPECT_EQ(diagnostics.items()[1].code, DiagCode::RelocationOutOfReach);
+ }
+ 
+ }  // namespace</pre>
+
+<p><code>AppliesAbsoluteAndSectionRelocations</code>では、<code>.data</code>を2つ用意しています。1つだけだと、入力セクションの先頭と出力セクションの先頭が一致し、どちらを基準にしていても同じ結果になってしまいます。</p>
+
+<p class="file">tests/relocation_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/relocation_test.cpp">
+@@ -34,7 +34,8 @@ TEST(ApplyRelocation, CountsFromNextInstruction) {
+         std::array&lt;std::byte, 0x14&gt; data{};
+         const Relocation relocation{.offset = 0x10,
+                                     .type = static_cast&lt;std::uint16_t&gt;(coff::kRelRel32 + extra)};
+-        EXPECT_EQ(apply_relocation(data, relocation, 0x1000, 0x3000), RelocationResult::Applied);
++        EXPECT_EQ(apply_relocation(data, relocation, 0x1000, {.rva = 0x3000}, 0),
++                  RelocationResult::Applied);
+         EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0x10), 0x3000u - 0x1014u - extra);
+     }
+ }
+@@ -43,15 +44,27 @@ TEST(ApplyRelocation, NeverTruncates) {
+     std::array&lt;std::byte, 4&gt; data{};
+     const Relocation relocation{.offset = 0, .type = coff::kRelRel32};
+     // 4 + 7FFFFFFF までは届き、その1つ先は届かない。
+-    EXPECT_EQ(apply_relocation(data, relocation, 0, 0x80000003), RelocationResult::Applied);
++    EXPECT_EQ(apply_relocation(data, relocation, 0, {.rva = 0x80000003}, 0),
++              RelocationResult::Applied);
+     data = {};
+-    EXPECT_EQ(apply_relocation(data, relocation, 0, 0x80000004), RelocationResult::OutOfReach);
++    EXPECT_EQ(apply_relocation(data, relocation, 0, {.rva = 0x80000004}, 0),
++              RelocationResult::OutOfReach);
+     EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0), 0u);  // 失敗したら書き換えない
+ }
+ 
++TEST(ApplyRelocation, Addr32NeedsLowImageBase) {
++    std::array&lt;std::byte, 4&gt; data{};
++    const Relocation relocation{.offset = 0, .type = coff::kRelAddr32};
++    EXPECT_EQ(apply_relocation(data, relocation, 0, {.rva = 0x1234}, 0x140000000),
++              RelocationResult::OutOfReach);
++    EXPECT_EQ(apply_relocation(data, relocation, 0, {.rva = 0x1234}, 0x400000),
++              RelocationResult::Applied);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0), 0x401234u);
++}
++
+ TEST(ApplyRelocation, ReportsUnsupportedType) {
+     std::array&lt;std::byte, 8&gt; data{};
+-    EXPECT_EQ(apply_relocation(data, {.offset = 0, .type = coff::kRelAddr64}, 0, 0),
++    EXPECT_EQ(apply_relocation(data, {.offset = 0, .type = 0xF}, 0, {}, 0),
+               RelocationResult::Unsupported);
+ }
+ </pre>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -21,6 +21,13 @@ protected:
+         objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
+     }
+ 
++    // 最初のオブジェクトの、各セクションのRVA。
++    static std::vector&lt;std::uint32_t&gt; rvas(const Layout&amp; layout) {
++        std::vector&lt;std::uint32_t&gt; result;
++        for (const Placement&amp; placement : layout.placements[0]) result.push_back(placement.rva);
++        return result;
++    }
++
+     std::vector&lt;ObjectFile&gt; objects;
+     Diagnostics diagnostics;
+ };
+@@ -40,7 +47,7 @@ TEST_F(LayoutTest, MergesByNameBeforeDollar) {
+     EXPECT_EQ(layout-&gt;sections[0].virtual_size, 0x11u);
+     EXPECT_EQ(layout-&gt;sections[1].name, ".data");
+     EXPECT_EQ(layout-&gt;sections[1].rva, 0x2000u);
+-    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x1010}));
++    EXPECT_EQ(rvas(*layout), (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x1010}));
+ }
+ 
+ TEST_F(LayoutTest, KeepsInputOrderAcrossObjects) {
+@@ -51,8 +58,8 @@ TEST_F(LayoutTest, KeepsInputOrderAcrossObjects) {
+     }
+     const auto layout = make_layout(objects, diagnostics);
+     ASSERT_TRUE(layout.has_value());
+-    EXPECT_EQ(layout-&gt;section_rvas[0][0], 0x1000u);
+-    EXPECT_EQ(layout-&gt;section_rvas[1][0], 0x1001u);
++    EXPECT_EQ(layout-&gt;placements[0][0].rva, 0x1000u);
++    EXPECT_EQ(layout-&gt;placements[1][0].rva, 0x1001u);
+ }
+ 
+ TEST_F(LayoutTest, DropsSectionsNotNeededAtRunTime) {
+@@ -66,7 +73,7 @@ TEST_F(LayoutTest, DropsSectionsNotNeededAtRunTime) {
+     ASSERT_TRUE(layout.has_value());
+     ASSERT_EQ(layout-&gt;sections.size(), 1u);
+     EXPECT_EQ(layout-&gt;sections[0].name, ".rdata");
+-    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0, 0, 0, 0x1000}));
++    EXPECT_EQ(rvas(*layout), (std::vector&lt;std::uint32_t&gt;{0, 0, 0, 0x1000}));
+ }
+ 
+ TEST_F(LayoutTest, NeverMergesDifferentAccess) {
+@@ -88,7 +95,7 @@ TEST_F(LayoutTest, AlignsAddressEvenAbovePageSize) {
+     add(builder);
+     const auto layout = make_layout(objects, diagnostics);
+     ASSERT_TRUE(layout.has_value());
+-    EXPECT_EQ(layout-&gt;section_rvas[0], (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x2010}));
++    EXPECT_EQ(rvas(*layout), (std::vector&lt;std::uint32_t&gt;{0x1000, 0x2000, 0x2010}));
+ }
+ 
+ TEST_F(LayoutTest, RejectsTooLargeImage) {</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 11</pre>
+
+<pre data-log="ch11#run">
+&gt; .\pointers.exe
+[exit code: 42]</pre>
+
+<p>ポインターの表を経由して、42が返りました。<code>.data</code>の中身を8バイト単位で見ます。</p>
+
+<pre data-log="ch11#data" data-lines="2-4">
+  0000000140001000: 0000000200000028 0000000000000007   (...............
+  0000000140001010: 0000000140001000 0000000140001004   ...@.......@....
+  0000000140001020: 0000000140002000                    . .@....</pre>
+
+<p><code>1018</code>に、手計算した<code>0000000140001004</code>があります。<code>1010</code>は<code>values</code>の先頭、<code>1020</code>は<code>.text</code>の先頭にある<code>add</code>の番地です。</p>
+
+<p><code>.pdata</code>には、イメージベースを含まない値が入っています。</p>
+
+<pre data-log="ch11#pdata" data-lines="2-2">
+  0000000140004000: 00002020 0000205A 00003000             ..Z ...0..</pre>
+
+<p><code>entry</code>が<code>2020</code>から<code>205A</code>までにあり、付属の情報が<code>3000</code>（<code>.xdata</code>）にある、と読めます。意味は第16章で説明します。</p>
+
+<h3>アセンブリで試す</h3>
+
+<p><code>SECREL</code>はC++からは直接書けないので、アセンブラー<code>ml64</code>を使います。</p>
+
+<p class="file">samples/ch11/sections.asm</p>
+<pre data-src="samples/ch11/sections.asm">
+; SECTION と SECREL を使う。デバッグ情報やTLSで使う書き方。
+.data
+padding dq 0
+target  dq 0
+
+.code
+entry proc
+    mov eax, SECTIONREL target          ; .data の先頭からの距離
+    ret
+entry endp
+end</pre>
+
+<pre data-log="ch11#secrel-run">
+&gt; .\sections.exe
+[exit code: 8]</pre>
+
+<p><code>target</code>は<code>.data</code>の先頭から8バイト目なので、8が返りました。</p>
+
+<p><code>ADDR32</code>は、エラーになります。</p>
+
+<p class="file">samples/ch11/addr32.asm</p>
+<pre data-src="samples/ch11/addr32.asm">
+; 4バイトの空欄に、絶対アドレスを入れる。
+.data
+target  dd 0
+pointer dd target
+
+.code
+entry proc
+    ret
+entry endp
+end</pre>
+
+<pre data-log="ch11#addr32">
+&gt; minilink addr32.obj /ENTRY:entry
+minilink: error ML3006: addr32.obj: relocation at .data+0x4: symbol 'target' is out of reach
+[exit code: 1]</pre>
+
+<p>テストは累計87件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>も、同じ入力を拒否します。</p>
+
+<pre data-log="ch11#addr32-link">
+&gt; link /nologo addr32.obj /ENTRY:entry /SUBSYSTEM:CONSOLE
+addr32.obj : error LNK2017: 'ADDR32' relocation to 'target' invalid without /LARGEADDRESSAWARE:NO
+LINK : fatal error LNK1165: link failed because of fixup errors
+[exit code: 1165]</pre>
+
+<p>メッセージにある<code>/LARGEADDRESSAWARE:NO</code>は、EXEを低い番地に置いて、32ビットに収まるようにする指定です。minilinkは対応しません。</p>
+
+<p>古いコードを64ビットに移植したときにLNK2017が出たら、4バイトの場所にポインターを入れているアセンブリがないかを疑います。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ポインターの初期値は<code>ADDR64</code>。イメージベースを含む番地そのものを書く</li>
+<li>EXEの中の表は<code>ADDR32NB</code>。イメージベースを含まないRVAを書く</li>
+<li><code>SECTION</code>と<code>SECREL</code>は、出力セクションの番号と、その先頭からの距離</li>
+<li>番地を直接書いたので、EXEを置く場所は動かせない</li>
+</ul>
+
+<ol>
+<li><code>third = &amp;values[2];</code>を加えると、その変数に入る値は何ですか。<code>values</code>は動かないものとします。</li>
+<li><code>REL32</code>では要らなかったイメージベースが、<code>ADDR64</code>で必要なのはなぜですか。</li>
+<li>イメージベースを<code>400000</code>にすると、<code>ADDR32</code>の再配置は成功しますか。その代わりに何を失いますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch11">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「x64 Processors」（Type Indicators）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2017">Linker Tools Error LNK2017</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch10.html">← 第10章 REL32を適用する</a> ／ <a href="index.html">目次</a> ／ <a href="ch12.html">第12章 シンボル解決 →</a></footer>
+</body>
+</html>

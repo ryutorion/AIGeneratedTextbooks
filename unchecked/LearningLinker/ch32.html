@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第32章 DLLを作る - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch31.html">← 第31章</a> ／ <a href="index.html">目次</a> ／ <a href="ch33.html">第33章 →</a></nav>
+<p class="part">第7部 ローダーとの協調</p>
+<h1>第32章 DLLを作る</h1>
+
+<p>この章では、ほかのプログラムから呼び出せるDLLを作ります。第21章と第22章では、DLLの関数を<b>使う</b>側の仕組みを扱いました。今度は<b>公開する</b>側です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch32/math.cpp</p>
+<pre data-src="samples/ch32/math.cpp">
+extern "C" __declspec(dllexport) int add(int a, int b) {
+    return a + b;
+}
+
+int make_answer() {
+    return 42;
+}
+
+// 初期値を計算する関数は、DLLが読み込まれたときに、CRTが呼び出す。
+extern "C" __declspec(dllexport) int answer = make_answer();
+
+__declspec(dllexport) int twice(int value) {
+    return value * 2;
+}
+
+extern "C" int hidden(int value) {
+    return -value;
+}</pre>
+
+<p><code>__declspec(dllexport)</code>は、「この関数や変数を公開する」という印です。</p>
+
+<pre data-log="ch32-before#dll">
+&gt; minilink math.obj /DLL
+minilink: error ML1001: unknown option '/DLL'
+minilink: warning ML2007: math.obj: ignored unsupported directive '/EXPORT:add'
+[exit code: 1]</pre>
+
+<p><code>/DLL</code>を知りません。その下の警告にも注目してください。<code>dllexport</code>は、<code>.drectve</code>の<code>/EXPORT</code>という指示になっていました。</p>
+
+<pre data-log="ch32-before#directives">
+&gt; (dumpbin /nologo /directives math.obj) -match "^ +/"
+   /DEFAULTLIB:MSVCRT
+   /DEFAULTLIB:OLDNAMES
+   /EXPORT:add
+   /EXPORT:?twice@@YAHH@Z
+   /EXPORT:answer,DATA
+[exit code: 0]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>DLLとEXEの違い</h3>
+
+<p>DLLもEXEと同じPE形式です。違いは、わずかです。</p>
+
+<div class="table"><table>
+<tr><th>項目</th><th>EXE</th><th>DLL</th></tr>
+<tr><td>ファイルヘッダーの印</td><td>なし</td><td><code>DLL</code>（<code>2000</code>）</td></tr>
+<tr><td>既定の置き場所</td><td><code>140000000</code></td><td><code>180000000</code></td></tr>
+<tr><td>最初に呼ばれる関数</td><td><code>mainCRTStartup</code></td><td><code>_DllMainCRTStartup</code></td></tr>
+<tr><td>公開する関数の表</td><td>普通はない</td><td><b>エクスポート表</b></td></tr>
+</table></div>
+
+<p><code>_DllMainCRTStartup</code>は、DLLが読み込まれたときや外されるとき、スレッドが始まるときや終わるときに呼ばれます。CRTはここで、グローバル変数の初期化（第27章）を行ってから、利用者の<code>DllMain</code>を呼びます。</p>
+
+<h3>エクスポート表</h3>
+
+<p><code>GetProcAddress(module, "add")</code>は、エクスポート表から番地を探します。表は3つに分かれています。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="名前から番地を探す">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="132" y="31" text-anchor="end">名前の表（名前順）</text>
+  <rect class="box" x="142" y="8" width="91" height="36"/><text x="188" y="31" text-anchor="middle">?twice</text>
+  <rect class="hot" x="233" y="8" width="80" height="36"/><text x="273" y="31" text-anchor="middle">add</text>
+  <rect class="box" x="313" y="8" width="91" height="36"/><text x="359" y="31" text-anchor="middle">answer</text>
+  <text x="132" y="115" text-anchor="end">番号の表</text>
+  <rect class="box" x="142" y="92" width="34" height="36"/><text x="159" y="115" text-anchor="middle">0</text>
+  <rect class="hot" x="176" y="92" width="57" height="36"/><text x="204" y="115" text-anchor="middle">1</text>
+  <rect class="box" x="232" y="92" width="34" height="36"/><text x="249" y="115" text-anchor="middle">2</text>
+  <text x="132" y="199" text-anchor="end">番地の表</text>
+  <rect class="box" x="142" y="176" width="68" height="36"/><text x="176" y="199" text-anchor="middle">1050</text>
+  <rect class="hot" x="210" y="176" width="91" height="36"/><text x="256" y="199" text-anchor="middle">1020</text>
+  <rect class="box" x="302" y="176" width="68" height="36"/><text x="336" y="199" text-anchor="middle">50AC</text>
+  <path class="arrow" marker-end="url(#a1)" d="M273 44L204 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M204 128L256 173"/>
+</svg>
+<figcaption>図32-1　名前から番地を探す</figcaption>
+</figure>
+
+<ol>
+<li>名前の表を<b>二分探索</b>する。<code>add</code>は2番目（添字1）にある</li>
+<li>番号の表の、同じ添字の値を読む。値は1</li>
+<li>番地の表の、添字1を読む。RVA <code>1020</code>が答え</li>
+</ol>
+
+<p>遠回りに見えますが、番号の表があるので、番地の表は名前の順でなくても構いません。名前を付けずに公開したり、1つの関数を2つの名前で公開したりできます。</p>
+
+<p>外から見える番号は、<b>序数（ordinal）</b>です。番地の表の添字に、「最初の番号」を足した値です。</p>
+
+<h3>転送</h3>
+
+<p>番地の表の値が、エクスポート表の<b>範囲の中</b>を指していることがあります。これは<b>転送（forwarder）</b>の印で、そこには<code>KERNEL32.Beep</code>のような文字列があります。ローダーは、代わりにそのDLLの関数を探します。</p>
+
+<h2>3. 実装</h2>
+
+<p><code>/EXPORT</code>の書き方は次のとおりです。</p>
+
+<pre>/EXPORT:名前[=シンボル][,@序数[,NONAME]][,DATA][,PRIVATE]</pre>
+
+<p class="file">src/minilink_core/export.h</p>
+<pre data-src="src/minilink_core/export.h">
+#pragma once
+
+#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// ほかのプログラムに公開する、1つの関数か変数。
+struct Export {
+    std::string name;           // 公開する名前
+    std::string symbol;         // リンク時の名前。転送なら空
+    std::string forward;        // 転送先。"KERNEL32.Beep" のように書く
+    std::uint16_t ordinal = 0;  // 番号。0なら、assign_ordinals が決める
+    bool no_name = false;       // 名前を載せず、番号だけで公開する
+    bool is_data = false;
+    bool is_private = false;  // インポートライブラリに載せない
+};
+
+// "name[=symbol][,@ordinal[,NONAME]][,DATA][,PRIVATE]" を解釈する。
+std::optional&lt;Export&gt; parse_export(std::string_view text);
+
+// 同じ名前が2回あれば、先のほうを残す。番号のないものに番号を付け、番号の順に並べて返す。
+std::vector&lt;Export&gt; assign_ordinals(std::vector&lt;Export&gt; exports, Diagnostics&amp; diagnostics);
+
+// エクスポート表を持つオブジェクトを作る。exports は1つ以上で、番号の順。
+std::unique_ptr&lt;ObjectFile&gt; make_export_table(const std::string&amp; dll,
+                                              std::span&lt;const Export&gt; exports);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/export.cpp</p>
+<pre data-src="src/minilink_core/export.cpp">
+#include "minilink_core/export.h"
+
+#include &lt;algorithm&gt;
+#include &lt;charconv&gt;
+#include &lt;cstddef&gt;
+#include &lt;format&gt;
+#include &lt;ranges&gt;
+#include &lt;set&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/pe.h"
+#include "minilink_core/synthetic.h"
+#include "minilink_core/text.h"
+
+namespace minilink {
+namespace {
+
+// "@123" を読む。番号は1から65535まで。
+std::optional&lt;std::uint16_t&gt; parse_ordinal(std::string_view text) {
+    std::uint16_t value = 0;
+    const char* const end = text.data() + text.size();
+    const auto [last, error] = std::from_chars(text.data() + 1, end, value);
+    if (error != std::errc{} || last != end || value == 0) return std::nullopt;
+    return value;
+}
+
+}  // namespace
+
+std::optional&lt;Export&gt; parse_export(std::string_view text) {
+    Export result;
+    bool first = true;
+    for (const auto part : std::views::split(text, ',')) {
+        const std::string_view word(part);
+        if (first) {
+            first = false;
+            const std::size_t equal = word.find('=');
+            result.name = word.substr(0, equal);
+            const std::string_view target =
+                equal == std::string_view::npos ? word : word.substr(equal + 1);
+            if (result.name.empty() || target.empty()) return std::nullopt;
+            // C++の修飾名は ? で始まる。それ以外で . を含むなら、ほかのDLLへの転送とみなす。
+            const bool forward =
+                equal != std::string_view::npos &amp;&amp; !target.starts_with('?') &amp;&amp; target.contains('.');
+            (forward ? result.forward : result.symbol) = target;
+        } else if (word.starts_with('@')) {
+            const auto ordinal = parse_ordinal(word);
+            if (!ordinal) return std::nullopt;
+            result.ordinal = *ordinal;
+        } else if (equals_ignore_case(word, "NONAME")) {
+            result.no_name = true;
+        } else if (equals_ignore_case(word, "DATA")) {
+            result.is_data = true;
+        } else if (equals_ignore_case(word, "PRIVATE")) {
+            result.is_private = true;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (result.name.empty() || (result.no_name &amp;&amp; result.ordinal == 0)) return std::nullopt;
+    return result;
+}
+
+std::vector&lt;Export&gt; assign_ordinals(std::vector&lt;Export&gt; exports, Diagnostics&amp; diagnostics) {
+    // 名前の順に番号を付けるので、入力の順番が変わっても結果は同じになる。
+    std::ranges::stable_sort(exports, {}, &amp;Export::name);
+    const auto same = std::ranges::unique(exports, {}, &amp;Export::name);
+    exports.erase(same.begin(), same.end());
+
+    std::set&lt;std::uint16_t&gt; used;
+    for (const Export&amp; e : exports) {
+        if (e.ordinal != 0 &amp;&amp; !used.insert(e.ordinal).second) {
+            diagnostics.error(DiagCode::InvalidExport,
+                              std::format("ordinal {} is used more than once", e.ordinal));
+        }
+    }
+    // 指定された番号のうち最小のものから始めると、番地の表が短くなる。
+    std::uint32_t next = used.empty() ? 1 : *used.begin();
+    for (Export&amp; e : exports) {
+        if (e.ordinal != 0) continue;
+        while (next &lt;= UINT16_MAX &amp;&amp; used.contains(static_cast&lt;std::uint16_t&gt;(next))) ++next;
+        if (next &gt; UINT16_MAX) {
+            diagnostics.error(DiagCode::InvalidExport, "too many exports; the limit is 65535");
+            break;
+        }
+        e.ordinal = static_cast&lt;std::uint16_t&gt;(next++);
+    }
+    std::ranges::sort(exports, {}, &amp;Export::ordinal);
+    return exports;
+}
+
+std::unique_ptr&lt;ObjectFile&gt; make_export_table(const std::string&amp; dll,
+                                              std::span&lt;const Export&gt; exports) {
+    using Directory = pe::ExportDirectory;
+    std::vector&lt;const Export*&gt; named;
+    for (const Export&amp; e : exports) {
+        if (!e.no_name) named.push_back(&amp;e);
+    }
+    std::ranges::sort(named, {}, &amp;Export::name);  // ローダーが二分探索する
+
+    // ディレクトリー、番地の表、名前の表、番号の表、文字列の順に並べる。
+    const std::uint32_t base = exports.front().ordinal;
+    const std::uint32_t address_count = exports.back().ordinal - base + 1;
+    const auto name_count = static_cast&lt;std::uint32_t&gt;(named.size());
+    const std::uint32_t addresses = sizeof(Directory);
+    const std::uint32_t names = addresses + address_count * 4;
+    const std::uint32_t ordinals = names + name_count * 4;
+    std::vector&lt;std::byte&gt; data(ordinals + name_count * 2);
+
+    SyntheticObject object("export table");
+    std::vector&lt;std::pair&lt;std::uint32_t, std::uint32_t&gt;&gt; relocations;  // 位置とシンボル
+    auto add_string = [&amp;](const std::string&amp; text) {
+        const auto offset = static_cast&lt;std::uint32_t&gt;(data.size());
+        data.append_range(std::as_bytes(std::span(text)));
+        data.push_back(std::byte{0});
+        return object.add_symbol("text", 1, offset, coff::kClassStatic);
+    };
+    auto add_table = [&amp;](std::size_t field, std::uint32_t offset) {
+        relocations.emplace_back(static_cast&lt;std::uint32_t&gt;(field),
+                                 object.add_symbol("table", 1, offset, coff::kClassStatic));
+    };
+
+    store_le(std::span(data), offsetof(Directory, ordinal_base), base);
+    store_le(std::span(data), offsetof(Directory, address_count), address_count);
+    store_le(std::span(data), offsetof(Directory, name_count), name_count);
+    relocations.emplace_back(static_cast&lt;std::uint32_t&gt;(offsetof(Directory, name)),
+                             add_string(dll));
+    add_table(offsetof(Directory, addresses), addresses);
+    if (name_count != 0) {
+        add_table(offsetof(Directory, names), names);
+        add_table(offsetof(Directory, name_ordinals), ordinals);
+    }
+    for (const Export&amp; e : exports) {
+        // 転送では、関数の番地の代わりに、転送先を書いた文字列を指す。
+        const std::uint32_t target =
+            e.forward.empty() ? object.add_symbol(e.symbol, 0, 0) : add_string(e.forward);
+        relocations.emplace_back(addresses + (e.ordinal - base) * 4, target);
+    }
+    for (std::uint32_t i = 0; i &lt; name_count; ++i) {
+        relocations.emplace_back(names + i * 4, add_string(named[i]-&gt;name));
+        store_le(std::span(data), ordinals + i * 2,
+                 static_cast&lt;std::uint16_t&gt;(named[i]-&gt;ordinal - base));
+    }
+
+    const int section = object.add_section(
+        ".edata", coff::kSectionInitializedData | coff::kSectionRead | alignment_flag(4),
+        std::move(data));
+    for (const auto&amp; [offset, symbol] : relocations) {
+        object.add_relocation(section, offset, symbol, coff::kRelAddr32Nb);
+    }
+    return object.finish();
+}
+
+}  // namespace minilink</pre>
+
+<p>表は、合成オブジェクトの<code>.edata</code>セクションとして作ります。番地は、すべて<code>ADDR32NB</code>再配置で書き込みます。これで、公開する関数が見つからないときの診断も、配置も、今までの処理がそのまま働きます。</p>
+
+<p>番地の表の、使っていない番号は0のままです。</p>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -23,6 +23,7 @@ struct DataDirectory {
+ 
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
++inline constexpr std::size_t kDirectoryExport = 0;
+ inline constexpr std::size_t kDirectoryException = 3;
+ inline constexpr std::size_t kDirectoryBaseRelocation = 5;
+ inline constexpr std::size_t kDirectoryTls = 9;
+@@ -50,6 +51,22 @@ struct TlsDirectory {
+ };
+ static_assert(sizeof(TlsDirectory) == 40);
+ 
++// エクスポート表の先頭。name から後ろの4つの場所は、すべてRVA。
++struct ExportDirectory {
++    std::uint32_t characteristics;
++    std::uint32_t time_date_stamp;
++    std::uint16_t major_version;
++    std::uint16_t minor_version;
++    std::uint32_t name;           // DLLの名前
++    std::uint32_t ordinal_base;   // 番地の表の、最初の項目の番号
++    std::uint32_t address_count;  // 番地の表の項目の数
++    std::uint32_t name_count;     // 名前の表と、番号の表の項目の数
++    std::uint32_t addresses;
++    std::uint32_t names;
++    std::uint32_t name_ordinals;
++};
++static_assert(sizeof(ExportDirectory) == 40);
++
+ // 1つの関数の範囲と、そのアンワインド情報の場所。値はすべてRVA。
+ struct RuntimeFunction {
+     std::uint32_t begin;
+@@ -114,6 +131,7 @@ inline constexpr std::uint16_t kMagicPe32Plus = 0x20B;
+ inline constexpr std::uint16_t kFileRelocsStripped = 0x0001;
+ inline constexpr std::uint16_t kFileExecutable = 0x0002;
+ inline constexpr std::uint16_t kFileLargeAddressAware = 0x0020;
++inline constexpr std::uint16_t kFileDll = 0x2000;
+ 
+ // オプショナルヘッダーの dll_characteristics
+ inline constexpr std::uint16_t kDllHighEntropyVa = 0x0020;  // 4GBより上のどこに置いてもよい</pre>
+
+<p class="file">src/minilink_core/directive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.h">
+@@ -6,6 +6,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/export.h"
+ #include "minilink_core/object_file.h"
+ 
+ namespace minilink {
+@@ -42,6 +43,7 @@ struct Directives {
+     std::vector&lt;SectionAccess&gt; section_access;      // /SECTION:name,attributes
+     std::vector&lt;MismatchCheck&gt; mismatch_checks;     // /FAILIFMISMATCH:key=value
+     std::vector&lt;std::string&gt; disallowed_libraries;  // /DISALLOWLIB
++    std::vector&lt;Export&gt; exports;                    // /EXPORT
+ };
+ 
+ // 1つの指示を解釈し、directives に加える。知らない指示なら false を返す。</pre>
+
+<p class="file">src/minilink_core/directive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.cpp">
+@@ -92,6 +92,12 @@ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp;
+         if (require_value("a library name")) {
+             directives.disallowed_libraries.push_back(library_name(value));
+         }
++    } else if (equals_ignore_case(name, "EXPORT")) {
++        if (auto item = parse_export(value)) {
++            directives.exports.push_back(std::move(*item));
++        } else {
++            invalid("name[=symbol][,@ordinal[,NONAME]][,DATA][,PRIVATE]");
++        }
+     } else if (equals_ignore_case(name, "SECTION")) {
+         if (auto section = parse_section(value)) {
+             directives.section_access.push_back(std::move(*section));</pre>
+
+<p><code>.drectve</code>で指定されたシンボルは、<code>/INCLUDE</code>と同じように「必要なもの」として扱います。公開する関数が、ライブラリの中にあってもよいからです。</p>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -48,6 +48,9 @@ public:
+     // 出力セクションのまとめ方。コマンドライン、オブジェクト、既定値の順に優先する。
+     LayoutRules layout_rules() const;
+ 
++    // 公開するもの。番号の順。
++    std::vector&lt;Export&gt; exports() const;
++
+ private:
+     struct Library {
+         std::unique_ptr&lt;Archive&gt; archive;
+@@ -91,6 +94,7 @@ private:
+     std::map&lt;std::string, std::string&gt; disallowed_libraries_;  // 名前と、禁止したオブジェクト
+     std::vector&lt;SectionMerge&gt; merges_;                         // オブジェクトに埋め込まれたもの
+     std::vector&lt;SectionAccess&gt; section_access_;                // 同上
++    std::vector&lt;Export&gt; exports_;                              // 同上
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -34,6 +34,7 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+     const ObjectDirectives embedded = read_directives(*object, diagnostics_);
+     merges_.append_range(embedded.directives.merges);
+     section_access_.append_range(embedded.directives.section_access);
++    exports_.append_range(embedded.directives.exports);
+     for (const std::string&amp; arg : embedded.unknown) {
+         std::string name(split_option(arg).name);
+         std::ranges::transform(name, name.begin(), to_upper_ascii);
+@@ -58,7 +59,9 @@ LayoutRules Resolver::layout_rules() const {
+     LayoutRules rules;
+     for (const SectionMerge&amp; m : options_.directives.merges) rules.add_merge(m.from, m.to);
+     for (const SectionMerge&amp; m : merges_) rules.add_merge(m.from, m.to);
+-    for (const char* name : {".00cfg", ".idata", ".xdata"}) rules.add_merge(name, ".rdata");
++    for (const char* name : {".00cfg", ".edata", ".idata", ".xdata"}) {
++        rules.add_merge(name, ".rdata");
++    }
+     rules.add_merge(".bss", ".data");
+ 
+     for (const SectionAccess&amp; s : section_access_) rules.set_access(s.name, s.access);
+@@ -68,11 +71,20 @@ LayoutRules Resolver::layout_rules() const {
+     return rules;
+ }
+ 
++std::vector&lt;Export&gt; Resolver::exports() const {
++    std::vector&lt;Export&gt; all = options_.directives.exports;  // コマンドラインを優先する
++    all.append_range(exports_);
++    return assign_ordinals(std::move(all), diagnostics_);
++}
++
+ void Resolver::apply_directives(const Directives&amp; directives, const std::string&amp; source) {
+     for (const AlternateName&amp; alternate : directives.alternate_names) {
+         alternate_names_.try_emplace(alternate.name, alternate.substitute);
+     }
+     for (const std::string&amp; name : directives.includes) require(name, "/INCLUDE in " + source);
++    for (const Export&amp; e : directives.exports) {
++        if (!e.symbol.empty()) require(e.symbol, "/EXPORT in " + source);
++    }
+     for (const MismatchCheck&amp; check : directives.mismatch_checks) check_mismatch(check, source);
+     for (const std::string&amp; name : directives.disallowed_libraries) {
+         disallowed_libraries_.try_emplace(name, source);</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -11,6 +11,7 @@
+ #include "minilink_core/comdat.h"
+ #include "minilink_core/common.h"
+ #include "minilink_core/entry_point.h"
++#include "minilink_core/export.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
+@@ -141,6 +142,11 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+     }
+ }
+ 
++// パスから、フォルダーを除く。
++std::string file_name(const std::string&amp; path) {
++    return path.substr(path.find_last_of("/\\") + 1);
++}
++
+ // 最後のセクションとして .reloc を加える。
+ void add_reloc_section(std::vector&lt;std::uint32_t&gt; base_relocations, Image&amp; image,
+                        Diagnostics&amp; diagnostics) {
+@@ -169,8 +175,11 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
+     const auto entry = choose_entry_point(options, resolver.symbols(), diagnostics);
+     if (!entry) return std::nullopt;
+-    resolver.require(entry-&gt;name, "the entry point");
++    if (!entry-&gt;name.empty()) resolver.require(entry-&gt;name, "the entry point");
+     resolver.load_members();
++    if (const auto exports = resolver.exports(); !exports.empty()) {
++        resolver.add_object(make_export_table(file_name(options.output), exports));
++    }
+     const ObjectList&amp; objects = resolver.objects();
+     const SymbolTable&amp; symbols = resolver.symbols();
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+@@ -180,14 +189,18 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+     if (!layout) return std::nullopt;
+-    const auto entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
++    std::optional&lt;std::uint32_t&gt; entry_rva = 0;
++    if (!entry-&gt;name.empty()) entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+-    Image image{.base = options.image_base,
++    const std::uint64_t default_base = options.dll ? kDefaultDllBase : kDefaultExeBase;
++    Image image{.base = options.image_base.value_or(default_base),
+                 .dynamic_base = options.dynamic_base,
++                .dll = options.dll,
+                 .subsystem = entry-&gt;subsystem,
+                 .entry_rva = *entry_rva};
+     std::vector&lt;std::uint32_t&gt; base_relocations;
++    image.directories[pe::kDirectoryExport] = find_range(*layout, ".edata");
+     image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
+     image.directories[pe::kDirectoryLoadConfig] = find_load_config(symbols, *layout);
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");</pre>
+
+<p>エントリーポイントのないDLLも作れるようにします。<code>/NOENTRY</code>は、データやリソース（第34章）だけのDLLに使います。</p>
+
+<p class="file">src/minilink_core/entry_point.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/entry_point.h">
+@@ -11,7 +11,7 @@
+ namespace minilink {
+ 
+ struct EntryPoint {
+-    std::string name;  // 最初に実行する関数
++    std::string name;  // 最初に実行する関数。/NOENTRY なら空
+     std::uint16_t subsystem;
+ };
+ </pre>
+
+<p class="file">src/minilink_core/entry_point.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/entry_point.cpp">
+@@ -22,9 +22,12 @@ constexpr Candidate kCandidates[] = {
+ 
+ std::optional&lt;EntryPoint&gt; choose_entry_point(const Options&amp; options, const SymbolTable&amp; symbols,
+                                              Diagnostics&amp; diagnostics) {
+-    if (!options.entry.empty()) {
+-        return EntryPoint{options.entry, options.subsystem.value_or(pe::kSubsystemConsole)};
+-    }
++    const std::uint16_t default_subsystem =
++        options.dll ? pe::kSubsystemWindows : pe::kSubsystemConsole;
++    const std::uint16_t subsystem = options.subsystem.value_or(default_subsystem);
++    if (options.no_entry) return EntryPoint{"", subsystem};
++    if (!options.entry.empty()) return EntryPoint{options.entry, subsystem};
++    if (options.dll) return EntryPoint{"_DllMainCRTStartup", subsystem};
+     const Candidate* fallback = nullptr;
+     for (const Candidate&amp; candidate : kCandidates) {
+         if (options.subsystem &amp;&amp; *options.subsystem != candidate.subsystem) continue;</pre>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -15,17 +15,19 @@
+ namespace minilink {
+ 
+ struct Options {
+-    std::vector&lt;std::string&gt; inputs;             // 指定された順
+-    std::string output;                          // /OUT。指定がなければ、最初の入力の名前から決める
+-    std::string entry;                           // /ENTRY。空なら、リンクするときに決める
+-    std::optional&lt;std::uint16_t&gt; subsystem;      // /SUBSYSTEM。同上
+-    std::uint64_t image_base = kDefaultExeBase;  // /BASE
+-    bool dynamic_base = true;                    // /DYNAMICBASE。/FIXED なら false
+-    std::vector&lt;std::string&gt; library_folders;    // /LIBPATH と、環境変数 LIB
+-    Directives directives;                       // オブジェクトにも書ける指示
+-    bool verbose = false;                        // /VERBOSE
+-    bool show_help = false;                      // /HELP または /?
+-    bool dump = false;                           // /DUMP または --dump
++    std::vector&lt;std::string&gt; inputs;           // 指定された順
++    std::string output;                        // /OUT。指定がなければ、最初の入力の名前から決める
++    std::string entry;                         // /ENTRY。空なら、リンクするときに決める
++    std::optional&lt;std::uint16_t&gt; subsystem;    // /SUBSYSTEM。同上
++    bool dll = false;                          // /DLL
++    bool no_entry = false;                     // /NOENTRY
++    std::optional&lt;std::uint64_t&gt; image_base;   // /BASE
++    bool dynamic_base = true;                  // /DYNAMICBASE。/FIXED なら false
++    std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB
++    Directives directives;                     // オブジェクトにも書ける指示
++    bool verbose = false;                      // /VERBOSE
++    bool show_help = false;                    // /HELP または /?
++    bool dump = false;                         // /DUMP または --dump
+ };
+ 
+ // 引数を解釈する。誤りがあっても最後まで調べ、すべて diagnostics に加える。</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -62,7 +62,8 @@ std::string_view stem(std::string_view path) {
+ // 指定されなかった値を決める。
+ void set_defaults(Options&amp; options) {
+     if (options.output.empty() &amp;&amp; !options.inputs.empty()) {
+-        options.output = std::string(stem(options.inputs.front())) + ".exe";
++        options.output =
++            std::string(stem(options.inputs.front())) + (options.dll ? ".dll" : ".exe");
+     }
+ }
+ 
+@@ -92,6 +93,10 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+             return;
+         }
+         options.entry = value;
++    } else if (equals_ignore_case(body, "DLL")) {
++        options.dll = true;
++    } else if (equals_ignore_case(body, "NOENTRY")) {
++        options.no_entry = true;
+     } else if (equals_ignore_case(name, "SUBSYSTEM")) {
+         parse_subsystem(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(name, "BASE")) {
+@@ -178,6 +183,9 @@ Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+     if (options.inputs.empty() &amp;&amp; !options.show_help &amp;&amp; !diagnostics.has_errors()) {
+         diagnostics.error(DiagCode::NoInputFiles, "no input files");
+     }
++    if (options.no_entry &amp;&amp; !options.dll) {
++        diagnostics.error(DiagCode::InvalidOptionValue, "option '/NOENTRY' requires /DLL");
++    }
+     set_defaults(options);
+     return options;
+ }</pre>
+
+<p class="file">src/minilink_core/image.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.h">
+@@ -11,6 +11,7 @@
+ namespace minilink {
+ 
+ inline constexpr std::uint64_t kDefaultExeBase = 0x140000000;
++inline constexpr std::uint64_t kDefaultDllBase = 0x180000000;
+ inline constexpr std::uint32_t kSectionAlignment = 0x1000;  // メモリー上の間隔
+ inline constexpr std::uint64_t kMaxImageSize = 0x80000000;  // 2GB
+ inline constexpr std::uint32_t kFileAlignment = 0x200;      // ファイル上の間隔
+@@ -27,8 +28,9 @@ struct ImageSection {
+ struct Image {
+     std::uint64_t base = kDefaultExeBase;  // できれば置いてほしい番地
+     bool dynamic_base = false;             // 別の番地に置かれても動くか
++    bool dll = false;
+     std::uint16_t subsystem = pe::kSubsystemConsole;
+-    std::uint32_t entry_rva = 0;
++    std::uint32_t entry_rva = 0;  // 0なら、実行を始める場所がない
+     std::array&lt;pe::DataDirectory, 16&gt; directories{};
+     std::vector&lt;ImageSection&gt; sections;  // rva の小さい順
+ };</pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -35,9 +35,9 @@ coff::FileHeader make_file_header(const Image&amp; image) {
+         .number_of_sections = static_cast&lt;std::uint16_t&gt;(image.sections.size()),
+         .time_date_stamp = 0,  // 同じ入力から、いつも同じ出力を作る
+         .size_of_optional_header = sizeof(pe::OptionalHeader),
+-        .characteristics =
+-            static_cast&lt;std::uint16_t&gt;(pe::kFileExecutable | pe::kFileLargeAddressAware |
+-                                       (image.dynamic_base ? 0 : pe::kFileRelocsStripped)),
++        .characteristics = static_cast&lt;std::uint16_t&gt;(
++            pe::kFileExecutable | pe::kFileLargeAddressAware |
++            (image.dynamic_base ? 0 : pe::kFileRelocsStripped) | (image.dll ? pe::kFileDll : 0)),
+     };
+ }
+ 
+@@ -53,7 +53,7 @@ pe::OptionalHeader make_optional_header(const Image&amp; image) {
+         .size_of_headers = headers_size(image.sections.size()),
+         .subsystem = image.subsystem,
+         .dll_characteristics = static_cast&lt;std::uint16_t&gt;(
+-            pe::kDllNxCompatible | pe::kDllTerminalServerAware |
++            pe::kDllNxCompatible | (image.dll ? 0 : pe::kDllTerminalServerAware) |
+             (image.dynamic_base ? pe::kDllDynamicBase | pe::kDllHighEntropyVa : 0)),
+         .size_of_stack_reserve = 0x100000,
+         .size_of_stack_commit = 0x1000,</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -43,6 +43,7 @@ enum class DiagCode {
+     MalformedUnwindInfo = 3012,
+     MismatchDetected = 3013,
+     ConflictingLibrary = 3014,
++    InvalidExport = 3015,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -25,6 +25,10 @@ constexpr const char* kHelp =
+     "  /OUT:file         output file name\n"
+     "  /ENTRY:function   where execution starts\n"
+     "  /SUBSYSTEM:name   CONSOLE or WINDOWS\n"
++    "  /DLL              make a DLL\n"
++    "  /EXPORT:name[=symbol][,@ordinal[,NONAME]][,DATA][,PRIVATE]\n"
++    "                    let other programs use this function or variable\n"
++    "  /NOENTRY          make a DLL without an entry point\n"
+     "  /BASE:address     preferred load address\n"
+     "  /DYNAMICBASE[:NO] allow (default) or forbid loading at a random address\n"
+     "  /FIXED            same as /DYNAMICBASE:NO\n"</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -41,6 +41,8 @@
+     &lt;ClCompile Include="driver.cpp" /&gt;
+     &lt;ClCompile Include="entry_point.cpp" /&gt;
+     &lt;ClInclude Include="entry_point.h" /&gt;
++    &lt;ClCompile Include="export.cpp" /&gt;
++    &lt;ClInclude Include="export.h" /&gt;
+     &lt;ClInclude Include="file_kind.h" /&gt;
+     &lt;ClCompile Include="file_kind.cpp" /&gt;
+     &lt;ClInclude Include="file_system.h" /&gt;</pre>
+
+<p>省いたものが2つあります。公開するものを別のファイルに書く<code>.def</code>ファイルと、<code>/EXPORT:add</code>と書いてC++の<code>?add@@YAHHH@Z</code>を見つける、名前の補完です。どちらも、<code>/EXPORT</code>に正確なシンボル名を書けば代用できます。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/export_test.cpp</p>
+<pre data-src="tests/export_test.cpp">
+#include "minilink_core/export.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+TEST(ParseExport, AcceptsEveryForm) {
+    const auto plain = parse_export("add");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain-&gt;name, "add");
+    EXPECT_EQ(plain-&gt;symbol, "add");
+
+    const auto full = parse_export("sum=add,@7,NONAME,data,PRIVATE");
+    ASSERT_TRUE(full.has_value());
+    EXPECT_EQ(full-&gt;name, "sum");
+    EXPECT_EQ(full-&gt;symbol, "add");
+    EXPECT_EQ(full-&gt;ordinal, 7);
+    EXPECT_TRUE(full-&gt;no_name &amp;&amp; full-&gt;is_data &amp;&amp; full-&gt;is_private);
+
+    const auto forward = parse_export("beep=KERNEL32.Beep");
+    ASSERT_TRUE(forward.has_value());
+    EXPECT_EQ(forward-&gt;forward, "KERNEL32.Beep");
+    EXPECT_TRUE(forward-&gt;symbol.empty());
+}
+
+TEST(ParseExport, RejectsBadText) {
+    for (const char* text :
+         {"", "=a", "a=", "a,@0", "a,@65536", "a,@", "a,@1x", "a,NONAME", "a,b", "a,"}) {
+        EXPECT_FALSE(parse_export(text).has_value()) &lt;&lt; text;
+    }
+}
+
+TEST(AssignOrdinals, FillsUnusedNumbersInNameOrder) {
+    Diagnostics diagnostics;
+    const auto exports = assign_ordinals({{.name = "c", .symbol = "first"},
+                                          {.name = "b", .ordinal = 2},
+                                          {.name = "a"},
+                                          {.name = "c", .symbol = "second"}},
+                                         diagnostics);
+    ASSERT_EQ(exports.size(), 3u);
+    EXPECT_EQ(exports[0].name, "b");
+    EXPECT_EQ(exports[1].name, "a");
+    EXPECT_EQ(exports[1].ordinal, 3);
+    EXPECT_EQ(exports[2].name, "c");
+    EXPECT_EQ(exports[2].ordinal, 4);
+    EXPECT_EQ(exports[2].symbol, "first");
+    EXPECT_FALSE(diagnostics.has_errors());
+
+    assign_ordinals({{.name = "a", .ordinal = 1}, {.name = "b", .ordinal = 1}}, diagnostics);
+    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::InvalidExport);
+}
+
+TEST(MakeExportTable, SortsNamesAndLeavesGaps) {
+    const std::vector&lt;Export&gt; exports = {
+        {.name = "z", .symbol = "z", .ordinal = 5},
+        {.name = "hidden", .symbol = "h", .ordinal = 6, .no_name = true},
+        {.name = "B", .symbol = "b", .ordinal = 8}};
+    const auto object = make_export_table("t.dll", exports);
+    const Section&amp; section = object-&gt;sections[0];
+    const auto u32 = [&amp;](std::size_t offset) {
+        return load_le&lt;std::uint32_t&gt;(section.data, offset);
+    };
+    EXPECT_EQ(u32(16), 5u);  // 最初の番号
+    EXPECT_EQ(u32(20), 4u);  // 7番は空き
+    EXPECT_EQ(u32(24), 2u);
+    // 番号の表は、名前の順（B、z）。値は最初の番号からの距離。
+    const std::size_t ordinals = 40 + 4 * 4 + 2 * 4;
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(section.data, ordinals), 3);
+    EXPECT_EQ(load_le&lt;std::uint16_t&gt;(section.data, ordinals + 2), 0);
+    EXPECT_EQ(u32(40 + 2 * 4), 0u);
+    // ディレクトリーの4か所、番地3か所、名前2か所。
+    EXPECT_EQ(section.relocations.size(), 9u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -213,6 +213,33 @@ TEST_F(LinkerTest, SetsTlsDirectoryWithLargestAlignment) {
+     EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[1].data, 8 + 36), 0x00700000u);
+ }
+ 
++TEST_F(LinkerTest, MakesDllWithExports) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3\xC3");
++    builder.add_symbol("f", 1, text, coff::kClassExternal);
++    options = {.output = "folder\\t.dll", .dll = true, .no_entry = true};
++    options.directives.exports = {{.name = "g", .forward = "other.g"},
++                                  {.name = "public_f", .symbol = "f"}};
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_TRUE(image-&gt;dll);
++    EXPECT_EQ(image-&gt;base, 0x180000000u);
++    EXPECT_EQ(image-&gt;entry_rva, 0u);
++    const auto directory = image-&gt;directories[0];
++    EXPECT_EQ(directory.rva, 0x2000u);
++    const auto&amp; data = image-&gt;sections[1].data;
++    EXPECT_EQ(directory.size, data.size());
++    const auto forward = load_le&lt;std::uint32_t&gt;(data, 40);
++    EXPECT_GT(forward, directory.rva);  // 転送先の文字列は、表の範囲の中にある
++    EXPECT_LT(forward, directory.rva + directory.size);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 44), 0x1001u);
++    const std::string all(reinterpret_cast&lt;const char*&gt;(data.data()), data.size());
++    EXPECT_NE(all.find(std::string("\0t.dll\0", 7)), std::string::npos);
++
++    options.directives.exports = {{.name = "x", .symbol = "missing"}};
++    EXPECT_FALSE(link().has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UndefinedSymbol);
++}
++
+ TEST_F(LinkerTest, SortsUnwindEntriesByAddress) {
+     const int text = builder.add_section(".text$mn", kCode, std::string(48, '\xC3'));
+     const int first = builder.add_section(".pdata", 0x40300040, std::string(24, '\0'));</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -78,6 +78,17 @@ TEST_F(CommandLineTest, AcceptsMergeAndSection) {
+     EXPECT_EQ(diagnostics.error_count(), 4u);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsDllOptions) {
++    const Options options = parse({"a.obj", "/dll", "/NOENTRY", "/EXPORT:f=g,@3"});
++    EXPECT_TRUE(options.dll &amp;&amp; options.no_entry);
++    EXPECT_EQ(options.output, "a.dll");
++    ASSERT_EQ(options.directives.exports.size(), 1u);
++    EXPECT_EQ(options.directives.exports[0].ordinal, 3);
++    EXPECT_FALSE(diagnostics.has_errors());
++    parse({"a.obj", "/NOENTRY", "/EXPORT:"});
++    EXPECT_EQ(diagnostics.error_count(), 2u);
++}
++
+ TEST_F(CommandLineTest, AcceptsBaseAndSwitches) {
+     EXPECT_TRUE(parse({"a.obj"}).dynamic_base);
+     EXPECT_FALSE(parse({"a.obj", "/dynamicbase:no"}).dynamic_base);</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -22,6 +22,7 @@
+     &lt;ClCompile Include="base_relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
++    &lt;ClCompile Include="export_test.cpp" /&gt;
+     &lt;ClCompile Include="import_table_test.cpp" /&gt;
+     &lt;ClCompile Include="import_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 32</pre>
+
+<p>DLLを使うプログラムです。まだインポートライブラリがないので、<code>LoadLibrary</code>と<code>GetProcAddress</code>で探します。</p>
+
+<p class="file">samples/ch32/host.cpp</p>
+<pre data-src="samples/ch32/host.cpp">
+#include &lt;windows.h&gt;
+
+#include &lt;cstdio&gt;
+
+int main() {
+    const HMODULE module = LoadLibraryW(L"math.dll");
+    if (!module) {
+        std::printf("LoadLibrary failed: %lu\n", GetLastError());
+        return 1;
+    }
+    const auto add = reinterpret_cast&lt;int (*)(int, int)&gt;(GetProcAddress(module, "add"));
+    const auto answer = reinterpret_cast&lt;int*&gt;(GetProcAddress(module, "answer"));
+    const auto twice = reinterpret_cast&lt;int (*)(int)&gt;(GetProcAddress(module, "?twice@@YAHH@Z"));
+    if (!add || !answer || !twice) {
+        std::printf("GetProcAddress failed: %lu\n", GetLastError());
+        return 1;
+    }
+    std::printf("add(20, 22) = %d, answer = %d, twice(21) = %d\n", add(20, 22), *answer, twice(21));
+    std::printf("hidden: %s\n", GetProcAddress(module, "hidden") ? "found" : "not found");
+    FreeLibrary(module);
+}</pre>
+
+<pre data-log="ch32#host">
+&gt; minilink host.obj; .\host.exe
+add(20, 22) = 42, answer = 42, twice(21) = 42
+hidden: not found
+[exit code: 0]</pre>
+
+<p>3つとも見つかりました。<code>answer</code>の42は、DLLの中で関数を呼んで計算した値です。CRTの初期化も動いたことが分かります。<code>dllexport</code>を付けていない<code>hidden</code>は見つかりません。</p>
+
+<p>静的CRTで作ったDLLでも同じです。</p>
+
+<pre data-log="ch32#static">
+&gt; Rename-Item math.dll md.dll; minilink mt.obj /DLL /OUT:math.dll; .\host.exe
+add(20, 22) = 42, answer = 42, twice(21) = 42
+hidden: not found
+[exit code: 0]</pre>
+
+<p>エクスポート表を確かめます。</p>
+
+<pre data-log="ch32#exports">
+&gt; (dumpbin /nologo /exports math.dll) | Select-Object -Skip 5 -First 18
+  Section contains the following exports for math.dll
+
+    00000000 characteristics
+           0 time date stamp
+        0.00 version
+           1 ordinal base
+           3 number of functions
+           3 number of names
+
+    ordinal hint RVA      name
+
+          1    0 00001050 ?twice@@YAHH@Z
+          2    1 00001020 add
+          3    2 000050AC answer
+
+  Summary
+
+        1000 .data
+[exit code: 0]</pre>
+
+<p>オプションの全部の形を試します。</p>
+
+<pre data-log="ch32#options">
+&gt; &amp; { minilink math.obj /DLL /OUT:more.dll "/EXPORT:sum=add,@10" "/EXPORT:secret=hidden,@20,NONAME" "/EXPORT:beep=KERNEL32.Beep"; (dumpbin /nologo /exports more.dll) -match "^ +\d+ +([0-9A-F]+ +[0-9A-F]{8}| )|ordinal base|number of" }
+          10 ordinal base
+          11 number of functions
+           5 number of names
+         11    0 00001050 ?twice@@YAHH@Z
+         12    1 00001020 add
+         13    2 000050AC answer
+         14    3          beep (forwarded to KERNEL32.Beep)
+         10    4 00001020 sum
+         20      00001070 [NONAME]
+[exit code: 0]</pre>
+
+<p><code>sum</code>は<code>add</code>と同じ番地です。<code>secret</code>は番号20だけで公開され、<code>beep</code>は転送になっています。</p>
+
+<p>存在しないものを公開しようとすると、未定義のエラーになります。</p>
+
+<pre data-log="ch32#missing">
+&gt; minilink math.obj /DLL /EXPORT:nothing /OUT:x.dll
+minilink: error ML3004: undefined symbol 'nothing'
+    referenced by export table at .edata+0x34
+[exit code: 1]</pre>
+
+<p>テストは累計146件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch32#options-ms">
+&gt; &amp; { link /nologo math.obj /DLL /OUT:ms2.dll /IMPLIB:ms2.lib "/EXPORT:sum=add,@10" "/EXPORT:secret=hidden,@20,NONAME" "/EXPORT:beep=KERNEL32.Beep"; (dumpbin /nologo /exports ms2.dll) -match "^ +\d+ +([0-9A-F]+ +[0-9A-F]{8}| )|ordinal base|number of" }
+   Creating library ms2.lib and object ms2.exp
+          10 ordinal base
+          11 number of functions
+           5 number of names
+         11    0 00001050 ?twice@@YAHH@Z
+         12    1 00001020 add
+         13    2 000030C0 answer
+         14    3          beep (forwarded to KERNEL32.Beep)
+         10    4 00001020 sum
+         20      00001070 [NONAME]
+[exit code: 0]</pre>
+
+<p>番号の付け方も一致しました。指定された番号のうち最小の10から始めて、空いている番号を名前順に使います。この規則は文書では見つけられず、<code>link.exe</code>の結果から決めました。</p>
+
+<p>序数だけで公開すると、名前の文字列を省けます。その代わり、番号は変えてはならない約束になります。DLLを作り直して番号がずれると、古いEXEは<b>別の関数</b>を呼んでしまいます。</p>
+
+<p><code>DllMain</code>の中でできることは限られています。ローダーが鍵をかけている最中に呼ばれるので、<code>LoadLibrary</code>を呼んだり、ほかのスレッドを待ったりすると、動かなくなることがあります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>DLLは、印とエクスポート表を持つPEファイル</li>
+<li><code>dllexport</code>は、<code>.drectve</code>の<code>/EXPORT</code>になる</li>
+<li>名前の表は二分探索されるので、名前の順に並べなければならない</li>
+</ul>
+
+<ol>
+<li>序数10、12、500の3つを公開すると、番地の表は何バイトになりますか。</li>
+<li>名前の表を並べ忘れると、どんな症状が出ますか。</li>
+<li>変数<code>answer</code>を公開しました。使う側のEXEが、DLLの<code>answer</code>を書き換えることはできますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch32">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .edata Section (Image Only)」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/export-exports-a-function">/EXPORT</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/dll-build-a-dll">/DLL</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain">DllMain entry point</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch31.html">← 第31章 ベース再配置とASLR</a> ／ <a href="index.html">目次</a> ／ <a href="ch33.html">第33章 インポートライブラリを作る →</a></footer>
+</body>
+</html>

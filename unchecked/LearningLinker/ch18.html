@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第18章 COMMONと絶対シンボル - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch17.html">← 第17章</a> ／ <a href="index.html">目次</a> ／ <a href="ch19.html">第19章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第18章 COMMONと絶対シンボル</h1>
+
+<p>第5章で、セクション番号が0なら未定義、−1なら絶対シンボルだと説明しました。しかし、番号が0でも未定義ではないシンボルがあります。この章では、残っていた2種類の特別なシンボルを扱います。どちらも、第6部で本物のCRTをリンクするときに必要になります。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>C言語のソースが2つと、C++のソースが1つです。</p>
+
+<p class="file">samples/ch18/a.c</p>
+<pre data-src="samples/ch18/a.c">
+/* 初期値も extern もない宣言（仮定義）。 */
+int total;
+int table[10];
+
+void add(int value);
+
+int entry(void) {
+    add(40);
+    add(2);
+    return total + table[9];
+}</pre>
+
+<p class="file">samples/ch18/b.cpp</p>
+<pre data-src="samples/ch18/b.cpp">
+extern "C" {
+extern int total;
+extern int table[10];
+
+void add(int value) {
+    total += value;
+}
+}</pre>
+
+<p class="file">samples/ch18/c.c</p>
+<pre data-src="samples/ch18/c.c">
+int total;       /* a.c と同じ名前の仮定義 */
+int table[20];   /* 大きさが違う */</pre>
+
+<pre data-log="ch18-before#link">
+&gt; minilink a.obj b.obj c.obj /ENTRY:entry
+minilink: error ML3004: undefined symbol 'total'
+    referenced by a.obj in 'entry'
+    referenced by b.obj in 'add'
+minilink: error ML3004: undefined symbol 'table'
+    referenced by a.obj in 'entry'
+[exit code: 1]</pre>
+
+<p><code>total</code>も<code>table</code>も、<code>a.c</code>と<code>c.c</code>にあるように見えます。それでも「未定義」と言われました。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>COMMON：大きさだけが決まっている</h3>
+
+<p>C言語では、初期値も<code>extern</code>もないグローバル変数の宣言を<b>仮定義（tentative definition）</b>と呼びます。</p>
+
+<pre data-log="ch18#symbols" data-lines="2-8">
+a.obj: x64 COFF object, 995 bytes
+   6  00000004 UNDEF    0  external  total
+   7  00000028 UNDEF    0  external  table
+b.obj: x64 COFF object, 596 bytes
+   9  00000000 UNDEF    0  external  total
+c.obj: x64 COFF object, 495 bytes
+   6  00000004 UNDEF    0  external  total</pre>
+
+<p><code>a.obj</code>の<code>total</code>は<code>UNDEF</code>ですが、値の欄が<code>4</code>です。<code>b.obj</code>の<code>total</code>は0です。セクション番号が0の外部シンボルは、<b>値の欄で意味が変わります</b>。</p>
+
+<div class="table"><table>
+<tr><th>値</th><th>意味</th></tr>
+<tr><td>0</td><td>未定義。どこかに定義があるはず</td></tr>
+<tr><td>0以外</td><td><b>COMMON</b>。値は大きさ。定義がなければ、リンカーがその大きさの場所を用意する</td></tr>
+</table></div>
+
+<p><code>table</code>は、<code>a.obj</code>では<code>28</code>（40バイト）、<code>c.obj</code>では<code>50</code>（80バイト）です。大きさが違うときは、大きいほうに合わせます。</p>
+
+<p>普通の定義、つまり初期値のある変数が別のオブジェクトにあれば、COMMONはそれを指すだけの参照になります。</p>
+
+<h3>絶対シンボル：番地ではなく値</h3>
+
+<p class="file">samples/ch18/absolute.asm</p>
+<pre data-src="samples/ch18/absolute.asm">
+; 番地ではなく、値そのものを表すシンボル。
+public answer
+answer equ 42
+end</pre>
+
+<p class="file">samples/ch18/use_absolute.cpp</p>
+<pre data-src="samples/ch18/use_absolute.cpp">
+extern "C" char answer;
+
+// answer は「42番地」にあることになっている。番地を整数として取り出す。
+extern "C" __int64 values[] = {reinterpret_cast&lt;__int64&gt;(&amp;answer)};
+
+extern "C" int entry() {
+    return static_cast&lt;int&gt;(values[0]);
+}</pre>
+
+<p><code>answer</code>のセクション番号は−1で、値が<code>2A</code>です。どのセクションにも属さないので、配置によって動きません。番地そのものを表すと考えます。</p>
+
+<p>第11章の式に当てはめるために、少し工夫が要ります。<code>ADDR64</code>は「イメージベース + S + A」を書くので、結果を<code>2A</code>にするには、Sをこうします。</p>
+
+<pre>S = 2A - 140000000（負の数になる）
+140000000 + S + 0 = 2A</pre>
+
+<h2>3. 実装</h2>
+
+<h3>リンカーが作るオブジェクト</h3>
+
+<p>COMMONには、<code>.bss</code>の場所を割り当てなければなりません。配置と再配置の処理は、入力オブジェクトのセクションとシンボルを前提に作ってあります。そこで、<b>リンカー自身がオブジェクトを1つ作り</b>、入力に加えることにします。</p>
+
+<p class="file">src/minilink_core/synthetic.h</p>
+<pre data-src="src/minilink_core/synthetic.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/coff.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// リンカーが自分で作るオブジェクト。ファイルから読んだものと同じように、配置と再配置ができる。
+class SyntheticObject {
+public:
+    explicit SyntheticObject(std::string name);
+
+    // セクションを加え、1から始まる番号を返す。characteristics にはアラインメントも含める。
+    int add_section(std::string name, std::uint32_t characteristics, std::vector&lt;std::byte&gt; data);
+
+    // 中身を持たないセクションを加える。
+    int add_uninitialized_section(std::string name, std::uint32_t characteristics,
+                                  std::uint32_t size);
+
+    // シンボルを加え、番号を返す。section が0なら、別のオブジェクトの定義を参照する。
+    std::uint32_t add_symbol(std::string name, int section, std::uint32_t value,
+                             std::uint8_t storage_class = coff::kClassExternal);
+
+    void add_relocation(int section, std::uint32_t offset, std::uint32_t symbol,
+                        std::uint16_t type);
+
+    std::unique_ptr&lt;ObjectFile&gt; finish();
+
+private:
+    std::unique_ptr&lt;ObjectFile&gt; object_;
+    std::vector&lt;std::vector&lt;std::byte&gt;&gt; contents_;  // object_-&gt;sections と同じ順
+};
+
+// アラインメント（2のべき乗、8192以下）を、characteristics の値にする。
+std::uint32_t alignment_flag(std::uint32_t alignment);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/synthetic.cpp</p>
+<pre data-src="src/minilink_core/synthetic.cpp">
+#include "minilink_core/synthetic.h"
+
+#include &lt;bit&gt;
+#include &lt;cassert&gt;
+#include &lt;span&gt;
+#include &lt;utility&gt;
+
+namespace minilink {
+
+SyntheticObject::SyntheticObject(std::string name) : object_(std::make_unique&lt;ObjectFile&gt;()) {
+    object_-&gt;path = std::move(name);
+    object_-&gt;machine = coff::kMachineAmd64;
+}
+
+int SyntheticObject::add_section(std::string name, std::uint32_t characteristics,
+                                 std::vector&lt;std::byte&gt; data) {
+    object_-&gt;sections.push_back({.name = std::move(name),
+                                 .size = static_cast&lt;std::uint32_t&gt;(data.size()),
+                                 .characteristics = characteristics});
+    contents_.push_back(std::move(data));
+    return static_cast&lt;int&gt;(object_-&gt;sections.size());
+}
+
+int SyntheticObject::add_uninitialized_section(std::string name, std::uint32_t characteristics,
+                                               std::uint32_t size) {
+    const int number = add_section(std::move(name), characteristics, {});
+    object_-&gt;sections.back().size = size;
+    return number;
+}
+
+std::uint32_t SyntheticObject::add_symbol(std::string name, int section, std::uint32_t value,
+                                          std::uint8_t storage_class) {
+    const auto index = static_cast&lt;std::uint32_t&gt;(object_-&gt;symbols.size());
+    object_-&gt;symbols.push_back({.name = std::move(name),
+                                .index = index,
+                                .value = value,
+                                .section_number = section,
+                                .storage_class = storage_class});
+    return index;
+}
+
+void SyntheticObject::add_relocation(int section, std::uint32_t offset, std::uint32_t symbol,
+                                     std::uint16_t type) {
+    object_-&gt;sections[section - 1].relocations.push_back(
+        {.offset = offset, .symbol_index = symbol, .type = type});
+}
+
+std::unique_ptr&lt;ObjectFile&gt; SyntheticObject::finish() {
+    // 中身を1つにつなげてから、各セクションにその一部を指させる。
+    for (const auto&amp; content : contents_) object_-&gt;bytes.append_range(content);
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i &lt; contents_.size(); ++i) {
+        object_-&gt;sections[i].data = std::span(object_-&gt;bytes).subspan(offset, contents_[i].size());
+        offset += contents_[i].size();
+    }
+    return std::move(object_);
+}
+
+std::uint32_t alignment_flag(std::uint32_t alignment) {
+    assert(std::has_single_bit(alignment) &amp;&amp; alignment &lt;= 8192);
+    return (static_cast&lt;std::uint32_t&gt;(std::countr_zero(alignment)) + 1) &lt;&lt; 20;
+}
+
+}  // namespace minilink</pre>
+
+<p>この仕組みは、これから何度も使います。第22章のインポート表も、第32章のエクスポート表も、「リンカーが作ったオブジェクト」として加えれば、配置と再配置は同じコードで済みます。</p>
+
+<p class="file">src/minilink_core/common.h</p>
+<pre data-src="src/minilink_core/common.h">
+#pragma once
+
+#include &lt;memory&gt;
+
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// 定義が見つからなかったCOMMONシンボルに、.bss の領域を割り当てるオブジェクトを作る。
+// 1つもなければ nullptr。
+std::unique_ptr&lt;ObjectFile&gt; allocate_commons(const SymbolTable&amp; symbols);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/common.cpp</p>
+<pre data-src="src/minilink_core/common.cpp">
+#include "minilink_core/common.h"
+
+#include &lt;algorithm&gt;
+#include &lt;bit&gt;
+#include &lt;cstdint&gt;
+
+#include "minilink_core/coff.h"
+#include "minilink_core/synthetic.h"
+
+namespace minilink {
+
+std::unique_ptr&lt;ObjectFile&gt; allocate_commons(const SymbolTable&amp; symbols) {
+    constexpr std::uint32_t kBss =
+        coff::kSectionUninitializedData | coff::kSectionRead | coff::kSectionWrite;
+    constexpr std::uint32_t kMaxAlignment = 32;
+
+    const auto commons = symbols.commons();
+    if (commons.empty()) return nullptr;
+    SyntheticObject object("&lt;common&gt;");
+    for (const Symbol* symbol : commons) {
+        // 必要なアラインメントは書かれていないので、大きさから決める。
+        const std::uint32_t size = symbol-&gt;value;
+        const std::uint32_t alignment = size &gt;= kMaxAlignment ? kMaxAlignment : std::bit_ceil(size);
+        const int section =
+            object.add_uninitialized_section(".bss", kBss | alignment_flag(alignment), size);
+        object.add_symbol(symbol-&gt;name, section, 0);
+    }
+    return object.finish();
+}
+
+}  // namespace minilink</pre>
+
+<p>COMMONには、必要なアラインメントが書かれていません。大きさを2のべき乗に切り上げ、32バイトを上限とします。これは本書の判断です。</p>
+
+<h3>オブジェクトの持ち方を変える</h3>
+
+<p>オブジェクトを途中で増やすと、<code>std::vector</code>は中身を別の場所へ移すことがあります。シンボル表は<code>ObjectFile</code>の番地を覚えているので、移されると困ります。そこで、1つずつ別に確保する形に変えます。</p>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
++#include &lt;memory&gt;
+ #include &lt;optional&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+@@ -54,6 +55,9 @@ struct Symbol {
+     std::uint16_t type = 0;
+     std::uint8_t storage_class = 0;
+     std::variant&lt;std::monostate, SectionDefinition, WeakExternal, SourceFile&gt; aux;
++
++    // C言語の仮定義など、大きさだけが決まっている外部シンボルか。大きさは value に入る。
++    bool is_common() const;
+ };
+ 
+ // 解析済みのオブジェクトファイル。
+@@ -74,6 +78,9 @@ struct ObjectFile {
+     const Symbol* find_symbol(std::uint32_t index) const;
+ };
+ 
++// リンクする全オブジェクト。1つずつ別に確保するので、後から増やしても番地が変わらない。
++using ObjectList = std::vector&lt;std::unique_ptr&lt;ObjectFile&gt;&gt;;
++
+ // bytes をCOFFオブジェクトとして解析する。形式に誤りがあれば diagnostics に加え、値を返さない。
+ std::optional&lt;ObjectFile&gt; parse_object(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                        Diagnostics&amp; diagnostics);</pre>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -412,6 +412,11 @@ std::uint32_t Section::alignment() const {
+     return n == 0 || n == 15 ? 0 : 1u &lt;&lt; (n - 1);
+ }
+ 
++bool Symbol::is_common() const {
++    return storage_class == coff::kClassExternal &amp;&amp; section_number == coff::kSymbolUndefined &amp;&amp;
++           value != 0;
++}
++
+ const Symbol* ObjectFile::find_symbol(std::uint32_t index) const {
+     const auto it = std::ranges::lower_bound(symbols, index, {}, &amp;Symbol::index);
+     return it != symbols.end() &amp;&amp; it-&gt;index == index ? &amp;*it : nullptr;</pre>
+
+<h3>シンボル表</h3>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -3,6 +3,7 @@
+ #include &lt;cstddef&gt;
+ #include &lt;map&gt;
+ #include &lt;string_view&gt;
++#include &lt;vector&gt;
+ 
+ #include "minilink_core/comdat.h"
+ #include "minilink_core/object_file.h"
+@@ -20,7 +21,8 @@ struct Definition {
+ class SymbolTable {
+ public:
+     // object の外部シンボルのうち、定義のあるものを登録する。
+-    // 同じ名前がすでにあれば、重複として報告する。
++    // 同じ名前がすでにあれば、重複として報告する。ただし、COMMONは普通の定義に譲り、
++    // COMMON同士なら大きいほうを残す。
+     // COMDATは1つを選び、選ばれなかったセクションの live を false にする。
+     // 名前とシンボルは object の中を指すので、object は表より長く残しておく。
+     void add_object(std::size_t object_index, ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+@@ -28,6 +30,9 @@ public:
+     // 見つからなければ nullptr。
+     const Definition* find(std::string_view name) const;
+ 
++    // 普通の定義がなく、まだ場所の決まっていないCOMMONシンボル。名前順。
++    std::vector&lt;const Symbol*&gt; commons() const;
++
+ private:
+     ComdatSelector comdats_;
+     std::map&lt;std::string_view, Definition&gt; definitions_;</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -1,6 +1,7 @@
+ #include "minilink_core/symbol_table.h"
+ 
+ #include &lt;format&gt;
++#include &lt;optional&gt;
+ 
+ #include "minilink_core/coff.h"
+ 
+@@ -9,7 +10,25 @@ namespace minilink {
+ namespace {
+ 
+ bool is_live(const Definition&amp; definition) {
+-    return definition.object-&gt;sections[definition.symbol-&gt;section_number - 1].live;
++    const std::int32_t number = definition.symbol-&gt;section_number;
++    return number &lt;= 0 || definition.object-&gt;sections[number - 1].live;
++}
++
++// 番地ではなく、値そのものを表すシンボルか。
++bool is_absolute(const Symbol&amp; symbol) {
++    return symbol.section_number == coff::kSymbolAbsolute;
++}
++
++// 登録済みの current を、新しい next で置き換えるべきか。どちらも残せないなら値を返さない。
++std::optional&lt;bool&gt; should_replace(const Definition&amp; current, const Definition&amp; next) {
++    if (!is_live(current)) return true;  // LARGEST で、後のほうが選ばれた
++    const Symbol&amp; a = *current.symbol;
++    const Symbol&amp; b = *next.symbol;
++    if (a.is_common() &amp;&amp; b.is_common()) return b.value &gt; a.value;
++    if (a.is_common()) return true;
++    if (b.is_common()) return false;
++    if (is_absolute(a) &amp;&amp; is_absolute(b) &amp;&amp; a.value == b.value) return false;
++    return std::nullopt;
+ }
+ 
+ }  // namespace
+@@ -18,14 +37,15 @@ void SymbolTable::add_object(std::size_t object_index, ObjectFile&amp; object,
+                              Diagnostics&amp; diagnostics) {
+     comdats_.add_object(object, diagnostics);
+     for (const Symbol&amp; symbol : object.symbols) {
+-        if (symbol.storage_class != coff::kClassExternal || symbol.section_number &lt;= 0) continue;
++        if (symbol.storage_class != coff::kClassExternal) continue;
++        if (symbol.section_number &lt;= 0 &amp;&amp; !symbol.is_common() &amp;&amp; !is_absolute(symbol)) continue;
+         const Definition definition{object_index, &amp;object, &amp;symbol};
+         if (!is_live(definition)) continue;
+ 
+         const auto [it, added] = definitions_.try_emplace(symbol.name, definition);
+         if (added) continue;
+-        if (!is_live(it-&gt;second)) {
+-            it-&gt;second = definition;  // LARGEST で、後のほうが選ばれた
++        if (const auto replace = should_replace(it-&gt;second, definition)) {
++            if (*replace) it-&gt;second = definition;
+         } else {
+             diagnostics.error(DiagCode::DuplicateSymbol,
+                               std::format("duplicate symbol {}\n    defined in {}\n    and in {}",
+@@ -35,6 +55,14 @@ void SymbolTable::add_object(std::size_t object_index, ObjectFile&amp; object,
+     }
+ }
+ 
++std::vector&lt;const Symbol*&gt; SymbolTable::commons() const {
++    std::vector&lt;const Symbol*&gt; result;
++    for (const auto&amp; [name, definition] : definitions_) {
++        if (definition.symbol-&gt;is_common()) result.push_back(definition.symbol);
++    }
++    return result;
++}
++
+ const Definition* SymbolTable::find(std::string_view name) const {
+     const auto it = definitions_.find(name);
+     return it != definitions_.end() ? &amp;it-&gt;second : nullptr;</pre>
+
+<p>「どちらを残すか」の判断が増えたので、<code>should_replace</code>にまとめました。戻り値の<code>std::optional&lt;bool&gt;</code>は、「置き換える」「置き換えない」「決められない（重複）」の3通りを表します。</p>
+
+<p class="file">src/minilink_core/linker.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.h">
+@@ -1,7 +1,6 @@
+ #pragma once
+ 
+ #include &lt;optional&gt;
+-#include &lt;span&gt;
+ 
+ #include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
+@@ -11,8 +10,8 @@
+ namespace minilink {
+ 
+ // オブジェクトをつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
+-// 不要なセクションの live を false に変える。
+-std::optional&lt;Image&gt; link_objects(std::span&lt;ObjectFile&gt; objects, const Options&amp; options,
++// 不要なセクションの live を false に変え、リンカーが作るオブジェクトを objects に加える。
++std::optional&lt;Image&gt; link_objects(ObjectList&amp; objects, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -2,9 +2,11 @@
+ 
+ #include &lt;format&gt;
+ #include &lt;string&gt;
++#include &lt;utility&gt;
+ 
+ #include "minilink_core/coff.h"
+ #include "minilink_core/comdat.h"
++#include "minilink_core/common.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/undefined.h"
+@@ -21,7 +23,7 @@ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Sym
+         const Definition* definition = symbols.find(symbol.name);
+         return definition ? *definition : Definition{};
+     }
+-    return symbol.section_number &gt; 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
++    return symbol.section_number != 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
+ }
+ 
+ // 入力セクションの中身を、決められた位置に並べる。
+@@ -42,8 +44,7 @@ ImageSection make_image_section(const OutputSection&amp; output) {
+ }
+ 
+ // エントリーポイントのRVAを求める。
+-std::optional&lt;std::uint32_t&gt; find_entry(std::span&lt;const ObjectFile&gt; objects,
+-                                        const SymbolTable&amp; symbols, const Layout&amp; layout,
++std::optional&lt;std::uint32_t&gt; find_entry(const SymbolTable&amp; symbols, const Layout&amp; layout,
+                                         const std::string&amp; name, Diagnostics&amp; diagnostics) {
+     const Definition* definition = symbols.find(name);
+     if (!definition) {
+@@ -51,25 +52,42 @@ std::optional&lt;std::uint32_t&gt; find_entry(std::span&lt;const ObjectFile&gt; objects,
+                           std::format("entry point '{}' is not defined", name));
+         return std::nullopt;
+     }
+-    const Symbol* entry = definition-&gt;symbol;
+-    const std::size_t index = entry-&gt;section_number - 1;
+-    const Section&amp; section = objects[definition-&gt;object_index].sections[index];
+-    const Placement&amp; placement = layout.placements[definition-&gt;object_index][index];
+-    if (placement.section_number == 0 || !(section.characteristics &amp; coff::kSectionExecute) ||
+-        entry-&gt;value &gt;= section.data.size()) {
+-        diagnostics.error(DiagCode::InvalidEntryPoint,
+-                          std::format("entry point '{}' is not in executable code", name));
+-        return std::nullopt;
++    const Symbol&amp; entry = *definition-&gt;symbol;
++    if (entry.section_number &gt; 0) {
++        const std::size_t index = entry.section_number - 1;
++        const Section&amp; section = definition-&gt;object-&gt;sections[index];
++        const Placement&amp; placement = layout.placements[definition-&gt;object_index][index];
++        if (placement.section_number != 0 &amp;&amp; (section.characteristics &amp; coff::kSectionExecute) &amp;&amp;
++            entry.value &lt; section.data.size()) {
++            return placement.rva + entry.value;
++        }
+     }
+-    return placement.rva + entry-&gt;value;
++    diagnostics.error(DiagCode::InvalidEntryPoint,
++                      std::format("entry point '{}' is not in executable code", name));
++    return std::nullopt;
++}
++
++// 定義の番地を求める。出力しないセクションにあるなら、値を返さない。
++std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const Layout&amp; layout) {
++    const Symbol&amp; symbol = *definition.symbol;
++    if (symbol.section_number &lt; 0) {
++        // 絶対シンボルは番地そのものを表すので、イメージベースを引いてRVAにそろえる。
++        // 0より小さくなるときは、64ビットの2の補数で表す。
++        return RelocationTarget{.rva = symbol.value - kImageBase};
++    }
++    const Placement&amp; placement =
++        layout.placements[definition.object_index][symbol.section_number - 1];
++    if (placement.section_number == 0) return std::nullopt;
++    return RelocationTarget{.rva = std::uint64_t{placement.rva} + symbol.value,
++                            .section_number = placement.section_number,
++                            .offset_in_section = std::uint64_t{placement.offset} + symbol.value};
+ }
+ 
+ // 1つの出力セクションに、再配置を適用する。
+-void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+-              std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols, const Layout&amp; layout,
+-              Diagnostics&amp; diagnostics) {
++void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const ObjectList&amp; objects,
++              const SymbolTable&amp; symbols, const Layout&amp; layout, Diagnostics&amp; diagnostics) {
+     for (const PlacedSection&amp; input : output.inputs) {
+-        const ObjectFile&amp; object = objects[input.object_index];
++        const ObjectFile&amp; object = *objects[input.object_index];
+         if (input.section-&gt;relocations.empty()) continue;
+         const auto data = std::span(image_section.data).subspan(input.offset, input.section-&gt;size);
+         for (const Relocation&amp; relocation : input.section-&gt;relocations) {
+@@ -87,20 +105,15 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                     std::format("{}: symbol '{}' is not defined", where(), symbol.name));
+                 continue;
+             }
+-            const Placement&amp; placement =
+-                layout.placements[definition.object_index][definition.symbol-&gt;section_number - 1];
+-            if (placement.section_number == 0) {
++            const auto target = find_target(definition, layout);
++            if (!target) {
+                 diagnostics.error(
+                     DiagCode::DiscardedSection,
+                     std::format("{}: symbol '{}' is in a discarded section", where(), symbol.name));
+                 continue;
+             }
+-            const RelocationTarget target{
+-                .rva = std::uint64_t{placement.rva} + definition.symbol-&gt;value,
+-                .section_number = placement.section_number,
+-                .offset_in_section = std::uint64_t{placement.offset} + definition.symbol-&gt;value};
+-            switch (
+-                apply_relocation(data, relocation, output.rva + input.offset, target, kImageBase)) {
++            switch (apply_relocation(data, relocation, output.rva + input.offset, *target,
++                                     kImageBase)) {
+                 case RelocationResult::Applied:
+                     break;
+                 case RelocationResult::OutOfReach:
+@@ -120,20 +133,24 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+ 
+ }  // namespace
+ 
+-std::optional&lt;Image&gt; link_objects(std::span&lt;ObjectFile&gt; objects, const Options&amp; options,
++std::optional&lt;Image&gt; link_objects(ObjectList&amp; objects, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
+     // 先にすべての定義を集める。参照は、後のオブジェクトの定義を指すこともある。
+     SymbolTable symbols;
+     for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+-        symbols.add_object(i, objects[i], diagnostics);
++        symbols.add_object(i, *objects[i], diagnostics);
++    }
++    for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
++    if (auto commons = allocate_commons(symbols)) {
++        objects.push_back(std::move(commons));
++        symbols.add_object(objects.size() - 1, *objects.back(), diagnostics);
+     }
+-    for (ObjectFile&amp; object : objects) drop_associated_sections(object, diagnostics);
+     report_undefined(objects, symbols, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+     if (!layout) return std::nullopt;
+-    const auto entry_rva = find_entry(objects, symbols, *layout, options.entry, diagnostics);
++    const auto entry_rva = find_entry(symbols, *layout, options.entry, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+     Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};</pre>
+
+<p>イメージベースを引く計算は、64ビットの符号なし整数で行い、負の数は2の補数で表しています。<code>apply_relocation</code>は行き先を符号付きに直してから計算するので、正しい結果になります。</p>
+
+<p>残りは、<code>ObjectList</code>に合わせた変更です。</p>
+
+<p class="file">src/minilink_core/layout.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.h">
+@@ -3,7 +3,6 @@
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
+ #include &lt;optional&gt;
+-#include &lt;span&gt;
+ #include &lt;string&gt;
+ #include &lt;vector&gt;
+ 
+@@ -42,6 +41,6 @@ struct Layout {
+ };
+ 
+ // 入力セクションを名前ごとにまとめ、番地を決める。objects は結果より長く残しておく。
+-std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnostics&amp; diagnostics);
++std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -45,17 +45,17 @@ OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp;
+ 
+ }  // namespace
+ 
+-std::optional&lt;Layout&gt; make_layout(std::span&lt;const ObjectFile&gt; objects, Diagnostics&amp; diagnostics) {
++std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics) {
+     // 出力しないセクションの section_number は、0のまま残る。
+     Layout layout;
+-    for (const ObjectFile&amp; object : objects) {
+-        layout.placements.emplace_back(object.sections.size());
++    for (const auto&amp; object : objects) {
++        layout.placements.emplace_back(object-&gt;sections.size());
+     }
+ 
+     // 1. 入力セクションを、見つけた順にまとめる。
+     for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+-        for (std::size_t j = 0; j &lt; objects[i].sections.size(); ++j) {
+-            const Section&amp; input = objects[i].sections[j];
++        for (std::size_t j = 0; j &lt; objects[i]-&gt;sections.size(); ++j) {
++            const Section&amp; input = objects[i]-&gt;sections[j];
+             if (!is_needed(input)) continue;
+             OutputSection&amp; output = find_or_add(layout.sections, input);
+             output.characteristics |= input.characteristics &amp; (kAccessMask | kContentMask);</pre>
+
+<p class="file">src/minilink_core/undefined.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/undefined.h">
+@@ -1,7 +1,5 @@
+ #pragma once
+ 
+-#include &lt;span&gt;
+-
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/symbol_table.h"
+@@ -9,7 +7,7 @@
+ namespace minilink {
+ 
+ // どこにも定義のない外部シンボルを、名前ごとにまとめて報告する。
+-void report_undefined(std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols,
++void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                       Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/undefined.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/undefined.cpp">
+@@ -44,12 +44,13 @@ std::string describe_reference(const ObjectFile&amp; object, std::size_t section, st
+ 
+ }  // namespace
+ 
+-void report_undefined(std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols,
++void report_undefined(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
+                       Diagnostics&amp; diagnostics) {
+     std::vector&lt;Undefined&gt; list;  // 見つけた順
+     std::map&lt;std::string_view, std::size_t&gt; index_of;
+ 
+-    for (const ObjectFile&amp; object : objects) {
++    for (const auto&amp; pointer : objects) {
++        const ObjectFile&amp; object = *pointer;
+         std::map&lt;std::uint32_t, std::size_t&gt; undefined;  // シンボルの番号から、list の添字へ
+         for (const Symbol&amp; symbol : object.symbols) {
+             if (symbol.storage_class != coff::kClassExternal || symbol.section_number != 0 ||</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
++#include &lt;memory&gt;
+ #include &lt;optional&gt;
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+@@ -25,9 +26,8 @@ constexpr const char* kHelp =
+     "  /HELP, /?         show this help\n";
+ 
+ // 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
+-std::vector&lt;ObjectFile&gt; load_objects(const Options&amp; options, FileSystem&amp; files,
+-                                     Diagnostics&amp; diagnostics) {
+-    std::vector&lt;ObjectFile&gt; objects;
++ObjectList load_objects(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagnostics) {
++    ObjectList objects;
+     for (const std::string&amp; path : options.inputs) {
+         auto bytes = files.read(path);
+         if (!bytes) {
+@@ -36,7 +36,7 @@ std::vector&lt;ObjectFile&gt; load_objects(const Options&amp; options, FileSystem&amp; files,
+             continue;
+         }
+         if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
+-            objects.push_back(std::move(*object));
++            objects.push_back(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
+         }
+     }
+     return objects;
+@@ -58,12 +58,12 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler de
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+-    std::vector&lt;ObjectFile&gt; objects = load_objects(options, files, diagnostics);
++    ObjectList objects = load_objects(options, files, diagnostics);
+     if (options.dump) {
+         std::string output;
+-        for (const ObjectFile&amp; object : objects) {
++        for (const auto&amp; object : objects) {
+             if (!output.empty()) output += '\n';
+-            output += dump_object(object);
++            output += dump_object(*object);
+         }
+         return finish(std::move(output), diagnostics);
+     }</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -25,6 +25,8 @@
+     &lt;ClInclude Include="comdat.h" /&gt;
+     &lt;ClInclude Include="command_line.h" /&gt;
+     &lt;ClCompile Include="command_line.cpp" /&gt;
++    &lt;ClCompile Include="common.cpp" /&gt;
++    &lt;ClInclude Include="common.h" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;
+     &lt;ClCompile Include="diagnostics.cpp" /&gt;
+     &lt;ClInclude Include="driver.h" /&gt;
+@@ -48,6 +50,8 @@
+     &lt;ClCompile Include="relocation.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table.cpp" /&gt;
+     &lt;ClInclude Include="symbol_table.h" /&gt;
++    &lt;ClCompile Include="synthetic.cpp" /&gt;
++    &lt;ClInclude Include="synthetic.h" /&gt;
+     &lt;ClCompile Include="undefined.cpp" /&gt;
+     &lt;ClInclude Include="undefined.h" /&gt;
+   &lt;/ItemGroup&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/synthetic_test.cpp</p>
+<pre data-src="tests/synthetic_test.cpp">
+#include "minilink_core/synthetic.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+namespace minilink {
+namespace {
+
+TEST(SyntheticObject, SectionsKeepTheirOwnData) {
+    SyntheticObject builder("&lt;test&gt;");
+    builder.add_section(".a", alignment_flag(4), {std::byte{1}, std::byte{2}});
+    builder.add_uninitialized_section(".b", coff::kSectionUninitializedData, 100);
+    const int c = builder.add_section(".c", alignment_flag(1), {std::byte{3}});
+    const std::uint32_t symbol = builder.add_symbol("x", c, 0);
+    builder.add_relocation(c, 0, symbol, coff::kRelAbsolute);
+    const auto object = builder.finish();
+
+    ASSERT_EQ(object-&gt;sections.size(), 3u);
+    EXPECT_EQ(object-&gt;sections[0].data.size(), 2u);
+    EXPECT_EQ(object-&gt;sections[0].alignment(), 4u);
+    EXPECT_EQ(object-&gt;sections[1].size, 100u);
+    EXPECT_TRUE(object-&gt;sections[1].data.empty());
+    EXPECT_EQ(object-&gt;sections[2].data[0], std::byte{3});
+    EXPECT_EQ(object-&gt;find_symbol(symbol)-&gt;name, "x");
+    EXPECT_EQ(object-&gt;sections[2].relocations.size(), 1u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/symbol_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/symbol_table_test.cpp">
+@@ -44,6 +44,45 @@ TEST(SymbolTable, ReportsEveryDuplicate) {
+     EXPECT_EQ(table.find("f")-&gt;object_index, 0u);
+ }
+ 
++// 名前が x のシンボルを1つ持つオブジェクト。
++std::vector&lt;std::byte&gt; object_with_x(std::uint32_t value, int section) {
++    ObjBuilder builder;
++    builder.add_section(".data", 0xC0300040, "1234");
++    builder.add_symbol("x", value, section, coff::kClassExternal);
++    return builder.build();
++}
++
++TEST(SymbolTable, CommonYieldsToDefinitionAndLargerCommon) {
++    Diagnostics diagnostics;
++    ObjectFile small = parse_object("small.obj", object_with_x(4, 0), diagnostics).value();
++    ObjectFile large = parse_object("large.obj", object_with_x(8, 0), diagnostics).value();
++    ObjectFile real = parse_object("real.obj", object_with_x(0, 1), diagnostics).value();
++
++    SymbolTable table;
++    table.add_object(0, small, diagnostics);
++    table.add_object(1, large, diagnostics);
++    table.add_object(2, small, diagnostics);
++    ASSERT_EQ(table.commons().size(), 1u);
++    EXPECT_EQ(table.commons()[0]-&gt;value, 8u);
++    table.add_object(3, real, diagnostics);
++    table.add_object(4, large, diagnostics);
++    EXPECT_EQ(table.find("x")-&gt;object_index, 3u);
++    EXPECT_TRUE(table.commons().empty());
++    EXPECT_FALSE(diagnostics.has_errors());
++}
++
++TEST(SymbolTable, AbsoluteSymbolsMayRepeatWithSameValue) {
++    Diagnostics diagnostics;
++    ObjectFile a = parse_object("a.obj", object_with_x(42, -1), diagnostics).value();
++    ObjectFile b = parse_object("b.obj", object_with_x(43, -1), diagnostics).value();
++    SymbolTable table;
++    table.add_object(0, a, diagnostics);
++    table.add_object(1, a, diagnostics);
++    EXPECT_FALSE(diagnostics.has_errors());
++    table.add_object(2, b, diagnostics);
++    EXPECT_EQ(diagnostics.error_count(), 1u);
++}
++
+ TEST(SymbolTable, LargestComdatReplacesDefinition) {
+     const auto build = [](std::string_view data) {
+         ObjBuilder builder;</pre>
+
+<p>COMMONは、普通の定義の前に来ても後に来ても譲らなければなりません。<code>CommonYieldsToDefinitionAndLargerCommon</code>は、両方の順番を試しています。</p>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -18,12 +18,13 @@ protected:
+     // builder と more の内容を、t.obj、t1.obj、t2.obj… としてリンクする。
+     std::optional&lt;Image&gt; link() {
+         diagnostics = {};
+-        std::vector&lt;ObjectFile&gt; objects;
+-        objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
+-        for (const ObjBuilder&amp; other : more) {
+-            const std::string name = std::format("t{}.obj", objects.size());
+-            objects.push_back(parse_object(name, other.build(), diagnostics).value());
+-        }
++        ObjectList objects;
++        auto add = [&amp;](const std::string&amp; name, const ObjBuilder&amp; source) {
++            objects.push_back(std::make_unique&lt;ObjectFile&gt;(
++                parse_object(name, source.build(), diagnostics).value()));
++        };
++        add("t.obj", builder);
++        for (const ObjBuilder&amp; other : more) add(std::format("t{}.obj", objects.size()), other);
+         return link_objects(objects, options, diagnostics);
+     }
+ 
+@@ -135,6 +136,23 @@ TEST_F(LinkerTest, RedirectsReferencesToChosenComdat) {
+     EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 5), 0x1004u - 0x1009u);
+ }
+ 
++TEST_F(LinkerTest, AllocatesCommonAndUsesAbsoluteValue) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    const int data = builder.add_section(".data", 0xC0300040, std::string(16, '\0'));
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto common = builder.add_symbol("common", 100, 0, coff::kClassExternal);
++    const auto absolute = builder.add_symbol("absolute", 42, -1, coff::kClassExternal);
++    builder.add_relocation(data, 0, common, coff::kRelAddr64);
++    builder.add_relocation(data, 8, absolute, coff::kRelAddr64);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    ASSERT_EQ(image-&gt;sections.size(), 3u);
++    EXPECT_EQ(image-&gt;sections[2].name, ".bss");
++    EXPECT_EQ(image-&gt;sections[2].virtual_size, 100u);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 0x140003000u);
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 8), 42u);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -18,7 +18,8 @@ class LayoutTest : public testing::Test {
+ protected:
+     // 入力を加える。parse_object の結果は objects に残る。
+     void add(const ObjBuilder&amp; builder) {
+-        objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
++        objects.push_back(std::make_unique&lt;ObjectFile&gt;(
++            parse_object("t.obj", builder.build(), diagnostics).value()));
+     }
+ 
+     // 最初のオブジェクトの、各セクションのRVA。
+@@ -28,7 +29,7 @@ protected:
+         return result;
+     }
+ 
+-    std::vector&lt;ObjectFile&gt; objects;
++    ObjectList objects;
+     Diagnostics diagnostics;
+ };
+ </pre>
+
+<p class="file">tests/undefined_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/undefined_test.cpp">
+@@ -26,10 +26,11 @@ TEST(ReportUndefined, GroupsReferencesBySymbol) {
+ 
+     Diagnostics diagnostics;
+     diagnostics.set_demangler([](const std::string&amp; name) { return name == "x" ? "int x" : name; });
+-    std::vector&lt;ObjectFile&gt; objects;
+-    objects.push_back(parse_object("a.obj", builder.build(), diagnostics).value());
++    ObjectList objects;
++    objects.push_back(
++        std::make_unique&lt;ObjectFile&gt;(parse_object("a.obj", builder.build(), diagnostics).value()));
+     SymbolTable symbols;
+-    symbols.add_object(0, objects[0], diagnostics);
++    symbols.add_object(0, *objects[0], diagnostics);
+     report_undefined(objects, symbols, diagnostics);
+ 
+     ASSERT_EQ(diagnostics.error_count(), 3u);</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -34,6 +34,7 @@
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table_test.cpp" /&gt;
++    &lt;ClCompile Include="synthetic_test.cpp" /&gt;
+     &lt;ClCompile Include="undefined_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 18</pre>
+
+<pre data-log="ch18#link">
+&gt; minilink a.obj b.obj c.obj /ENTRY:entry; .\a.exe
+[exit code: 42]</pre>
+
+<pre data-log="ch18#bss" data-lines="2-2">
+.bss size: 54</pre>
+
+<p><code>.bss</code>は<code>54</code>バイトです。大きいほうの<code>table</code>（<code>50</code>）と、<code>total</code>（<code>4</code>）を足した値になっています。</p>
+
+<p>普通の定義があれば、そちらが使われます。<code>table</code>の最後の要素が7のファイルを渡すと、42 + 7 = 49になりました。</p>
+
+<pre data-log="ch18#real">
+&gt; minilink a.obj b.obj real.obj /ENTRY:entry /OUT:real.exe; .\real.exe
+[exit code: 49]</pre>
+
+<p>絶対シンボルです。</p>
+
+<pre data-log="ch18#absolute">
+&gt; minilink use_absolute.obj absolute.obj /ENTRY:entry; .\use_absolute.exe
+[exit code: 42]</pre>
+
+<p>テストは累計102件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch18#link-exe" data-lines="2-3">
+ 0003:00000000       table                      0000000140003000     &lt;common&gt;
+ 0003:00000050       total                      0000000140003050     &lt;common&gt;</pre>
+
+<p><code>link.exe</code>のマップファイルにも、<code>&lt;common&gt;</code>という名前が出てきました。<code>table</code>が<code>3000</code>、<code>total</code>が<code>3050</code>で、<code>table</code>の大きさは<code>50</code>です。大きいほうに合わせる規則も、同じだと分かります。</p>
+
+<p>Unix系では、仮定義をCOMMONにすると、別々のファイルで偶然同じ名前を付けた変数が、エラーなしに1つにまとまってしまう問題がありました。GCCは10から、既定で普通の定義にする（<code>-fno-common</code>）ようになりました。MSVCは今も、上で見たとおりCOMMONを使います。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>セクション番号が0で値が0以外の外部シンボルは、COMMON。値は大きさ</li>
+<li>普通の定義があれば譲り、COMMON同士なら大きいほうに合わせる</li>
+<li>絶対シンボルは、配置で動かない値を表す</li>
+<li>リンカーが作るデータも「オブジェクト」にすれば、同じ処理で配置と再配置ができる</li>
+</ul>
+
+<ol>
+<li><code>a.c</code>の<code>int total;</code>と、別のCのファイルの<code>double total;</code>をリンクすると、何バイトの場所が用意されますか。エラーになりますか。</li>
+<li><code>b.cpp</code>の<code>extern</code>を外して<code>int total;</code>にすると、結果はどう変わりますか。</li>
+<li>絶対シンボル<code>answer</code>を、<code>mov eax, [answer]</code>のような命令から<code>REL32</code>で参照すると、minilinkは何を報告しますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch18">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Section Number Values」「Storage Class」（IMAGE_SYM_CLASS_EXTERNAL）</li>
+<li><a href="https://gcc.gnu.org/gcc-10/porting_to.html">Porting to GCC 10</a>（GCC）：「Default to -fno-common」</li>
+</ul>
+
+<footer><a href="ch17.html">← 第17章 <code>$</code> とセクションの整列</a> ／ <a href="index.html">目次</a> ／ <a href="ch19.html">第19章 静的ライブラリの中身 →</a></footer>
+</body>
+</html>

@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第27章 main の前と後 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch26.html">← 第26章</a> ／ <a href="index.html">目次</a> ／ <a href="ch28.html">第28章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第27章 <code>main</code> の前と後</h1>
+
+<p>C++のプログラムは、<code>main</code>から始まって<code>main</code>で終わるように見えます。実際には、その前にグローバル変数のコンストラクターが、後にデストラクターが動きます。この章では、それがどう実現されているかを調べ、散らばったセクションを整理します。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch27/order.cpp</p>
+<pre data-src="samples/ch27/order.cpp">
+#include &lt;cstdio&gt;
+#include &lt;cstdlib&gt;
+
+struct Global {
+    Global() { std::puts("constructor"); }
+    ~Global() { std::puts("destructor"); }
+};
+
+Global global;
+
+int main() {
+    std::atexit([] { std::puts("atexit"); });
+    std::puts("main");
+}</pre>
+
+<pre data-log="ch27-before#link" data-lines="1-6">
+&gt; minilink order.obj; .\order.exe
+constructor
+main
+atexit
+destructor
+[exit code: 0]</pre>
+
+<p>動きました。第17章で<code>$</code>の整列を実装したので、CRTの仕組みがそのまま働いています。問題は、できたEXEの中身です。</p>
+
+<pre data-log="ch27-before#sections">
+&gt; (dumpbin /nologo /headers order.exe) -match "^ +\S+ name|Read|Write|Execute"
+               0 [       0] RVA [size] of Thread Storage Directory
+   .text name
+         Execute Read
+  .xdata name
+         Read Only
+  .pdata name
+         Read Only
+  .rdata name
+         Read Only
+    .bss name
+         Read Write
+    .CRT name
+         Read Only
+   .data name
+         Read Write
+         Read Only
+  .gfids name
+         Read Only
+  .00cfg name
+         Read Only
+    .rtc name
+         Read Only
+  .idata name
+         Read Only
+[exit code: 0]</pre>
+
+<p>セクションが11個もあります。<code>link.exe</code>では5個です。途中に<code>/MERGE</code>という指示を無視したという警告も出ていました。セクションは、メモリー上で必ず4KBの倍数の位置から始まるので、小さなセクションがたくさんあると、メモリーが無駄になります。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3><code>main</code>の前に起こること</h3>
+
+<p><code>order.obj</code>には、<code>.CRT$XCU</code>という8バイトのセクションがあります。</p>
+
+<pre data-log="ch27#crt">
+&gt; (minilink --dump order.obj) -match "CRT|dynamic init"
+  17  .CRT$XCU                8      821     8  data read
+  4E  00000000    17    0  static    .CRT$XCU
+relocations of #17 .CRT$XCU: 1
+[exit code: 0]</pre>
+
+<p>中身は、「<code>global</code>のコンストラクターを呼ぶ関数」の番地です。CRTは、<code>.CRT$XCA</code>と<code>.CRT$XCZ</code>に目印の変数を置いています。名前順に並べると、すべての番地がその間に集まります（第17章）。</p>
+
+<figure>
+<svg viewBox="0 0 740 104" role="img" aria-label="mainの前後">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="76" y="31" text-anchor="end">CRTの処理</text>
+  <rect class="box" x="86" y="8" width="143" height="36"/><text x="158" y="31" text-anchor="middle">mainCRTStartup</text>
+  <rect class="box" x="229" y="8" width="169" height="36"/><text x="313" y="31" text-anchor="middle">XCAからXCZまで呼ぶ</text>
+  <rect class="hot" x="398" y="8" width="71" height="36"/><text x="433" y="31" text-anchor="middle">main</text>
+  <rect class="box" x="469" y="8" width="218" height="36"/><text x="578" y="31" text-anchor="middle">atexitの関数を逆順に呼ぶ</text>
+  <rect class="box" x="686" y="8" width="50" height="36"/><text x="711" y="31" text-anchor="middle">終了</text>
+  <text x="76" y="81" text-anchor="end">起こること</text>
+  <rect class="box" x="86" y="58" width="64" height="36"/><text x="118" y="81" text-anchor="middle">準備</text>
+  <rect class="box" x="150" y="58" width="149" height="36"/><text x="224" y="81" text-anchor="middle">constructor</text>
+  <rect class="box" x="299" y="58" width="68" height="36"/><text x="333" y="81" text-anchor="middle">main</text>
+  <rect class="box" x="367" y="58" width="228" height="36"/><text x="481" y="81" text-anchor="middle">atexit、destructor</text>
+  <rect class="box" x="595" y="58" width="33" height="36"/><text x="611" y="81" text-anchor="middle"></text>
+</svg>
+<figcaption>図27-1　mainの前後</figcaption>
+</figure>
+
+<p>デストラクターは、表には入りません。コンストラクターを呼ぶ関数が、最後に<code>atexit</code>でデストラクターを登録します。<code>atexit</code>の関数は、<b>登録と逆の順番</b>で呼ばれます。<code>main</code>の中で登録した関数が先、<code>global</code>のデストラクターが後になるのは、このためです。</p>
+
+<h3>セクションをまとめる</h3>
+
+<p><code>/MERGE:.CRT=.rdata</code>は、「<code>.CRT</code>を<code>.rdata</code>にまとめる」という指示です。CRTのオブジェクトに埋め込まれています。</p>
+
+<p>まとめても、入力セクションの並び順は元の名前で決まります。<code>.CRT$XCA</code>から<code>.CRT$XCZ</code>が隣り合うことは変わりません。</p>
+
+<p><code>link.exe</code>が指示なしに行うまとめ方もあります。マップファイル（第37章）で確かめた範囲で、minilinkも次の4つを既定にします。</p>
+
+<div class="table"><table>
+<tr><th>まとめるセクション</th><th>行き先</th><th>理由</th></tr>
+<tr><td><code>.xdata</code>、<code>.idata</code>、<code>.00cfg</code></td><td><code>.rdata</code></td><td>どれも読み取り専用のデータ</td></tr>
+<tr><td><code>.bss</code></td><td><code>.data</code></td><td>どちらも読み書きできるデータ</td></tr>
+</table></div>
+
+<p><code>.bss</code>には注意が必要です。初期値がないので、ファイルに置く必要がありません（第9章）。<code>.data</code>の前や途中に入ると、ファイルに0を書くことになります。そこで、<b>初期値のないものは、名前によらず後ろに集めます</b>。</p>
+
+<p><code>.gfids</code>は、制御フローガードの表を作るための材料です。minilinkは表を作らないので、出力しません。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/directive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.h">
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include &lt;cstdint&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+ #include &lt;vector&gt;
+@@ -15,6 +16,16 @@ struct AlternateName {
+     std::string substitute;
+ };
+ 
++struct SectionMerge {
++    std::string from;
++    std::string to;
++};
++
++struct SectionAccess {
++    std::string name;
++    std::uint32_t access = 0;  // coff::kSectionRead、Write、Execute の組み合わせ
++};
++
+ // コマンドラインにも、オブジェクトの .drectve セクションにも書ける指示。
+ struct Directives {
+     std::vector&lt;std::string&gt; default_libraries;     // /DEFAULTLIB
+@@ -22,6 +33,8 @@ struct Directives {
+     bool no_default_library = false;                // /NODEFAULTLIB
+     std::vector&lt;AlternateName&gt; alternate_names;     // /ALTERNATENAME:name=substitute
+     std::vector&lt;std::string&gt; includes;              // /INCLUDE
++    std::vector&lt;SectionMerge&gt; merges;               // /MERGE:from=to
++    std::vector&lt;SectionAccess&gt; section_access;      // /SECTION:name,attributes
+ };
+ 
+ // 1つの指示を解釈し、directives に加える。知らない指示なら false を返す。</pre>
+
+<p class="file">src/minilink_core/directive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/directive.cpp">
+@@ -1,11 +1,50 @@
+ #include "minilink_core/directive.h"
+ 
+ #include &lt;format&gt;
++#include &lt;optional&gt;
++#include &lt;utility&gt;
+ 
++#include "minilink_core/coff.h"
+ #include "minilink_core/text.h"
+ 
+ namespace minilink {
+ 
++namespace {
++
++// "a=b" を分ける。どちらかが空なら false。
++bool split_pair(std::string_view value, std::string&amp; first, std::string&amp; second) {
++    const std::size_t equal = value.find('=');
++    if (equal == std::string_view::npos || equal == 0 || equal + 1 == value.size()) return false;
++    first = value.substr(0, equal);
++    second = value.substr(equal + 1);
++    return true;
++}
++
++// "name,RW" を解釈する。
++std::optional&lt;SectionAccess&gt; parse_section(std::string_view value) {
++    const std::size_t comma = value.find(',');
++    if (comma == std::string_view::npos || comma == 0) return std::nullopt;
++    SectionAccess result{.name = std::string(value.substr(0, comma))};
++    for (const char c : value.substr(comma + 1)) {
++        switch (to_upper_ascii(c)) {
++            case 'R':
++                result.access |= coff::kSectionRead;
++                break;
++            case 'W':
++                result.access |= coff::kSectionWrite;
++                break;
++            case 'E':
++                result.access |= coff::kSectionExecute;
++                break;
++            default:
++                return std::nullopt;
++        }
++    }
++    return result.access != 0 ? std::optional(result) : std::nullopt;
++}
++
++}  // namespace
++
+ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp; diagnostics) {
+     const auto [name, value] = split_option(arg);
+     auto require_value = [&amp;](std::string_view what) {
+@@ -14,6 +53,10 @@ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp;
+                           std::format("option '{}' requires {}", arg, what));
+         return false;
+     };
++    auto invalid = [&amp;](std::string_view what) {
++        diagnostics.error(DiagCode::InvalidOptionValue,
++                          std::format("option '{}' requires {}", arg, what));
++    };
+     if (equals_ignore_case(name, "DEFAULTLIB")) {
+         if (require_value("a library name")) {
+             directives.default_libraries.push_back(library_name(value));
+@@ -25,14 +68,27 @@ bool parse_directive(std::string_view arg, Directives&amp; directives, Diagnostics&amp;
+             directives.no_default_libraries.push_back(library_name(value));
+         }
+     } else if (equals_ignore_case(name, "ALTERNATENAME")) {
+-        const std::size_t equal = value.find('=');
+-        if (equal == std::string_view::npos || equal == 0 || equal + 1 == value.size()) {
+-            diagnostics.error(DiagCode::InvalidOptionValue,
+-                              std::format("option '{}' requires name=substitute", arg));
+-            return true;
++        AlternateName alternate;
++        if (split_pair(value, alternate.name, alternate.substitute)) {
++            directives.alternate_names.push_back(std::move(alternate));
++        } else {
++            invalid("name=substitute");
++        }
++    } else if (equals_ignore_case(name, "MERGE")) {
++        SectionMerge merge;
++        if (split_pair(value, merge.from, merge.to)) {
++            directives.merges.push_back(std::move(merge));
++        } else {
++            invalid("from=to");
++        }
++    } else if (equals_ignore_case(name, "SECTION")) {
++        if (auto section = parse_section(value)) {
++            directives.section_access.push_back(std::move(*section));
++        } else {
++            invalid("name,attributes; supported attributes are E, R and W");
+         }
+-        directives.alternate_names.push_back(
+-            {std::string(value.substr(0, equal)), std::string(value.substr(equal + 1))});
++    } else if (equals_ignore_case(name, "GUARDSYM") || equals_ignore_case(name, "THROWINGNEW")) {
++        // CFGの表を作らず、new の最適化もしないので、することがない。
+     } else if (equals_ignore_case(name, "INCLUDE")) {
+         if (require_value("a symbol name")) directives.includes.emplace_back(value);
+     } else {</pre>
+
+<p><code>/SECTION</code>は、出力セクションの保護属性を変える指示です。</p>
+
+<p class="file">src/minilink_core/layout.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.h">
+@@ -2,6 +2,8 @@
+ 
+ #include &lt;cstddef&gt;
+ #include &lt;cstdint&gt;
++#include &lt;functional&gt;
++#include &lt;map&gt;
+ #include &lt;optional&gt;
+ #include &lt;string&gt;
+ #include &lt;string_view&gt;
+@@ -45,7 +47,28 @@ struct Layout {
+ // 名前が prefix で始まる入力セクションを置いた範囲。なければ、どちらも0。
+ pe::DataDirectory find_range(const Layout&amp; layout, std::string_view prefix);
+ 
++// 出力セクションのまとめ方。
++class LayoutRules {
++public:
++    // from を to にまとめる。同じ from が2回あれば、先のほうを使う。
++    void add_merge(const std::string&amp; from, const std::string&amp; to) {
++        merges_.try_emplace(from, to);
++    }
++    // 出力セクション name の保護属性を決める。
++    void set_access(const std::string&amp; name, std::uint32_t access) { access_[name] = access; }
++
++    // 入力セクションの名前から、出力セクションの名前を決める。輪になっていれば空を返す。
++    std::string_view output_name(std::string_view input_name) const;
++    // 指定がなければ default_access を返す。
++    std::uint32_t access(std::string_view output_name, std::uint32_t default_access) const;
++
++private:
++    std::map&lt;std::string, std::string, std::less&lt;&gt;&gt; merges_;
++    std::map&lt;std::string, std::uint32_t, std::less&lt;&gt;&gt; access_;
++};
++
+ // 入力セクションを名前ごとにまとめ、番地を決める。objects は結果より長く残しておく。
+-std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics);
++std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics,
++                                  const LayoutRules&amp; rules = {});
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;format&gt;
+ #include &lt;iterator&gt;
+ #include &lt;string_view&gt;
++#include &lt;utility&gt;
+ 
+ #include "minilink_core/align.h"
+ #include "minilink_core/coff.h"
+@@ -20,28 +21,33 @@ constexpr std::uint32_t kAccessMask =
+ constexpr std::uint32_t kContentMask =
+     coff::kSectionCode | coff::kSectionInitializedData | coff::kSectionUninitializedData;
+ 
++// リンカーが保護機能の表を作るための材料。minilinkは表を作らないので、出力しない。
++bool is_guard_input(std::string_view name) {
++    constexpr std::string_view kNames[] = {".gfids", ".giats", ".gljmp", ".gehcont"};
++    return std::ranges::contains(kNames, name.substr(0, name.find('$')));
++}
++
+ // 実行時に必要なセクションだけを出力する。
+ bool is_needed(const Section&amp; section) {
+     if (!section.live) return false;
+     if (section.characteristics &amp; (coff::kSectionInfo | coff::kSectionRemove)) return false;
+-    if (section.name.starts_with(".debug$")) return false;
++    if (section.name.starts_with(".debug$") || is_guard_input(section.name)) return false;
+     return section.size != 0;
+ }
+ 
+-// ".text$mn" の "$" より前が、出力セクションの名前になる。
+-std::string_view output_name(std::string_view name) {
+-    return name.substr(0, name.find('$'));
+-}
+-
+ // 名前と保護属性が同じ出力セクションを探す。なければ作る。
+-OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp; input) {
+-    const std::string_view name = output_name(input.name);
+-    const std::uint32_t access = input.characteristics &amp; kAccessMask;
++OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, std::string_view name,
++                           std::uint32_t access) {
+     const auto it = std::ranges::find_if(sections, [&amp;](const OutputSection&amp; s) {
+         return s.name == name &amp;&amp; (s.characteristics &amp; kAccessMask) == access;
+     });
+     if (it != sections.end()) return *it;
+-    return sections.emplace_back(OutputSection{.name = std::string(name)});
++    return sections.emplace_back(
++        OutputSection{.name = std::string(name), .characteristics = access});
++}
++
++bool has_contents(const PlacedSection&amp; input) {
++    return !input.section-&gt;data.empty();
+ }
+ 
+ }  // namespace
+@@ -49,11 +55,12 @@ OutputSection&amp; find_or_add(std::vector&lt;OutputSection&gt;&amp; sections, const Section&amp;
+ pe::DataDirectory find_range(const Layout&amp; layout, std::string_view prefix) {
+     for (const OutputSection&amp; output : layout.sections) {
+         // 名前順に並んでいるので、同じ prefix のものは続いている。
+-        const auto [first, last] =
+-            std::ranges::equal_range(output.inputs, prefix, {}, [&amp;](const PlacedSection&amp; input) {
+-                return std::string_view(input.section-&gt;name).substr(0, prefix.size());
+-            });
+-        if (first == last) continue;
++        const auto matches = [&amp;](const PlacedSection&amp; input) {
++            return input.section-&gt;name.starts_with(prefix);
++        };
++        const auto first = std::ranges::find_if(output.inputs, matches);
++        if (first == output.inputs.end()) continue;
++        const auto last = std::find_if_not(first, output.inputs.end(), matches);
+         const PlacedSection&amp; back = *std::prev(last);
+         return {.rva = output.rva + first-&gt;offset,
+                 .size = back.offset + back.section-&gt;size - first-&gt;offset};
+@@ -61,7 +68,26 @@ pe::DataDirectory find_range(const Layout&amp; layout, std::string_view prefix) {
+     return {};
+ }
+ 
+-std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics) {
++std::string_view LayoutRules::output_name(std::string_view input_name) const {
++    // ".text$mn" の "$" より前が名前になる。
++    std::string_view name = input_name.substr(0, input_name.find('$'));
++    // ".a=.b" と ".b=.c" があれば、".a" は ".c" になる。
++    for (std::size_t step = 0; step &lt;= merges_.size(); ++step) {
++        const auto it = merges_.find(name);
++        if (it == merges_.end()) return name;
++        name = it-&gt;second;
++    }
++    return {};
++}
++
++std::uint32_t LayoutRules::access(std::string_view output_name,
++                                  std::uint32_t default_access) const {
++    const auto it = access_.find(output_name);
++    return it != access_.end() ? it-&gt;second : default_access;
++}
++
++std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagnostics,
++                                  const LayoutRules&amp; rules) {
+     // 出力しないセクションの section_number は、0のまま残る。
+     Layout layout;
+     for (const auto&amp; object : objects) {
+@@ -73,8 +99,22 @@ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagno
+         for (std::size_t j = 0; j &lt; objects[i]-&gt;sections.size(); ++j) {
+             const Section&amp; input = objects[i]-&gt;sections[j];
+             if (!is_needed(input)) continue;
+-            OutputSection&amp; output = find_or_add(layout.sections, input);
+-            output.characteristics |= input.characteristics &amp; (kAccessMask | kContentMask);
++            const std::string_view name = rules.output_name(input.name);
++            if (name.empty()) {
++                diagnostics.error(
++                    DiagCode::CircularMerge,
++                    std::format("circular /MERGE options for section '{}'", input.name));
++                return std::nullopt;
++            }
++            const std::uint32_t access = rules.access(name, input.characteristics &amp; kAccessMask);
++            if ((access &amp; coff::kSectionWrite) &amp;&amp; (access &amp; coff::kSectionExecute)) {
++                diagnostics.error(DiagCode::WritableCode,
++                                  std::format("{}: section '{}' is both writable and executable",
++                                              objects[i]-&gt;path, input.name));
++                return std::nullopt;
++            }
++            OutputSection&amp; output = find_or_add(layout.sections, name, access);
++            output.characteristics |= input.characteristics &amp; kContentMask;
+             output.inputs.push_back({.section = &amp;input, .object_index = i, .section_index = j});
+         }
+     }
+@@ -86,11 +126,15 @@ std::optional&lt;Layout&gt; make_layout(const ObjectList&amp; objects, Diagnostics&amp; diagno
+     }
+ 
+     // 名前順に並べる。".CRT$XCA" と ".CRT$XCZ" の間に、".CRT$XCU" が入る。
+-    // 名前が同じものは、見つけた順を保つ。
++    // 名前が同じものは、見つけた順を保つ。初期値のないものは、ファイルに書かずに済むように、
++    // 名前によらず後ろに集める。
+     for (OutputSection&amp; output : layout.sections) {
+         std::ranges::stable_sort(output.inputs, {}, [](const PlacedSection&amp; input) {
+-            return std::string_view(input.section-&gt;name);
++            return std::pair(!has_contents(input), std::string_view(input.section-&gt;name));
+         });
++        if (has_contents(output.inputs.front())) {
++            output.characteristics &amp;= ~coff::kSectionUninitializedData;
++        }
+     }
+ 
+     // 2. 前から順に番地を割り当てる。計算は64ビットで行い、上限を超えたら止める。</pre>
+
+<p>守ることが2つあります。</p>
+
+<ul>
+<li><b>保護属性が違うものは、<code>/MERGE</code>でもまとめない。</b> 名前が同じ、別のセクションになります。まとめると、読み取り専用だったデータが書き込めるようになってしまいます</li>
+<li><b>書き込みも実行もできるセクションは作らない。</b> そのような場所は、攻撃者がコードを書き込んで実行するのに使えます。<code>link.exe</code>は警告だけで許しますが、minilinkはエラーにします。これは本書の判断です</li>
+</ul>
+
+<p>まとめ方の優先順位は、コマンドライン、オブジェクトの中の指示、既定値の順です。</p>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -16,6 +16,7 @@
+ #include "minilink_core/directive.h"
+ #include "minilink_core/file_system.h"
+ #include "minilink_core/import.h"
++#include "minilink_core/layout.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/symbol_table.h"
+ 
+@@ -44,6 +45,9 @@ public:
+     ObjectList&amp; objects() { return objects_; }
+     SymbolTable&amp; symbols() { return symbols_; }
+ 
++    // 出力セクションのまとめ方。コマンドライン、オブジェクト、既定値の順に優先する。
++    LayoutRules layout_rules() const;
++
+ private:
+     struct Library {
+         std::unique_ptr&lt;Archive&gt; archive;
+@@ -77,6 +81,8 @@ private:
+     std::vector&lt;std::string&gt; default_libraries_;  // 指定された順
+     std::size_t opened_default_libraries_ = 0;    // このうち、開き終えた数
+     std::set&lt;std::string&gt; unknown_directives_;    // 警告済みのもの
++    std::vector&lt;SectionMerge&gt; merges_;            // オブジェクトに埋め込まれたもの
++    std::vector&lt;SectionAccess&gt; section_access_;   // 同上
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -32,6 +32,8 @@ void Resolver::require(const std::string&amp; name, const std::string&amp; requester) {
+ 
+ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library) {
+     const ObjectDirectives embedded = read_directives(*object, diagnostics_);
++    merges_.append_range(embedded.directives.merges);
++    section_access_.append_range(embedded.directives.section_access);
+     for (const std::string&amp; arg : embedded.unknown) {
+         std::string name(split_option(arg).name);
+         std::ranges::transform(name, name.begin(), to_upper_ascii);
+@@ -52,6 +54,20 @@ void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_
+     apply_directives(embedded.directives, objects_.back()-&gt;path);
+ }
+ 
++LayoutRules Resolver::layout_rules() const {
++    LayoutRules rules;
++    for (const SectionMerge&amp; m : options_.directives.merges) rules.add_merge(m.from, m.to);
++    for (const SectionMerge&amp; m : merges_) rules.add_merge(m.from, m.to);
++    for (const char* name : {".00cfg", ".idata", ".xdata"}) rules.add_merge(name, ".rdata");
++    rules.add_merge(".bss", ".data");
++
++    for (const SectionAccess&amp; s : section_access_) rules.set_access(s.name, s.access);
++    for (const SectionAccess&amp; s : options_.directives.section_access) {
++        rules.set_access(s.name, s.access);
++    }
++    return rules;
++}
++
+ void Resolver::apply_directives(const Directives&amp; directives, const std::string&amp; source) {
+     for (const AlternateName&amp; alternate : directives.alternate_names) {
+         alternate_names_.try_emplace(alternate.name, alternate.substitute);</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -39,7 +39,7 @@ ImageSection make_image_section(const OutputSection&amp; output) {
+     const std::byte padding{output.characteristics &amp; coff::kSectionCode ? std::uint8_t{0xCC}
+                                                                         : std::uint8_t{0}};
+     for (const PlacedSection&amp; input : output.inputs) {
+-        if (input.section-&gt;data.empty()) continue;  // 初期値のない変数は、ファイルに置かない
++        if (input.section-&gt;data.empty()) break;  // 初期値のない変数は後ろに集まっている
+         result.data.resize(input.offset, padding);
+         result.data.append_range(input.section-&gt;data);
+     }
+@@ -145,7 +145,7 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     report_undefined(objects, symbols, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+ 
+-    const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
++    const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+     if (!layout) return std::nullopt;
+     const auto entry_rva = find_entry(symbols, *layout, entry-&gt;name, diagnostics);
+     if (!entry_rva) return std::nullopt;</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -32,6 +32,8 @@ constexpr const char* kHelp =
+     "  /INCLUDE:symbol   load the library member that defines this symbol\n"
+     "  /ALTERNATENAME:name=substitute\n"
+     "                    use the substitute if the name is not defined\n"
++    "  /MERGE:from=to    put one section into another\n"
++    "  /SECTION:name,ERW set access rights of an output section\n"
+     "  /DUMP             print the contents of object files\n"
+     "  /VERBOSE          show which library members are loaded and why\n"
+     "  /NOLOGO           accepted for compatibility\n"</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -38,6 +38,8 @@ enum class DiagCode {
+     UnsupportedRelocation = 3007,
+     DuplicateSymbol = 3008,
+     ComdatMismatch = 3009,
++    WritableCode = 3010,
++    CircularMerge = 3011,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/layout_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/layout_test.cpp">
+@@ -145,6 +145,56 @@ TEST_F(LayoutTest, RejectsTooManySections) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::TooManySections);
+ }
+ 
++TEST_F(LayoutTest, MergesFollowChain) {
++    ObjBuilder a;
++    a.add_section(".x$b", kRData | kAlign1, "x");
++    a.add_section(".z", kRData | kAlign1, "z");
++    a.add_section(".y", kRData | kAlign1, "y");
++    a.add_section(".w", kData | kAlign1, "w");
++    add(a);
++    LayoutRules rules;
++    rules.add_merge(".x", ".y");
++    rules.add_merge(".x", ".ignored");
++    rules.add_merge(".y", ".z");
++    rules.add_merge(".w", ".z");  // 保護属性が違うので、まとめない
++    const Layout layout = make_layout(objects, diagnostics, rules).value();
++    ASSERT_EQ(layout.sections.size(), 2u);
++    EXPECT_EQ(layout.sections[0].name, ".z");
++    EXPECT_EQ(rvas(layout), (std::vector&lt;std::uint32_t&gt;{0x1000, 0x1002, 0x1001, 0x2000}));
++
++    rules.add_merge(".z", ".x");
++    EXPECT_FALSE(make_layout(objects, diagnostics, rules).has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::CircularMerge);
++}
++
++TEST_F(LayoutTest, PutsUninitializedDataLast) {
++    ObjBuilder a;
++    a.add_bss(".bss", 16);
++    a.add_section(".data", kData | kAlign1, "abcd");
++    add(a);
++    LayoutRules rules;
++    rules.add_merge(".bss", ".data");
++    const Layout layout = make_layout(objects, diagnostics, rules).value();
++    ASSERT_EQ(layout.sections.size(), 1u);
++    EXPECT_EQ(layout.sections[0].characteristics, kData);
++    EXPECT_EQ(layout.placements[0][1].offset, 0u);
++    EXPECT_GE(layout.placements[0][0].offset, 4u);
++}
++
++TEST_F(LayoutTest, ChangesAccessButRejectsWritableCode) {
++    ObjBuilder a;
++    a.add_section(".text$mn", kText | kAlign1, "\xC3");
++    a.add_section(".data", kData | kAlign1, "abcd");
++    add(a);
++    LayoutRules rules;
++    rules.set_access(".data", coff::kSectionRead);
++    EXPECT_EQ(make_layout(objects, diagnostics, rules)-&gt;sections[1].characteristics, kRData);
++    rules.set_access(".text", coff::kSectionExecute | coff::kSectionWrite);
++    EXPECT_FALSE(make_layout(objects, diagnostics, rules).has_value());
++    ASSERT_EQ(diagnostics.error_count(), 1u);
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::WritableCode);
++}
++
+ TEST_F(LayoutTest, FindsRangeByPrefix) {
+     ObjBuilder a;
+     for (const char* name : {".x$2", ".x$1$b", ".x$3", ".x$1$a", ".x$1"}) {</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -56,14 +56,13 @@ TEST_F(LinkerTest, FillsGapsAndOmitsUninitializedData) {
+     builder.add_symbol("entry", 0, text, coff::kClassExternal);
+     const auto image = link();
+     ASSERT_TRUE(image.has_value());
+-    ASSERT_EQ(image-&gt;sections.size(), 3u);
++    ASSERT_EQ(image-&gt;sections.size(), 2u);
+     constexpr std::byte kInt3{0xCC};
+     EXPECT_EQ(image-&gt;sections[0].data,
+               (std::vector{std::byte{0xC3}, kInt3, kInt3, kInt3, std::byte{0xC3}}));
+     EXPECT_EQ(image-&gt;sections[1].data, (std::vector{std::byte{'a'}, std::byte{0}, std::byte{0},
+                                                     std::byte{0}, std::byte{'b'}}));
+-    EXPECT_TRUE(image-&gt;sections[2].data.empty());
+-    EXPECT_EQ(image-&gt;sections[2].virtual_size, 0x3000u);
++    EXPECT_EQ(image-&gt;sections[1].virtual_size, 0x3010u);  // .bss は16の倍数の位置から始まる
+ }
+ 
+ TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+@@ -150,10 +149,10 @@ TEST_F(LinkerTest, AllocatesCommonAndUsesAbsoluteValue) {
+     builder.add_relocation(data, 8, absolute, coff::kRelAddr64);
+     const auto image = link();
+     ASSERT_TRUE(image.has_value());
+-    ASSERT_EQ(image-&gt;sections.size(), 3u);
+-    EXPECT_EQ(image-&gt;sections[2].name, ".bss");
+-    EXPECT_EQ(image-&gt;sections[2].virtual_size, 100u);
+-    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 0x140003000u);
++    ASSERT_EQ(image-&gt;sections.size(), 2u);
++    EXPECT_EQ(image-&gt;sections[1].data.size(), 16u);
++    EXPECT_EQ(image-&gt;sections[1].virtual_size, 0x20u + 100);  // 32の倍数の位置に100バイト
++    EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 0), 0x140002020u);
+     EXPECT_EQ(load_le&lt;std::uint64_t&gt;(image-&gt;sections[1].data, 8), 42u);
+ }
+ </pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -5,6 +5,7 @@
+ #include &lt;initializer_list&gt;
+ 
+ #include "memory_file_system.h"
++#include "minilink_core/coff.h"
+ #include "minilink_core/text.h"
+ 
+ namespace minilink {
+@@ -67,6 +68,16 @@ TEST_F(CommandLineTest, AcceptsAlternateNameAndInclude) {
+     EXPECT_EQ(diagnostics.error_count(), 4u);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsMergeAndSection) {
++    const Directives d = parse({"a.obj", "/MERGE:.a=.b", "/section:.c,rw"}).directives;
++    ASSERT_EQ(d.merges.size(), 1u);
++    EXPECT_EQ(d.merges[0].to, ".b");
++    ASSERT_EQ(d.section_access.size(), 1u);
++    EXPECT_EQ(d.section_access[0].access, coff::kSectionRead | coff::kSectionWrite);
++    parse({"a.obj", "/MERGE:.a", "/SECTION:.c", "/SECTION:.c,", "/SECTION:.c,RX"});
++    EXPECT_EQ(diagnostics.error_count(), 4u);
++}
++
+ TEST_F(CommandLineTest, RejectsBadEntryAndSubsystem) {
+     parse({"a.obj", "/ENTRY:", "/SUBSYSTEM:NATIVE", "/SUBSYSTEM"});
+     EXPECT_EQ(codes(), (std::vector{DiagCode::MissingOptionValue, DiagCode::InvalidOptionValue,</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 27</pre>
+
+<pre data-log="ch27#link">
+&gt; minilink order.obj; .\order.exe
+constructor
+main
+atexit
+destructor
+[exit code: 0]</pre>
+
+<p><code>/MERGE</code>の警告が消えました。セクションは4つに減っています。</p>
+
+<pre data-log="ch27#sections">
+&gt; Show-Sections order.exe
+.text        1636 Execute Read
+.rdata        D24 Read Only
+.pdata        240 Read Only
+.data         130 Read Write
+[exit code: 0]</pre>
+
+<p><code>link.exe</code>と比べます。</p>
+
+<pre data-log="ch27#sections-ms">
+&gt; link /nologo order.obj /OUT:ms.exe; Show-Sections ms.exe
+.text         DC6 Execute Read
+.rdata        CD8 Read Only
+.data         130 Read Write
+.pdata        18C Read Only
+.reloc         30 Read Only
+[exit code: 0]</pre>
+
+<p><code>.reloc</code>を除いて、同じ名前がそろいました。<code>.reloc</code>は第31章で作ります。</p>
+
+<p><code>/MT</code>でも同じです。</p>
+
+<pre data-log="ch27#static">
+&gt; minilink mt.obj /OUT:mt.exe 2&gt;$null; .\mt.exe; Show-Sections mt.exe
+constructor
+main
+atexit
+destructor
+.text       6BBE6 Execute Read
+.rdata      135AC Read Only
+.pdata       52F8 Read Only
+.data        1FAC Read Write
+[exit code: 0]</pre>
+
+<p>書き込みと実行の両方を許そうとすると、拒否します。</p>
+
+<pre data-log="ch27#writable-code">
+&gt; minilink order.obj /SECTION:.text,ERW
+minilink: warning ML2007: order.obj: ignored unsupported directive '/FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0'
+minilink: warning ML2007: MSVCRT.lib(initializers.obj): ignored unsupported directive '/disallowlib:msvcrtd.lib'
+minilink: error ML3010: order.obj: section '.text$mn' is both writable and executable
+[exit code: 1]</pre>
+
+<p>テストは累計133件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch27#size">
+&gt; Get-ChildItem order.exe, ms.exe, mt.exe | ForEach-Object { "$($_.Name) $($_.Length)" }
+order.exe 11776
+ms.exe 9728
+mt.exe 546816
+[exit code: 0]</pre>
+
+<p>ファイルの大きさは、<code>order.exe</code>が11,776バイト、<code>link.exe</code>が9,728バイトです。残りの差は、主に使わないコードによるものです。</p>
+
+<p>ここまでで、<code>.drectve</code>の指示は次のように扱うことになりました。</p>
+
+<div class="table"><table>
+<tr><th>指示</th><th>扱い</th></tr>
+<tr><td><code>/DEFAULTLIB</code>、<code>/INCLUDE</code>、<code>/ALTERNATENAME</code>、<code>/MERGE</code>、<code>/SECTION</code></td><td>実行する</td></tr>
+<tr><td><code>/GUARDSYM</code>、<code>/THROWINGNEW</code></td><td>対応しない機能なので、黙って読み飛ばす</td></tr>
+<tr><td><code>/FAILIFMISMATCH</code>、<code>/DISALLOWLIB</code></td><td>第30章で対応する</td></tr>
+<tr><td><code>/EXPORT</code></td><td>第32章で対応する</td></tr>
+<tr><td>それ以外</td><td>警告を出して無視する</td></tr>
+</table></div>
+
+<p>読み飛ばすのは、「無視しても正しく動く」と確かめたものだけです。知らない指示は、必ず警告します。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>グローバル変数のコンストラクターは、<code>.CRT$XCU</code>の表から<code>main</code>の前に呼ばれる</li>
+<li><code>/MERGE</code>は出力セクションをまとめる。入力の並び順は変わらない</li>
+<li>書き込みも実行もできるセクションは作らない</li>
+</ul>
+
+<ol>
+<li><code>order.cpp</code>の<code>atexit</code>を、<code>Global</code>のコンストラクターの中に移すと、表示の順番はどうなりますか。</li>
+<li><code>.pdata</code>を<code>.rdata</code>にまとめても、プログラムは動くでしょうか。</li>
+<li><code>.data</code>の初期値が<code>100</code>バイト、<code>.bss</code>が<code>5000</code>バイトのとき、ファイル上とメモリー上の大きさはそれぞれいくつですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch27">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-initialization">CRT initialization</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/merge-combine-sections">/MERGE</a>、<a href="https://learn.microsoft.com/en-us/cpp/build/reference/section-specify-section-attributes">/SECTION</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch26.html">← 第26章 弱い外部シンボルと静的CRT</a> ／ <a href="index.html">目次</a> ／ <a href="ch28.html">第28章 TLS：スレッドごとの変数 →</a></footer>
+</body>
+</html>

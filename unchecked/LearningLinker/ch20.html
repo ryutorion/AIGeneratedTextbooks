@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第20章 必要なメンバーだけを取り込む - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch19.html">← 第19章</a> ／ <a href="index.html">目次</a> ／ <a href="ch21.html">第21章 →</a></nav>
+<p class="part">第5部 ライブラリとDLLの利用</p>
+<h1>第20章 必要なメンバーだけを取り込む</h1>
+
+<p>前章で、ライブラリの索引を読めるようになりました。この章では、索引を使って<b>必要なメンバーだけ</b>を取り込みます。</p>
+
+<p>ライブラリを使うと、リンカーの動きは急に複雑になります。どのメンバーを取り込むかによって、プログラムの動作まで変わるからです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch20/main.cpp</p>
+<pre data-src="samples/ch20/main.cpp">
+int a();
+int b();
+
+extern "C" int entry() {
+    return a() + b();
+}</pre>
+
+<p><code>a</code>、<code>b</code>、<code>c</code>の定義は、2つのライブラリに分かれています。注意してほしいのは、<b><code>c</code>が両方にある</b>ことです。</p>
+
+<div class="table"><table>
+<tr><th>ライブラリ</th><th>メンバー</th><th>中身</th></tr>
+<tr><td><code>L1.lib</code></td><td><code>a.obj</code></td><td><code>a()</code>は1を返す</td></tr>
+<tr><td></td><td><code>c1.obj</code></td><td><code>c()</code>は<b>100</b>を返す</td></tr>
+<tr><td><code>L2.lib</code></td><td><code>b.obj</code></td><td><code>b()</code>は<code>c()</code>を呼ぶ</td></tr>
+<tr><td></td><td><code>c2.obj</code></td><td><code>c()</code>は<b>6</b>を返す</td></tr>
+</table></div>
+
+<p>答えは1 + 100 = 101か、1 + 6 = 7のどちらかになります。</p>
+
+<pre data-log="ch20-before#link">
+&gt; minilink main.obj L1.lib L2.lib /ENTRY:entry
+minilink: error ML9001: linking with libraries is not implemented yet
+[exit code: 1]</pre>
+
+<h2>2. 仕組み</h2>
+
+<h3>未定義シンボルから始める</h3>
+
+<p>コマンドラインに書いたオブジェクトは、すべてEXEに入ります。ライブラリのメンバーは違います。<b>未定義のシンボルを定義しているメンバーだけ</b>が取り込まれます。</p>
+
+<p>取り込んだメンバーにも、未定義のシンボルがあるかもしれません。そこで、見つけた未定義を待ち行列に入れ、なくなるまで繰り返します。</p>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="取り込みは連鎖する">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="62" y="31" text-anchor="end">待ち行列</text>
+  <rect class="box" x="72" y="8" width="34" height="36"/><text x="89" y="31" text-anchor="middle">a</text>
+  <rect class="hot" x="106" y="8" width="57" height="36"/><text x="134" y="31" text-anchor="middle">b</text>
+  <rect class="hot" x="162" y="8" width="57" height="36"/><text x="191" y="31" text-anchor="middle">c</text>
+  <text x="62" y="115" text-anchor="end">取り込む</text>
+  <rect class="box" x="72" y="92" width="172" height="36"/><text x="158" y="115" text-anchor="middle">L1.lib(a.obj)</text>
+  <rect class="hot" x="244" y="92" width="195" height="36"/><text x="342" y="115" text-anchor="middle">L2.lib(b.obj)</text>
+  <rect class="hot" x="439" y="92" width="207" height="36"/><text x="543" y="115" text-anchor="middle">L2.lib(c2.obj)</text>
+  <path class="arrow" marker-end="url(#a1)" d="M89 44L158 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M134 44L342 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M342 92L191 47"/>
+  <text class="sub" x="274" y="74">b が c を参照</text>
+  <path class="arrow" marker-end="url(#a1)" d="M191 44L543 89"/>
+</svg>
+<figcaption>図20-1　取り込みは連鎖する</figcaption>
+</figure>
+
+<h3>どのライブラリから探すか</h3>
+
+<p><code>c</code>は両方のライブラリにあります。Microsoftの文書「LINK Input Files」によると、ライブラリはコマンドラインの順に探します。ただし、次の例外があります。</p>
+
+<p>ライブラリから取り込んだオブジェクトの未定義シンボルは、</p>
+
+<ol>
+<li><b>まず、そのライブラリ自身</b>で探す</li>
+<li>次に、コマンドラインでそれより後ろのライブラリで探す</li>
+<li>最後に、コマンドラインの先頭のライブラリに戻る</li>
+</ol>
+
+<p><code>c</code>を参照しているのは<code>L2.lib</code>の<code>b.obj</code>なので、<code>L2.lib</code>から探し始めます。見つかるのは<code>c2.obj</code>、つまり答えは7です。</p>
+
+<p>Unix系の古典的なリンカー（GNU ldなど）は、これとは違います。ライブラリを左から右へ1回ずつ見るだけで、後戻りしません。そのため、互いに参照し合うライブラリでは、同じ名前を2回書くなどの工夫が必要です。</p>
+
+<h2>3. 実装</h2>
+
+<p>入力を集める役割を、新しいクラスに分けます。</p>
+
+<p class="file">src/minilink_core/resolver.h</p>
+<pre data-src="src/minilink_core/resolver.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;deque&gt;
+#include &lt;memory&gt;
+#include &lt;optional&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/archive.h"
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// 入力を集め、未定義のシンボルがなくなるまで、ライブラリからメンバーを取り込む。
+class Resolver {
+public:
+    explicit Resolver(Diagnostics&amp; diagnostics) : diagnostics_(diagnostics) {}
+
+    // コマンドラインに書かれた順に加える。
+    void add_object(std::unique_ptr&lt;ObjectFile&gt; object);
+    void add_archive(Archive archive);
+
+    // 必要なメンバーを取り込む。新しく取り込んだメンバーが必要とするものも、続けて探す。
+    void load_members();
+
+    ObjectList&amp; objects() { return objects_; }
+    SymbolTable&amp; symbols() { return symbols_; }
+
+private:
+    struct Library {
+        std::unique_ptr&lt;Archive&gt; archive;
+        std::vector&lt;bool&gt; loaded;  // メンバーごとの、取り込み済みの印
+    };
+    // まだ定義が見つかっていない参照。
+    struct Reference {
+        const Symbol* symbol;
+        const ObjectFile* object;
+        std::size_t first_library;  // 最初に探すライブラリの番号
+    };
+
+    void add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library);
+    void load(const Reference&amp; reference);
+
+    Diagnostics&amp; diagnostics_;
+    ObjectList objects_;
+    std::vector&lt;Library&gt; libraries_;
+    SymbolTable symbols_;
+    std::deque&lt;Reference&gt; pending_;  // 見つけた順に処理する
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/resolver.cpp</p>
+<pre data-src="src/minilink_core/resolver.cpp">
+#include "minilink_core/resolver.h"
+
+#include &lt;format&gt;
+#include &lt;ranges&gt;
+#include &lt;string&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+
+void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object) {
+    add_object(std::move(object), 0);
+}
+
+void Resolver::add_archive(Archive archive) {
+    const std::size_t count = archive.members.size();
+    libraries_.push_back({std::make_unique&lt;Archive&gt;(std::move(archive)), std::vector&lt;bool&gt;(count)});
+}
+
+void Resolver::add_object(std::unique_ptr&lt;ObjectFile&gt; object, std::size_t first_library) {
+    symbols_.add_object(objects_.size(), *object, diagnostics_);
+    for (const Symbol&amp; symbol : object-&gt;symbols) {
+        if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number == 0 &amp;&amp;
+            symbol.value == 0) {
+            pending_.push_back({&amp;symbol, object.get(), first_library});
+        }
+    }
+    objects_.push_back(std::move(object));
+}
+
+void Resolver::load_members() {
+    while (!pending_.empty()) {
+        const Reference reference = pending_.front();
+        pending_.pop_front();
+        if (!symbols_.find(reference.symbol-&gt;name)) load(reference);
+    }
+}
+
+void Resolver::load(const Reference&amp; reference) {
+    // 参照元のライブラリから始めて、後ろへ進み、最後まで来たら先頭に戻る。
+    for (std::size_t i = 0; i &lt; libraries_.size(); ++i) {
+        const std::size_t number = (reference.first_library + i) % libraries_.size();
+        Library&amp; library = libraries_[number];
+        const ArchiveSymbol* found = library.archive-&gt;find(reference.symbol-&gt;name);
+        if (!found || library.loaded[found-&gt;member_index]) continue;
+        library.loaded[found-&gt;member_index] = true;
+
+        const ArchiveMember&amp; member = library.archive-&gt;members[found-&gt;member_index];
+        const std::string path = std::format("{}({})", library.archive-&gt;path, member.name);
+        diagnostics_.verbose([&amp;] {
+            return std::format("loaded {}\n    for {}\n    referenced by {}", path,
+                               diagnostics_.display_name(reference.symbol-&gt;name),
+                               reference.object-&gt;path);
+        });
+        auto object =
+            parse_object(path, member.data | std::ranges::to&lt;std::vector&gt;(), diagnostics_);
+        if (object) add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)), number);
+        return;
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>「参照元のライブラリから始めて、一周する」は、割り算の余りで書けます。コマンドラインのオブジェクトは、0番から始めます。</p>
+
+<p>同じメンバーを2回取り込まないように、印を付けておきます。<code>a</code>と<code>b</code>が互いに参照し合っていても、取り込みは1回ずつで終わります。</p>
+
+<p><code>member.data | std::ranges::to&lt;std::vector&gt;()</code>は、C++23で加わった、範囲からコンテナーを作る書き方です。メンバーの中身を複製しています。これは無駄な複製なので、第39章で計測してから見直します。</p>
+
+<p class="file">src/minilink_core/archive.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/archive.h">
+@@ -30,12 +30,15 @@ struct Archive {
+     std::string path;
+     std::vector&lt;std::byte&gt; bytes;
+     std::vector&lt;ArchiveMember&gt; members;  // 索引などの特別なメンバーを除く。offset の小さい順
+-    std::vector&lt;ArchiveSymbol&gt; symbols;
++    std::vector&lt;ArchiveSymbol&gt; symbols;  // 名前の順
+ 
+     Archive() = default;
+     // data と name は bytes の中を指すので、複製を禁止する。
+     Archive(Archive&amp;&amp;) = default;
+     Archive&amp; operator=(Archive&amp;&amp;) = default;
++
++    // 索引から探す。なければ nullptr。
++    const ArchiveSymbol* find(std::string_view name) const;
+ };
+ 
+ // 形式に誤りがあれば diagnostics に加え、値を返さない。</pre>
+
+<p class="file">src/minilink_core/archive.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/archive.cpp">
+@@ -55,8 +55,11 @@ public:
+             offset = *next;
+         }
+         // 第2リンカーメンバーがあれば、そちらを使う。
+-        return second_index_ ? parse_second_index(*second_index_)
+-                             : !first_index_ || parse_first_index(*first_index_);
++        const bool ok = second_index_ ? parse_second_index(*second_index_)
++                                      : !first_index_ || parse_first_index(*first_index_);
++        // ファイルが約束どおりに並んでいるとは限らないので、自分で並べ直す。
++        std::ranges::stable_sort(archive_.symbols, {}, &amp;ArchiveSymbol::name);
++        return ok;
+     }
+ 
+ private:
+@@ -188,6 +191,11 @@ private:
+ 
+ }  // namespace
+ 
++const ArchiveSymbol* Archive::find(std::string_view name) const {
++    const auto it = std::ranges::lower_bound(symbols, name, {}, &amp;ArchiveSymbol::name);
++    return it != symbols.end() &amp;&amp; it-&gt;name == name ? &amp;*it : nullptr;
++}
++
+ std::optional&lt;Archive&gt; parse_archive(std::string path, std::vector&lt;std::byte&gt; bytes,
+                                      Diagnostics&amp; diagnostics) {
+     Archive archive;</pre>
+
+<p>索引は名前で二分探索します。第2リンカーメンバーは辞書順のはずですが、ファイルを信用せず、自分で並べ直しています。</p>
+
+<h3>何を取り込んだかを見せる</h3>
+
+<p>どのメンバーが、何のために取り込まれたのかを知る手段がないと、不具合を調べられません。<code>/VERBOSE</code>を加えます。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -63,6 +63,13 @@ public:
+     void error(DiagCode code, std::string message);
+     void warning(DiagCode code, std::string message);
+ 
++    // /VERBOSE が指定されているときだけ、make_text を呼んで記録する。
++    void set_verbose(bool verbose) { verbose_ = verbose; }
++    void verbose(const std::function&lt;std::string()&gt;&amp; make_text) {
++        if (verbose_) verbose_text_ += make_text() + '\n';
++    }
++    const std::string&amp; verbose_text() const { return verbose_text_; }
++
+     bool has_errors() const { return error_count_ != 0; }
+     std::size_t error_count() const { return error_count_; }
+     std::span&lt;const Diagnostic&gt; items() const { return items_; }
+@@ -71,6 +78,8 @@ private:
+     std::vector&lt;Diagnostic&gt; items_;
+     std::size_t error_count_ = 0;
+     Demangler demangler_;
++    bool verbose_ = false;
++    std::string verbose_text_;
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p><code>verbose</code>は、文字列ではなく「文字列を作る関数」を受け取ります。<code>/VERBOSE</code>がないときは、文字列を作る手間がかかりません。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -17,6 +17,7 @@ struct Options {
+     std::string output;               // /OUT。指定がなければ、最初の入力の名前から決める
+     std::string entry;                // /ENTRY。指定がなければ、サブシステムから決める
+     std::uint16_t subsystem = pe::kSubsystemConsole;  // /SUBSYSTEM
++    bool verbose = false;                             // /VERBOSE
+     bool show_help = false;                           // /HELP または /?
+     bool dump = false;                                // /DUMP または --dump
+ };</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -74,6 +74,8 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         parse_subsystem(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(body, "NOLOGO")) {
+         // minilinkは著作権表示を出さないので、受け付けるだけでよい。
++    } else if (equals_ignore_case(body, "VERBOSE")) {
++        options.verbose = true;
+     } else if (equals_ignore_case(body, "HELP") || body == "?") {
+         options.show_help = true;
+     } else if (equals_ignore_case(body, "DUMP")) {</pre>
+
+<p class="file">src/minilink_core/linker.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.h">
+@@ -5,13 +5,13 @@
+ #include "minilink_core/command_line.h"
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/image.h"
+-#include "minilink_core/object_file.h"
++#include "minilink_core/resolver.h"
+ 
+ namespace minilink {
+ 
+-// オブジェクトをつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
+-// 不要なセクションの live を false に変え、リンカーが作るオブジェクトを objects に加える。
+-std::optional&lt;Image&gt; link_objects(ObjectList&amp; objects, const Options&amp; options,
++// 集めた入力をつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
++// 不要なセクションの live を false に変え、リンカーが作るオブジェクトを入力に加える。
++std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -133,18 +133,13 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+ 
+ }  // namespace
+ 
+-std::optional&lt;Image&gt; link_objects(ObjectList&amp; objects, const Options&amp; options,
++std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
+-    // 先にすべての定義を集める。参照は、後のオブジェクトの定義を指すこともある。
+-    SymbolTable symbols;
+-    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
+-        symbols.add_object(i, *objects[i], diagnostics);
+-    }
++    resolver.load_members();
++    const ObjectList&amp; objects = resolver.objects();
++    const SymbolTable&amp; symbols = resolver.symbols();
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+-    if (auto commons = allocate_commons(symbols)) {
+-        objects.push_back(std::move(commons));
+-        symbols.add_object(objects.size() - 1, *objects.back(), diagnostics);
+-    }
++    if (auto commons = allocate_commons(symbols)) resolver.add_object(std::move(commons));
+     report_undefined(objects, symbols, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+ </pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -14,6 +14,7 @@
+ #include "minilink_core/file_kind.h"
+ #include "minilink_core/linker.h"
+ #include "minilink_core/object_file.h"
++#include "minilink_core/resolver.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -24,21 +25,18 @@ constexpr const char* kHelp =
+     "  /ENTRY:function   where execution starts\n"
+     "  /SUBSYSTEM:name   CONSOLE (default) or WINDOWS\n"
+     "  /DUMP             print the contents of object files\n"
++    "  /VERBOSE          show which library members are loaded and why\n"
+     "  /NOLOGO           accepted for compatibility\n"
+     "  /HELP, /?         show this help\n";
+ 
+-struct Inputs {
+-    ObjectList objects;
+-    std::vector&lt;Archive&gt; archives;
+-    std::string dump;  // /DUMP で表示する内容。入力の順に並べる
+-};
+-
+-// 入力をすべて読んで解析する。誤りがあった入力は、報告して飛ばす。
+-Inputs load_inputs(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagnostics) {
+-    Inputs inputs;
++// 入力をすべて読んで解析し、resolver に渡す。誤りがあった入力は、報告して飛ばす。
++// /DUMP が指定されていれば、表示する内容を入力の順に並べて返す。
++std::string load_inputs(const Options&amp; options, FileSystem&amp; files, Resolver&amp; resolver,
++                        Diagnostics&amp; diagnostics) {
++    std::string dump;
+     auto add_dump = [&amp;](const std::string&amp; text) {
+-        if (!inputs.dump.empty()) inputs.dump += '\n';
+-        inputs.dump += text;
++        if (!dump.empty()) dump += '\n';
++        dump += text;
+     };
+     for (const std::string&amp; path : options.inputs) {
+         auto bytes = files.read(path);
+@@ -50,14 +48,17 @@ Inputs load_inputs(const Options&amp; options, FileSystem&amp; files, Diagnostics&amp; diagn
+         if (identify_file(*bytes) == FileKind::Archive) {
+             if (auto archive = parse_archive(path, std::move(*bytes), diagnostics)) {
+                 if (options.dump) add_dump(dump_archive(*archive));
+-                inputs.archives.push_back(std::move(*archive));
++                resolver.add_archive(std::move(*archive));
+             }
+         } else if (auto object = parse_object(path, std::move(*bytes), diagnostics)) {
+-            if (options.dump) add_dump(dump_object(*object));
+-            inputs.objects.push_back(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
++            if (options.dump) {
++                add_dump(dump_object(*object));
++            } else {
++                resolver.add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
++            }
+         }
+     }
+-    return inputs;
++    return dump;
+ }
+ 
+ RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+@@ -76,23 +77,21 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler de
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+-    Inputs inputs = load_inputs(options, files, diagnostics);
+-    if (options.dump) return finish(std::move(inputs.dump), diagnostics);
++    diagnostics.set_verbose(options.verbose);
++    Resolver resolver(diagnostics);
++    std::string dump = load_inputs(options, files, resolver, diagnostics);
++    if (options.dump) return finish(std::move(dump), diagnostics);
+ 
+-    if (!inputs.archives.empty()) {
+-        diagnostics.error(DiagCode::NotImplemented,
+-                          "linking with libraries is not implemented yet");
+-    }
+     if (diagnostics.has_errors()) return finish("", diagnostics);
+-    const std::optional&lt;Image&gt; image = link_objects(inputs.objects, options, diagnostics);
+-    if (!image) return finish("", diagnostics);
++    const std::optional&lt;Image&gt; image = link_objects(resolver, options, diagnostics);
++    if (!image) return finish(diagnostics.verbose_text(), diagnostics);
+ 
+     if (const auto written = files.write(options.output, write_image(*image)); !written) {
+         diagnostics.error(
+             DiagCode::CannotWriteFile,
+             std::format("cannot write '{}': {}", options.output, describe(written.error())));
+     }
+-    return finish("", diagnostics);
++    return finish(diagnostics.verbose_text(), diagnostics);
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -50,6 +50,8 @@
+     &lt;ClInclude Include="pe.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;
++    &lt;ClCompile Include="resolver.cpp" /&gt;
++    &lt;ClInclude Include="resolver.h" /&gt;
+     &lt;ClCompile Include="symbol_table.cpp" /&gt;
+     &lt;ClInclude Include="symbol_table.h" /&gt;
+     &lt;ClCompile Include="synthetic.cpp" /&gt;</pre>
+
+<p><b>省いたもの</b>：ここで探すのは、コマンドラインに書いたライブラリだけです。オブジェクトに埋め込まれた「既定のライブラリ」は、第23章で扱います。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/resolver_test.cpp</p>
+<pre data-src="tests/resolver_test.cpp">
+#include "minilink_core/resolver.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+
+#include "archive_builder.h"
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+// defined を定義し、undefined を参照するオブジェクト。
+std::vector&lt;std::byte&gt; object(const std::vector&lt;std::string&gt;&amp; defined,
+                              const std::vector&lt;std::string&gt;&amp; undefined) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
+    for (const auto&amp; name : defined) builder.add_symbol(name, 0, text, coff::kClassExternal);
+    for (const auto&amp; name : undefined) builder.add_symbol(name, 0, 0, coff::kClassExternal);
+    return builder.build();
+}
+
+class ResolverTest : public testing::Test {
+protected:
+    void add_object(const std::vector&lt;std::string&gt;&amp; undefined) {
+        resolver.add_object(std::make_unique&lt;ObjectFile&gt;(
+            parse_object("main.obj", object({}, undefined), diagnostics).value()));
+    }
+
+    struct Member {
+        std::string name;
+        std::vector&lt;std::string&gt; defined;
+        std::vector&lt;std::string&gt; undefined;
+    };
+    void add_library(const std::string&amp; path, const std::vector&lt;Member&gt;&amp; members) {
+        ArchiveBuilder builder;
+        for (const Member&amp; m : members)
+            builder.add(m.name, object(m.defined, m.undefined), m.defined);
+        const std::string text = builder.build();
+        std::vector&lt;std::byte&gt; bytes(text.size());
+        std::ranges::transform(text, bytes.begin(),
+                               [](char c) { return static_cast&lt;std::byte&gt;(c); });
+        resolver.add_archive(parse_archive(path, std::move(bytes), diagnostics).value());
+    }
+
+    // main.obj より後に取り込まれたオブジェクトの名前。
+    std::vector&lt;std::string&gt; loaded() {
+        resolver.load_members();
+        std::vector&lt;std::string&gt; names;
+        for (const auto&amp; o : resolver.objects()) names.push_back(o-&gt;path);
+        names.erase(names.begin());
+        return names;
+    }
+
+    Diagnostics diagnostics;
+    Resolver resolver{diagnostics};
+};
+
+using Names = std::vector&lt;std::string&gt;;
+
+TEST_F(ResolverTest, LoadsOnlyNeededMembers) {
+    add_library("L.lib", {{"unused", {"x"}, {}}, {"a", {"a"}, {"b"}}, {"b", {"b"}, {}}});
+    add_object({"a", "missing"});
+    EXPECT_EQ(loaded(), (Names{"L.lib(a)", "L.lib(b)"}));
+}
+
+TEST_F(ResolverTest, SearchesReferringLibraryFirst) {
+    add_library("L1.lib", {{"a", {"a"}, {}}, {"c1", {"c"}, {}}});
+    add_library("L2.lib", {{"b", {"b"}, {"c", "d"}}, {"c2", {"c"}, {}}});
+    add_library("L3.lib", {{"d3", {"d"}, {}}});
+    add_object({"a", "b"});
+    EXPECT_EQ(loaded(), (Names{"L1.lib(a)", "L2.lib(b)", "L2.lib(c2)", "L3.lib(d3)"}));
+}
+
+TEST_F(ResolverTest, WrapsAroundToFirstLibrary) {
+    add_library("L1.lib", {{"a", {"a"}, {}}});
+    add_library("L2.lib", {{"b", {"b"}, {"a"}}});
+    add_object({"b"});
+    EXPECT_EQ(loaded(), (Names{"L2.lib(b)", "L1.lib(a)"}));
+}
+
+TEST_F(ResolverTest, HandlesMutualReferences) {
+    add_library("L1.lib", {{"a", {"a"}, {"b"}}});
+    add_library("L2.lib", {{"b", {"b"}, {"a"}}});
+    add_object({"a"});
+    EXPECT_EQ(loaded(), (Names{"L1.lib(a)", "L2.lib(b)"}));
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>探索の順番の規則を、1つずつテストにしています。</p>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -18,14 +18,14 @@ protected:
+     // builder と more の内容を、t.obj、t1.obj、t2.obj… としてリンクする。
+     std::optional&lt;Image&gt; link() {
+         diagnostics = {};
+-        ObjectList objects;
++        Resolver resolver(diagnostics);
+         auto add = [&amp;](const std::string&amp; name, const ObjBuilder&amp; source) {
+-            objects.push_back(std::make_unique&lt;ObjectFile&gt;(
++            resolver.add_object(std::make_unique&lt;ObjectFile&gt;(
+                 parse_object(name, source.build(), diagnostics).value()));
+         };
+         add("t.obj", builder);
+-        for (const ObjBuilder&amp; other : more) add(std::format("t{}.obj", objects.size()), other);
+-        return link_objects(objects, options, diagnostics);
++        for (std::size_t i = 0; i &lt; more.size(); ++i) add(std::format("t{}.obj", i + 1), more[i]);
++        return link_objects(resolver, options, diagnostics);
+     }
+ 
+     ObjBuilder builder;</pre>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -4,6 +4,7 @@
+ 
+ #include &lt;vector&gt;
+ 
++#include "archive_builder.h"
+ #include "memory_file_system.h"
+ #include "obj_builder.h"
+ 
+@@ -52,6 +53,20 @@ TEST(Driver, WritesNothingWhenLinkFails) {
+     EXPECT_FALSE(files.read("a.exe").has_value());
+ }
+ 
++TEST(Driver, LoadsEntryPointFromLibrary) {
++    ArchiveBuilder library;
++    library.add("a.obj", object_with_entry(), {"entry"});
++    ObjBuilder caller;
++    caller.add_symbol("entry", 0, 0, coff::kClassExternal);
++    MemoryFileSystem files;
++    files.add("a.lib", library.build());
++    files.add("b.obj", caller.build());
++    const RunResult result = run_with(files, {"b.obj", "a.lib", "/ENTRY:entry", "/VERBOSE"});
++    EXPECT_EQ(result.errors, "");
++    EXPECT_EQ(result.output, "loaded a.lib(a.obj)\n    for 'entry'\n    referenced by b.obj\n");
++    EXPECT_TRUE(files.read("b.exe").has_value());
++}
++
+ TEST(Driver, ReportsWriteFailure) {
+     MemoryFileSystem files;
+     files.add("a.obj", object_with_entry());</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -34,6 +34,7 @@
+     &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
++    &lt;ClCompile Include="resolver_test.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table_test.cpp" /&gt;
+     &lt;ClCompile Include="synthetic_test.cpp" /&gt;
+     &lt;ClCompile Include="undefined_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 20</pre>
+
+<pre data-log="ch20#link">
+&gt; minilink main.obj L1.lib L2.lib /ENTRY:entry /VERBOSE
+loaded L1.lib(a.obj)
+    for '?a@@YAHXZ' (int __cdecl a(void))
+    referenced by main.obj
+loaded L2.lib(b.obj)
+    for '?b@@YAHXZ' (int __cdecl b(void))
+    referenced by main.obj
+loaded L2.lib(c2.obj)
+    for '?c@@YAHXZ' (int __cdecl c(void))
+    referenced by L2.lib(b.obj)
+[exit code: 0]</pre>
+
+<pre data-log="ch20#run">
+&gt; .\main.exe
+[exit code: 7]</pre>
+
+<p><code>c2.obj</code>が選ばれ、答えは7になりました。<code>c1.obj</code>はEXEに入っていません。</p>
+
+<p>ライブラリの順番を入れ替えても、ライブラリをオブジェクトより先に書いても、同じ結果です。</p>
+
+<pre data-log="ch20#swapped">
+&gt; minilink main.obj L2.lib L1.lib /ENTRY:entry /OUT:swapped.exe; .\swapped.exe
+[exit code: 7]</pre>
+
+<pre data-log="ch20#before-object">
+&gt; minilink L1.lib L2.lib main.obj /ENTRY:entry /OUT:front.exe; .\front.exe
+[exit code: 7]</pre>
+
+<h3>ライブラリで起きる重複</h3>
+
+<p>ライブラリでも、重複のエラーは起こります。</p>
+
+<p class="file">samples/ch20/both.cpp</p>
+<pre data-src="samples/ch20/both.cpp">
+int c();
+int d();
+
+extern "C" int entry() {
+    return c() + d();
+}</pre>
+
+<p class="file">samples/ch20/cd.cpp</p>
+<pre data-src="samples/ch20/cd.cpp">
+int c() {
+    return 1000;
+}
+int d() {
+    return 2000;
+}</pre>
+
+<p><code>cd.obj</code>は、<code>c</code>と<code>d</code>の両方を定義しています。<code>L3.lib</code>に入れて、<code>L1.lib</code>の後ろに置きます。</p>
+
+<pre data-log="ch20#overlap">
+&gt; minilink both.obj L1.lib L3.lib /ENTRY:entry
+minilink: error ML3008: duplicate symbol '?c@@YAHXZ' (int __cdecl c(void))
+    defined in L1.lib(c1.obj)
+    and in L3.lib(cd.obj)
+[exit code: 1]</pre>
+
+<p><code>c</code>は先に<code>L1.lib</code>で見つかりました。次に<code>d</code>のために<code>cd.obj</code>を取り込むと、余計な<code>c</code>も一緒に入ってきて、ぶつかります。<b>メンバーは丸ごと取り込まれる</b>からです。</p>
+
+<p>順番を逆にすると、<code>cd.obj</code>が<code>c</code>と<code>d</code>の両方を満たすので、<code>c1.obj</code>は要らなくなります。</p>
+
+<pre data-log="ch20#overlap-swap">
+&gt; minilink both.obj L3.lib L1.lib /ENTRY:entry; .\both.exe
+[exit code: 3000]</pre>
+
+<p>「ライブラリの順番を変えたらLNK2005が消えた」という現象の正体は、これです。直ったのではなく、別の定義が使われるようになっただけかもしれません。</p>
+
+<p>テストは累計111件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>に<code>/VERBOSE</code>を付けた結果です。</p>
+
+<pre data-log="ch20#link-exe">
+&gt; (link /nologo main.obj L1.lib L2.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /OUT:ms.exe /VERBOSE) -match "Searching|Found .*Z|Loaded|Referenced"; .\ms.exe
+Searching libraries
+    Searching L1.lib:
+      Found "int __cdecl a(void)" (?a@@YAHXZ)
+        Referenced in main.obj
+        Loaded L1.lib(a.obj)
+    Searching L2.lib:
+      Found "int __cdecl b(void)" (?b@@YAHXZ)
+        Referenced in main.obj
+        Loaded L2.lib(b.obj)
+      Found "int __cdecl c(void)" (?c@@YAHXZ)
+        Referenced in L2.lib(b.obj)
+        Loaded L2.lib(c2.obj)
+Finished searching libraries
+[exit code: 7]</pre>
+
+<p>同じ3つのメンバーを選び、7を返しました。重複も、同じように報告します。</p>
+
+<pre data-log="ch20#overlap-link" data-lines="2-3">
+L3.lib(cd.obj) : error LNK2005: "int __cdecl c(void)" (?c@@YAHXZ) already defined in L1.lib(c1.obj)
+both.exe : fatal error LNK1169: one or more multiply defined symbols found</pre>
+
+<p>minilinkは参照を1つずつ処理しますが、<code>link.exe</code>の表示は「ライブラリを1つずつ調べる」形になっています。取り込む順番が違うことはあり得るので、EXEの中の並び順は同じになるとは限りません。</p>
+
+<p>LLDは、すべてのライブラリの索引を最初にシンボル表へ登録し、必要になった時点でメンバーを読む方式です。ライブラリごとに探すより速い代わりに、探す順番の規則を別に考える必要があります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>ライブラリからは、未定義シンボルを定義しているメンバーだけを、丸ごと取り込む</li>
+<li>取り込んだメンバーの未定義は、まずそのメンバーが入っていたライブラリで探す</li>
+<li>1つのメンバーに多くの定義を入れると、重複しやすくなる</li>
+<li>どれを取り込んだかは<code>/VERBOSE</code>で確かめる</li>
+</ul>
+
+<ol>
+<li><code>main.obj</code>が<code>c</code>も直接呼ぶようにすると、<code>c1.obj</code>と<code>c2.obj</code>のどちらが使われますか。答えはいくつになりますか。</li>
+<li><code>L1.lib</code>に、どこからも参照されない関数の入ったメンバーを加えると、EXEは大きくなりますか。グローバルコンストラクターが入ったメンバーではどうですか。</li>
+<li>ライブラリの関数を差し替えるために、同じ名前の関数を自分のオブジェクトに書きました。重複になるのはどんなときですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch20">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/link-input-files">LINK Input Files</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/verbose-print-progress-messages">/VERBOSE</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2005">Linker Tools Error LNK2005</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch19.html">← 第19章 静的ライブラリの中身</a> ／ <a href="index.html">目次</a> ／ <a href="ch21.html">第21章 DLLの関数は <code>.lib</code> のどこにあるのか →</a></footer>
+</body>
+</html>

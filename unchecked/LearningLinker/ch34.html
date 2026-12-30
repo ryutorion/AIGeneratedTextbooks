@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第34章 リソースとマニフェスト - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch33.html">← 第33章</a> ／ <a href="index.html">目次</a> ／ <a href="ch35.html">第35章 →</a></nav>
+<p class="part">第7部 ローダーとの協調</p>
+<h1>第34章 リソースとマニフェスト</h1>
+
+<p>EXEには、コードとデータのほかに、アイコン、バージョン情報、表示する文字列などを入れられます。これらを<b>リソース（resource）</b>と呼びます。この章の実装はわずかですが、Windowsのプログラムらしさは、ここで決まります。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch34/app.cpp</p>
+<pre data-src="samples/ch34/app.cpp">
+// clang-format off
+#include &lt;windows.h&gt;
+#include &lt;VersionHelpers.h&gt;  // windows.h より後でなければならない
+// clang-format on
+
+#include &lt;cstdio&gt;
+
+int main() {
+    // マニフェストで対応を宣言しないと、Windows 8 のふりをした答えが返る。
+    std::printf("Windows 10 or later: %s\n", IsWindows10OrGreater() ? "yes" : "no");
+
+    wchar_t text[64];
+    if (LoadStringW(GetModuleHandleW(nullptr), 100, text, 64) == 0) {
+        std::printf("string 100: not found\n");
+    } else {
+        std::printf("string 100: %ls\n", text);
+    }
+}</pre>
+
+<p class="file">samples/ch34/app.rc</p>
+<pre data-src="samples/ch34/app.rc">
+#include &lt;windows.h&gt;
+
+1 RT_MANIFEST "app.manifest"
+
+STRINGTABLE
+BEGIN
+    100 "loaded from a resource"
+END
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,2,3,4
+PRODUCTVERSION 1,2,3,4
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Resource sample"
+            VALUE "FileVersion", "1.2.3.4"
+            VALUE "ProductName", "minilink"
+            VALUE "ProductVersion", "1.2.3.4"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END</pre>
+
+<p><code>.rc</code>ファイルには、バージョン情報、文字列、マニフェストの3つを書きました。<code>rc</code>と<code>cvtres</code>で変換し、リンクします。</p>
+
+<pre>rc app.rc
+cvtres /machine:x64 /out:res.obj app.res</pre>
+
+<pre data-log="ch34-before#link">
+&gt; &amp; { minilink app.obj res.obj user32.lib; .\app.exe }
+Windows 10 or later: no
+string 100: not found
+[exit code: 0]</pre>
+
+<p>リンクは成功しましたが、文字列が見つかりません。Windows 11で実行しているのに、「Windows 10以降ではない」とも表示されました。</p>
+
+<pre data-log="ch34-before#version">
+&gt; (Get-Item app.exe).VersionInfo | Format-List FileDescription, FileVersion | Out-String -Stream | Where-Object { $_ }
+FileDescription :
+FileVersion     :
+[exit code: 0]</pre>
+
+<p>エクスプローラーのプロパティに出るはずの、バージョン情報もありません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>変換の流れ</h3>
+
+<div class="table"><table>
+<tr><th>ファイル</th><th>作る道具</th><th>中身</th></tr>
+<tr><td><code>app.rc</code></td><td>自分で書く</td><td>テキスト</td></tr>
+<tr><td><code>app.res</code></td><td><code>rc</code>（リソースコンパイラー）</td><td>リソースを1列に並べたもの</td></tr>
+<tr><td><code>res.obj</code></td><td><code>cvtres</code></td><td>普通のCOFFオブジェクト</td></tr>
+</table></div>
+
+<p><code>link.exe</code>に<code>.res</code>を渡せるのは、中で<code>cvtres</code>を呼び出しているからです。minilinkには、変換した<code>.obj</code>を渡します（第7章で、そう案内するエラーを用意しました）。</p>
+
+<h3>木の形の目次</h3>
+
+<p><code>res.obj</code>には2つのセクションがあります。</p>
+
+<pre data-log="ch34#sections">
+&gt; (dumpbin /nologo /relocations res.obj) | Select-Object -Skip 4
+
+RELOCATIONS #2
+                                                Symbol    Symbol
+ Offset    Type              Applied To         Index     Name
+ --------  ----------------  -----------------  --------  ------
+ 000000D8  ADDR32NB                   00000000         8  $R000000
+ 000000C8  ADDR32NB                   00000000         9  $R000170
+ 000000B8  ADDR32NB                   00000000         A  $R000330
+
+  Summary
+
+         1B4 .debug$S
+          E8 .rsrc$01
+         380 .rsrc$02
+[exit code: 0]</pre>
+
+<p><code>.rsrc$01</code>は目次、<code>.rsrc$02</code>は中身です。名前順に並べると（第17章）、目次、中身の順につながります。目次は<b>種類、番号、言語</b>の3段の木です。</p>
+
+<figure>
+<svg viewBox="0 0 740 306" role="img" aria-label="目次をたどる">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="48" y="31" text-anchor="end">種類</text>
+  <rect class="box" x="58" y="8" width="138" height="36"/><text x="127" y="31" text-anchor="middle">文字列（6）</text>
+  <rect class="box" x="196" y="8" width="191" height="36"/><text x="292" y="31" text-anchor="middle">バージョン（10）</text>
+  <rect class="hot" x="387" y="8" width="235" height="36"/><text x="505" y="31" text-anchor="middle">マニフェスト（18）</text>
+  <text x="48" y="115" text-anchor="end">番号</text>
+  <rect class="hot" x="58" y="92" width="57" height="36"/><text x="86" y="115" text-anchor="middle">1</text>
+  <text x="48" y="199" text-anchor="end">言語</text>
+  <rect class="hot" x="58" y="176" width="175" height="36"/><text x="145" y="199" text-anchor="middle">0409（英語）</text>
+  <text x="48" y="283" text-anchor="end">データ</text>
+  <rect class="hot" x="58" y="260" width="163" height="36"/><text x="140" y="283" text-anchor="middle">RVAと大きさ</text>
+  <path class="arrow" marker-end="url(#a1)" d="M505 44L86 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M86 128L145 173"/>
+  <path class="arrow" marker-end="url(#a1)" d="M145 212L140 257"/>
+</svg>
+<figcaption>図34-1　目次をたどる</figcaption>
+</figure>
+
+<p>目次の中の位置は、目次の先頭からの距離で書かれています。まとめて動かしても変わらないので、再配置は要りません。再配置が必要なのは、中身を指すRVAだけです。上の<code>ADDR32NB</code>の3つが、それに当たります。</p>
+
+<p>つまり、木はすでに<code>cvtres</code>が完成させています。リンカーの仕事は、データディレクトリーの2番に<code>.rsrc</code>の場所を書くことだけです。</p>
+
+<h3>マニフェスト</h3>
+
+<p><b>マニフェスト（manifest）</b>は、そのプログラムが何を必要とし、何に対応しているかをWindowsに伝えるXMLです。</p>
+
+<p class="file">samples/ch34/app.manifest</p>
+<pre data-src="samples/ch34/app.manifest">
+&lt;?xml version="1.0" encoding="UTF-8" standalone="yes"?&gt;
+&lt;assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"&gt;
+  &lt;compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"&gt;
+    &lt;application&gt;
+      &lt;!-- Windows 10 と 11 --&gt;
+      &lt;supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/&gt;
+    &lt;/application&gt;
+  &lt;/compatibility&gt;
+&lt;/assembly&gt;</pre>
+
+<p><code>supportedOS</code>は、「Windows 10で動くことを確かめた」という宣言です。宣言のないプログラムには、WindowsはWindows 8のふりをします。版を調べて動きを変える古いプログラムを、そのまま動かすためです。</p>
+
+<p>マニフェストは、種類24（16進で18）、番号1のリソースとして入れます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -1,5 +1,6 @@
+ #include "minilink_core/linker.h"
+ 
++#include &lt;algorithm&gt;
+ #include &lt;format&gt;
+ #include &lt;string&gt;
+ #include &lt;utility&gt;
+@@ -165,6 +166,24 @@ void add_reloc_section(std::vector&lt;std::uint32_t&gt; base_relocations, Image&amp; image
+     image.directories[pe::kDirectoryBaseRelocation] = {.rva = rva, .size = size};
+ }
+ 
++// リソースの木は1つだけでなければならない。つなげても、2つ目は見つけてもらえない。
++void check_resources(const ObjectList&amp; objects, Diagnostics&amp; diagnostics) {
++    const std::string* first = nullptr;
++    for (const auto&amp; object : objects) {
++        const bool has_tree = std::ranges::any_of(
++            object-&gt;sections, [](const Section&amp; s) { return s.live &amp;&amp; s.name == ".rsrc$01"; });
++        if (!has_tree) continue;
++        if (first) {
++            diagnostics.error(DiagCode::MultipleResources,
++                              std::format("both {} and {} have resources; compile them together "
++                                          "with one cvtres command",
++                                          *first, object-&gt;path));
++        } else {
++            first = &amp;object-&gt;path;
++        }
++    }
++}
++
+ }  // namespace
+ 
+ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+@@ -182,6 +201,7 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+     if (auto commons = allocate_commons(symbols)) resolver.add_object(std::move(commons));
+     report_undefined(objects, symbols, diagnostics);
++    check_resources(objects, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics, resolver.layout_rules());
+@@ -199,6 +219,7 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     std::vector&lt;std::uint32_t&gt; base_relocations;
+     image.directories[pe::kDirectoryExport] = find_range(*layout, ".edata");
+     image.directories[pe::kDirectoryImport] = find_range(*layout, ".idata$2");
++    image.directories[pe::kDirectoryResource] = find_range(*layout, ".rsrc");
+     image.directories[pe::kDirectoryLoadConfig] = find_load_config(symbols, *layout);
+     image.directories[pe::kDirectoryImportAddressTable] = find_range(*layout, ".idata$5");
+     for (const OutputSection&amp; output : layout-&gt;sections) {</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -63,6 +63,7 @@ LayoutRules Resolver::layout_rules() const {
+         rules.add_merge(name, ".rdata");
+     }
+     rules.add_merge(".bss", ".data");
++    rules.set_access(".rsrc", coff::kSectionRead);  // cvtres は書き込み可能にしている
+ 
+     for (const SectionAccess&amp; s : section_access_) rules.set_access(s.name, s.access);
+     for (const SectionAccess&amp; s : options_.directives.section_access) {</pre>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -24,6 +24,7 @@ struct DataDirectory {
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
+ inline constexpr std::size_t kDirectoryExport = 0;
++inline constexpr std::size_t kDirectoryResource = 2;
+ inline constexpr std::size_t kDirectoryException = 3;
+ inline constexpr std::size_t kDirectoryBaseRelocation = 5;
+ inline constexpr std::size_t kDirectoryTls = 9;</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -44,6 +44,7 @@ enum class DiagCode {
+     MismatchDetected = 3013,
+     ConflictingLibrary = 3014,
+     InvalidExport = 3015,
++    MultipleResources = 3016,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<p><code>cvtres</code>は<code>.rsrc</code>に書き込みを許す印を付けますが、読むだけのデータなので、読み取り専用にします。<code>link.exe</code>も同じです。</p>
+
+<p>もう1つ、<code>cvtres</code>で作ったオブジェクトが2つあると、木も2つになります。つなげても、ローダーは1つ目しか見ません。後から見つかりにくい不具合になるので、エラーにします。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -240,6 +240,22 @@ TEST_F(LinkerTest, MakesDllWithExports) {
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::UndefinedSymbol);
+ }
+ 
++TEST_F(LinkerTest, SetsResourceDirectory) {
++    builder.add_section(".rsrc$02", 0xC0300040, "data");
++    builder.add_section(".rsrc$01", 0xC0300040, "directory...");
++    options = {.output = "t.dll", .dll = true, .no_entry = true};
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(image-&gt;directories[2].rva, 0x1000u);
++    EXPECT_EQ(image-&gt;directories[2].size, 16u);
++    EXPECT_EQ(static_cast&lt;char&gt;(image-&gt;sections[0].data[0]), 'd');
++    EXPECT_FALSE(image-&gt;sections[0].characteristics &amp; coff::kSectionWrite);
++
++    more.push_back(builder);
++    EXPECT_FALSE(link().has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MultipleResources);
++}
++
+ TEST_F(LinkerTest, SortsUnwindEntriesByAddress) {
+     const int text = builder.add_section(".text$mn", kCode, std::string(48, '\xC3'));
+     const int first = builder.add_section(".pdata", 0x40300040, std::string(24, '\0'));</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 34</pre>
+
+<pre data-log="ch34#link">
+&gt; &amp; { minilink app.obj res.obj user32.lib; .\app.exe }
+Windows 10 or later: yes
+string 100: loaded from a resource
+[exit code: 0]</pre>
+
+<p>文字列が見つかり、Windowsの版の判定も変わりました。</p>
+
+<pre data-log="ch34#version">
+&gt; (Get-Item app.exe).VersionInfo | Format-List FileDescription, FileVersion | Out-String -Stream | Where-Object { $_ }
+FileDescription : Resource sample
+FileVersion     : 1.2.3.4
+[exit code: 0]</pre>
+
+<p>エクスプローラーでファイルのプロパティを開くと、「詳細」タブに同じ内容が出ます。</p>
+
+<pre data-log="ch34#directory">
+&gt; &amp; { (dumpbin /nologo /headers app.exe) -match "Resource Dir"; (dumpbin /nologo /headers app.exe) -match "rsrc name" -join ""; (dumpbin /nologo /section:.rsrc app.exe) -match "Read|Write|Initialized" }
+            6000 [     470] RVA [size] of Resource Directory
+   .rsrc name
+         Initialized Data
+         Read Only
+[exit code: 0]</pre>
+
+<p>マニフェストを、Windows SDKの<code>mt</code>で取り出せることも確かめました。</p>
+
+<pre data-log="ch34#extract">
+&gt; &amp; { mt -nologo "-inputresource:app.exe;#1" -out:out.manifest; (Get-Content out.manifest) -match "supportedOS" }
+      &lt;supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"&gt;&lt;/supportedOS&gt;
+[exit code: 0]</pre>
+
+<p>リソースだけのDLLも作れます。第32章の<code>/NOENTRY</code>の出番です。言語ごとに分けた、表示用の文字列などに使います。</p>
+
+<pre data-log="ch34#dll">
+&gt; &amp; { minilink res.obj /DLL /NOENTRY /OUT:res.dll; (Get-Item res.dll).VersionInfo.FileDescription; (Get-Item res.dll).Length }
+Resource sample
+2048
+[exit code: 0]</pre>
+
+<p>2つ渡すと、エラーになります。</p>
+
+<pre data-log="ch34#twice">
+&gt; cvtres /nologo /machine:x64 /out:res2.obj app.res; minilink app.obj res.obj res2.obj user32.lib
+minilink: error ML3016: both res.obj and res2.obj have resources; compile them together with one cvtres command
+[exit code: 1]</pre>
+
+<p>テストは累計148件です。これで第7部のマイルストーンに到達しました。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>は、<code>.res</code>を渡すと<code>cvtres.exe</code>を呼び出します。複数の<code>.res</code>も、1つの木にまとめます。</p>
+
+<p><code>link.exe</code>には、マニフェストを自動で作って埋め込む<code>/MANIFEST:EMBED</code>もあります。管理者の権限を求めるかどうかの<code>requestedExecutionLevel</code>は、Visual Studioのプロジェクトの設定から、このしくみで書き込まれます。</p>
+
+<p>マニフェストの設定には、ほかにも次のものがあります。</p>
+
+<div class="table"><table>
+<tr><th>設定</th><th>効果</th></tr>
+<tr><td><code>activeCodePage</code></td><td><code>char</code>の文字列をUTF-8として扱う</td></tr>
+<tr><td><code>longPathAware</code></td><td>260文字を超えるパスを使えるようにする</td></tr>
+<tr><td><code>dpiAwareness</code></td><td>高解像度の画面で、ぼやけないようにする</td></tr>
+</table></div>
+
+<p>なお、執筆に使ったPCは、システム全体の設定で既定の文字コードがUTF-8になっていました。<code>activeCodePage</code>の効果を目で確かめられないので、この章では<code>supportedOS</code>を例にしました。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>リソースの木は<code>cvtres</code>が作る。リンカーは場所を登録する</li>
+<li>木は1つだけ。2つあるときはエラーにする</li>
+<li>マニフェストは、同じコードでも、Windowsの振る舞いを変える</li>
+</ul>
+
+<ol>
+<li>中身を指すRVAだけに再配置が必要なのはなぜですか。</li>
+<li>アイコンを変えたいだけのとき、C++のコードをコンパイルし直す必要はありますか。</li>
+<li><code>IsWindows10OrGreater</code>が<code>no</code>を返すプログラムに、不具合はあるのでしょうか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch34">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .rsrc Section」</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/menurc/resource-compiler">Resource Compiler</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/menurc/versioninfo-resource">VERSIONINFO resource</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests">Application manifests</a>（Microsoft）：「supportedOS」「activeCodePage」「longPathAware」</li>
+</ul>
+
+<footer><a href="ch33.html">← 第33章 インポートライブラリを作る</a> ／ <a href="index.html">目次</a> ／ <a href="ch35.html">第35章 使わないコードを捨てる →</a></footer>
+</body>
+</html>

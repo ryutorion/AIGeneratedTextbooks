@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第6章 再配置レコード - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch05.html">← 第5章</a> ／ <a href="index.html">目次</a> ／ <a href="ch07.html">第7章 →</a></nav>
+<p class="part">第2部 オブジェクトを読む</p>
+<h1>第6章 再配置レコード</h1>
+
+<p>第1章で、<code>call</code>の行き先が空欄になっていることと、「ここには<code>add</code>の番地を入れてほしい」というメモが残っていることを見ました。この章では、そのメモを自分で読みます。</p>
+
+<p>これで、コンパイラーがリンカーに渡す情報がすべてそろいます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>グローバル変数を読み書きする、3つの関数を用意します。</p>
+
+<p class="file">samples/ch06/addend.cpp</p>
+<pre data-src="samples/ch06/addend.cpp">
+int numbers[4] = {10, 20, 30, 40};
+int* third = &amp;numbers[2];
+int flag;
+
+int read_second() {
+    return numbers[1];
+}
+
+void set_flag() {
+    flag = 100000;
+}
+
+bool is_seven() {
+    return flag == 7;
+}</pre>
+
+<p>最適化を付け、関数をまとめて1つのセクションに置く設定でコンパイルします。</p>
+
+<pre data-log="ch06#compile">
+&gt; cl /nologo /c /O1 /Gy- addend.cpp
+addend.cpp
+[exit code: 0]</pre>
+
+<p><code>.text$mn</code>の機械語を見ます。関数の間を埋める<code>CC</code>の行は除いてあります。</p>
+
+<pre data-log="ch06#disasm" data-lines="7-9">
+?read_second@@YAHXZ (int __cdecl read_second(void)):
+  0000000000000000: 8B 05 04 00 00 00  mov         eax,dword ptr [?numbers@@3PAHA+4]
+  0000000000000006: C3                 ret</pre>
+
+<pre data-log="ch06#disasm" data-lines="19-22">
+?set_flag@@YAXXZ (void __cdecl set_flag(void)):
+  0000000000000010: C7 05 00 00 00 00  mov         dword ptr [?flag@@3HA],186A0h
+                    A0 86 01 00
+  000000000000001A: C3                 ret</pre>
+
+<pre data-log="ch06#disasm" data-lines="32-36">
+?is_seven@@YA_NXZ (bool __cdecl is_seven(void)):
+  0000000000000024: 83 3D 00 00 00 00  cmp         dword ptr [?flag@@3HA],7
+                    07
+  000000000000002B: 0F 94 C0           sete        al
+  000000000000002E: C3                 ret</pre>
+
+<p>それぞれの先頭の命令は、番地の分からない変数を使っています。前章のminilinkでは、シンボルの一覧までは表示できますが、<b>どの命令がどの変数を使うのか</b>は分かりません。しかも、よく見ると、1つ目の空欄は0ではなく<code>04 00 00 00</code>です。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>レコードの形</h3>
+
+<p>再配置は、セクションごとに10バイトのレコードとして並んでいます。置き場所と件数は、セクションヘッダーに書かれています。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>意味</th></tr>
+<tr><td>0</td><td>4</td><td>書き換える位置。オブジェクトでは、セクションの先頭からの距離</td></tr>
+<tr><td>4</td><td>4</td><td>行き先のシンボルの番号。前章で見た、補助レコードも数える番号</td></tr>
+<tr><td>8</td><td>2</td><td>タイプ。書き込む値の計算方法と大きさ</td></tr>
+</table></div>
+
+<h3>加数はどこにあるのか</h3>
+
+<p>10バイトの中に、足りないものがあります。<code>read_second</code>が読むのは<code>numbers</code>の先頭ではなく、4バイト先の<code>numbers[1]</code>です。「＋4」はどこに書かれているのでしょうか。</p>
+
+<p>答えは、先ほどの<code>04 00 00 00</code>です。COFFでは、行き先に足す値を、<b>書き換える場所そのもの</b>に入れておきます。この値を<b>加数（addend）</b>と呼びます。リンカーは、空欄を上書きする前に、入っている値を読まなければなりません。</p>
+
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="mov命令のバイト列8B 05 04 00 00 00のうち、位置2からの4バイトが加数4であり、再配置レコードが位置2、番号8のnumbers、REL32を示している">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="20" y="28">セクションの中身</text>
+  <rect class="box" x="20" y="40" width="120" height="38"/><text class="mono" x="80" y="64" text-anchor="middle">8B 05</text>
+  <rect class="hot" x="140" y="40" width="200" height="38"/><text class="mono" x="240" y="64" text-anchor="middle">04 00 00 00</text>
+  <rect class="box" x="340" y="40" width="70" height="38"/><text class="mono" x="375" y="64" text-anchor="middle">C3</text>
+  <text x="430" y="64">加数 ＝ 4（numbers[1]までの距離）</text>
+  <text x="20" y="132">再配置レコード</text>
+  <rect class="box" x="20" y="144" width="200" height="38"/><text x="120" y="168" text-anchor="middle">位置 2</text>
+  <rect class="box" x="220" y="144" width="200" height="38"/><text x="320" y="168" text-anchor="middle">シンボル 8（numbers）</text>
+  <rect class="box" x="420" y="144" width="150" height="38"/><text x="495" y="168" text-anchor="middle">REL32</text>
+  <path class="arrow" marker-end="url(#a)" d="M120 144L142 82"/>
+</svg>
+<figcaption>図6-1　<code>read_second</code>の命令と再配置。加数はレコードの中ではなく、書き換える場所にある</figcaption>
+</figure>
+
+<p>「加数が0なら空欄に0が入っている」のであって、「空欄だから0」なのではありません。第1章の<code>call add</code>は、たまたま加数が0でした。</p>
+
+<h3>タイプの名前を読み解く</h3>
+
+<p>残りの2つの命令は、どちらも<code>flag</code>を使い、加数は0です。それなのに、タイプは違います。その理由は、空欄の後ろにあります。</p>
+
+<div class="table"><table>
+<tr><th>命令</th><th>空欄の後ろに残るバイト</th><th>タイプ</th></tr>
+<tr><td><code>8B 05 [4バイト]</code></td><td>0</td><td><code>REL32</code></td></tr>
+<tr><td><code>83 3D [4バイト] 07</code></td><td>1（比較する値7）</td><td><code>REL32_1</code></td></tr>
+<tr><td><code>C7 05 [4バイト] A0 86 01 00</code></td><td>4（代入する値100000）</td><td><code>REL32_4</code></td></tr>
+</table></div>
+
+<p>第1章で見たとおり、x64の相対アドレスは「次の命令の先頭」から数えます。空欄の後ろに値が続く命令では、次の命令がその分だけ遠くなります。<code>REL32_</code>の後ろの数字は、そのバイト数です。実際の計算は第10章で行います。</p>
+
+<p><code>ADDR64</code>は、8バイトの絶対アドレスを書き込みます。<code>int* third = &amp;numbers[2];</code>のような、初期値を持つポインターで使われます。</p>
+
+<pre data-log="ch06#data">
+&gt; (Format-Hex addend.obj -Offset $data -Count 0x18 | Out-String) -split "\r?\n" | Select-String "^0000" | % { $_.Line.Substring(17, 47) }
+0A 00 00 00 14 00 00 00 1E 00 00 00 28 00 00 00
+08 00 00 00 00 00 00 00
+[exit code: 0]</pre>
+
+<p><code>.data</code>の中身です。前半の16バイトは<code>numbers</code>の10、20、30、40。続く8バイトが<code>third</code>で、<code>&amp;numbers[2]</code>までの距離<code>08</code>が入っています。</p>
+
+<p>このほか、イメージの先頭からの距離を書く<code>ADDR32NB</code>、セクションの番号を書く<code>SECTION</code>、セクションの先頭からの距離を書く<code>SECREL</code>があります。x64で定義されているタイプはまだありますが、本書の準備のために調べた範囲では、静的CRTを使うプログラムに現れるのは、ここまでに挙げたものだけでした。</p>
+
+<h3>件数が欄に入らないとき</h3>
+
+<p>セクションヘッダーの件数の欄は16ビットで、65,535までしか表せません。7万個のポインターを並べて、超えたらどうなるかを試します。</p>
+
+<p class="file">samples/ch06/many.cpp</p>
+<pre data-src="samples/ch06/many.cpp">
+// &amp;target を7万個並べ、1つのセクションに7万件の再配置を作る。
+int target;
+
+#define TEN(...)                                                                               \
+    __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, \
+        __VA_ARGS__, __VA_ARGS__, __VA_ARGS__
+#define P1 &amp;target, &amp;target, &amp;target, &amp;target, &amp;target, &amp;target, &amp;target
+#define P2 TEN(P1)
+#define P3 TEN(P2)
+#define P4 TEN(P3)
+#define P5 TEN(P4)
+
+int* pointers[] = {P5};</pre>
+
+<pre data-log="ch06#many-header" data-lines="2-3">
+    FFFF number of relocations
+         Extended relocations</pre>
+
+<p>件数は<code>FFFF</code>になり、<code>Extended relocations</code>という属性が付きました。COFFの仕様での名前は<code>IMAGE_SCN_LNK_NRELOC_OVFL</code>です。本当の件数は、先頭のレコードの「位置」の欄に入っています。</p>
+
+<pre data-log="ch06#many-first" data-lines="5-6">
+ 00011171  ABS                                         0
+ 00000000  ADDR64            00000000 00000000         8  ?target@@3HA (int target)</pre>
+
+<p><code>11171</code>は10進数で70,001です。7万件に、<b>件数を入れたこのレコード自身</b>を加えた数になっています。ここを読み違えると、最後の1件を落とすか、余分に1件読むことになります。</p>
+
+<h2>3. 実装</h2>
+
+<h3>再配置の表現</h3>
+
+<p class="file">src/minilink_core/relocation.h</p>
+<pre data-src="src/minilink_core/relocation.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;string_view&gt;
+
+namespace minilink {
+
+// 再配置：番地が決まった後に、セクションの中身を書き換える指示。
+struct Relocation {
+    std::uint32_t offset = 0;        // 書き換える位置。セクションの先頭から数える
+    std::uint32_t symbol_index = 0;  // 行き先のシンボルの番号
+    std::uint16_t type = 0;          // coff::kRel... の値
+};
+
+struct RelocationInfo {
+    std::string_view name;
+    std::uint32_t width;  // 書き換えるバイト数
+};
+
+// 再配置タイプの名前と幅。知らないタイプなら nullptr。
+const RelocationInfo* find_relocation_info(std::uint16_t type);
+
+// 書き換える位置に、あらかじめ入っている値（加数）を読む。
+// 幅が0か、知らないタイプなら0を返す。位置は data の範囲内であること。
+std::int64_t read_addend(std::span&lt;const std::byte&gt; data, const Relocation&amp; relocation);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/relocation.cpp</p>
+<pre data-src="src/minilink_core/relocation.cpp">
+#include "minilink_core/relocation.h"
+
+#include &lt;iterator&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+
+const RelocationInfo* find_relocation_info(std::uint16_t type) {
+    // 添字がタイプの値と一致するように並べる。
+    static constexpr RelocationInfo kTable[] = {
+        {"ABS", 0},     {"ADDR64", 8},  {"ADDR32", 4},  {"ADDR32NB", 4},
+        {"REL32", 4},   {"REL32_1", 4}, {"REL32_2", 4}, {"REL32_3", 4},
+        {"REL32_4", 4}, {"REL32_5", 4}, {"SECTION", 2}, {"SECREL", 4},
+    };
+    static_assert(std::size(kTable) == coff::kRelSecRel + 1);
+    return type &lt; std::size(kTable) ? &amp;kTable[type] : nullptr;
+}
+
+std::int64_t read_addend(std::span&lt;const std::byte&gt; data, const Relocation&amp; relocation) {
+    const RelocationInfo* info = find_relocation_info(relocation.type);
+    if (!info) return 0;
+    switch (info-&gt;width) {
+        case 2:
+            return static_cast&lt;std::int16_t&gt;(load_le&lt;std::uint16_t&gt;(data, relocation.offset));
+        case 4:
+            return static_cast&lt;std::int32_t&gt;(load_le&lt;std::uint32_t&gt;(data, relocation.offset));
+        case 8:
+            return static_cast&lt;std::int64_t&gt;(load_le&lt;std::uint64_t&gt;(data, relocation.offset));
+        default:
+            return 0;
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>加数は符号付きで扱います。<code>numbers[-1]</code>のように、前の方向を指すこともあるからです。<code>Relocation</code>に加数の欄は作らず、必要なときに中身から読みます。COFFのデータの持ち方に合わせた形です。</p>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -66,6 +66,13 @@ struct AuxWeakExternal {
+     std::uint8_t unused[10];
+ };
+ static_assert(sizeof(AuxWeakExternal) == sizeof(SymbolRecord));
++
++struct RelocationRecord {
++    std::uint32_t virtual_address;
++    std::uint32_t symbol_table_index;
++    std::uint16_t type;
++};
++static_assert(sizeof(RelocationRecord) == 10);
+ #pragma pack(pop)
+ 
+ // シンボルの section_number の特別な値
+@@ -91,9 +98,19 @@ inline constexpr std::uint32_t kSectionInfo = 0x00000200;
+ inline constexpr std::uint32_t kSectionRemove = 0x00000800;
+ inline constexpr std::uint32_t kSectionComdat = 0x00001000;
+ inline constexpr std::uint32_t kSectionAlignMask = 0x00F00000;
++inline constexpr std::uint32_t kSectionRelocOverflow = 0x01000000;
+ inline constexpr std::uint32_t kSectionDiscardable = 0x02000000;
+ inline constexpr std::uint32_t kSectionExecute = 0x20000000;
+ inline constexpr std::uint32_t kSectionRead = 0x40000000;
+ inline constexpr std::uint32_t kSectionWrite = 0x80000000;
+ 
++// x64の再配置タイプ
++inline constexpr std::uint16_t kRelAbsolute = 0x0;  // 何もしない
++inline constexpr std::uint16_t kRelAddr64 = 0x1;
++inline constexpr std::uint16_t kRelAddr32 = 0x2;
++inline constexpr std::uint16_t kRelAddr32Nb = 0x3;
++inline constexpr std::uint16_t kRelRel32 = 0x4;  // REL32_1〜REL32_5 は 0x5〜0x9
++inline constexpr std::uint16_t kRelSection = 0xA;
++inline constexpr std::uint16_t kRelSecRel = 0xB;
++
+ }  // namespace minilink::coff</pre>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -9,6 +9,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/relocation.h"
+ 
+ namespace minilink {
+ 
+@@ -18,6 +19,7 @@ struct Section {
+     std::uint32_t file_offset = 0;      // 中身の位置。中身がなければ0
+     std::uint32_t characteristics = 0;  // coff::kSection... の組み合わせ
+     std::span&lt;const std::byte&gt; data;    // ObjectFile::bytes の一部を指す
++    std::vector&lt;Relocation&gt; relocations;
+ 
+     // 要求するアラインメント。指定がなければ0。
+     std::uint32_t alignment() const;</pre>
+
+<h3>解析</h3>
+
+<p>再配置の行き先が正しい番号かを確かめるには、先にシンボル表を読んでおく必要があります。そこで、セクションを読むときに場所と件数だけを控え、最後にまとめて読みます。</p>
+
+<p class="file">src/minilink_core/object_file.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.cpp">
+@@ -22,13 +22,21 @@ std::string read_fixed_string(std::span&lt;const std::byte&gt; field) {
+     return name;
+ }
+ 
++// セクションヘッダーに書かれた、再配置の場所。
++struct RelocationTable {
++    std::uint32_t offset;
++    std::uint16_t count;
++    std::uint32_t section_address;
++};
++
+ class ObjectParser {
+ public:
+     ObjectParser(ObjectFile&amp; object, Diagnostics&amp; diagnostics)
+         : object_(object), reader_(object.bytes), diagnostics_(diagnostics) {}
+ 
+     bool parse() {
+-        return parse_file_header() &amp;&amp; parse_string_table() &amp;&amp; parse_sections() &amp;&amp; parse_symbols();
++        return parse_file_header() &amp;&amp; parse_string_table() &amp;&amp; parse_sections() &amp;&amp; parse_symbols() &amp;&amp;
++               parse_relocations();
+     }
+ 
+ private:
+@@ -132,6 +140,11 @@ private:
+             if (!data) return false;
+             section.data = *data;
+         }
++        relocation_tables_.push_back(
++            {.offset = u32(offsetof(coff::SectionHeader, pointer_to_relocations)),
++             .count = load_le&lt;std::uint16_t&gt;(header,
++                                             offsetof(coff::SectionHeader, number_of_relocations)),
++             .section_address = u32(offsetof(coff::SectionHeader, virtual_address))});
+         object_.sections.push_back(std::move(section));
+         return true;
+     }
+@@ -219,6 +232,71 @@ private:
+         return true;
+     }
+ 
++    // 行き先のシンボルを確かめるので、シンボル表の後に読む。
++    bool parse_relocations() {
++        bool ok = true;
++        for (std::size_t i = 0; i &lt; object_.sections.size(); ++i) {
++            const std::string what =
++                std::format("relocations of section #{} ({})", i + 1, object_.sections[i].name);
++            ok = parse_section_relocations(object_.sections[i], relocation_tables_[i], what) &amp;&amp; ok;
++        }
++        return ok;
++    }
++
++    bool parse_section_relocations(Section&amp; section, const RelocationTable&amp; table,
++                                   std::string_view what) {
++        constexpr std::size_t kRecordSize = sizeof(coff::RelocationRecord);
++        std::uint64_t count = table.count;
++        std::uint64_t first = 0;
++        if ((section.characteristics &amp; coff::kSectionRelocOverflow) &amp;&amp; count == 0xFFFF) {
++            // 件数が16ビットに入らない。先頭のレコードが、自分も含めた実際の件数を持つ。
++            const auto record = read(table.offset, kRecordSize, what);
++            if (!record) return false;
++            count =
++                load_le&lt;std::uint32_t&gt;(*record, offsetof(coff::RelocationRecord, virtual_address));
++            if (count == 0) return malformed(std::format("{} have an invalid count", what));
++            first = 1;
++        }
++        if (count == 0) return true;
++
++        const auto records = read(table.offset, count * kRecordSize, what);
++        if (!records) return false;
++        section.relocations.reserve(static_cast&lt;std::size_t&gt;(count - first));
++        for (std::uint64_t i = first; i &lt; count; ++i) {
++            const auto record =
++                records-&gt;subspan(static_cast&lt;std::size_t&gt;(i * kRecordSize), kRecordSize);
++            if (!parse_relocation(section, record, table.section_address, what)) return false;
++        }
++        return true;
++    }
++
++    bool parse_relocation(Section&amp; section, std::span&lt;const std::byte&gt; record,
++                          std::uint32_t section_address, std::string_view what) {
++        using Record = coff::RelocationRecord;
++        const auto address = load_le&lt;std::uint32_t&gt;(record, offsetof(Record, virtual_address));
++        Relocation relocation;
++        relocation.offset = address - section_address;  // オブジェクトでは通常0を引く
++        relocation.symbol_index =
++            load_le&lt;std::uint32_t&gt;(record, offsetof(Record, symbol_table_index));
++        relocation.type = load_le&lt;std::uint16_t&gt;(record, offsetof(Record, type));
++
++        // 知らないタイプは、適用するときに誤りとする。ここでは幅を0とみなす。
++        const RelocationInfo* info = find_relocation_info(relocation.type);
++        const std::uint32_t width = info ? info-&gt;width : 0;
++        if (address &lt; section_address || relocation.offset &gt; section.data.size() ||
++            width &gt; section.data.size() - relocation.offset) {
++            return malformed(
++                std::format("{}: address 0x{:X} is outside the section", what, address));
++        }
++        if (relocation.type != coff::kRelAbsolute &amp;&amp;
++            !object_.find_symbol(relocation.symbol_index)) {
++            return malformed(
++                std::format("{}: symbol #0x{:X} does not exist", what, relocation.symbol_index));
++        }
++        section.relocations.push_back(relocation);
++        return true;
++    }
++
+     // 形式の誤りを報告する。return文に書けるよう、常にfalseを返す。
+     bool malformed(std::string_view message) {
+         diagnostics_.error(DiagCode::MalformedObject, std::format("{}: {}", object_.path, message));
+@@ -247,6 +325,7 @@ private:
+     std::uint32_t symbol_count_ = 0;
+     std::span&lt;const std::byte&gt; symbol_table_;
+     std::span&lt;const std::byte&gt; string_table_;
++    std::vector&lt;RelocationTable&gt; relocation_tables_;  // object_.sections と同じ順
+ };
+ 
+ }  // namespace</pre>
+
+<p>確かめるのは次の点です。</p>
+
+<ul>
+<li>再配置の表がファイルの範囲に収まっている</li>
+<li>書き換える範囲が、セクションの中身に収まっている。位置だけでなく、<b>タイプごとの幅</b>も含めて調べる</li>
+<li>番号が、存在するシンボルを指している。補助レコードを指していれば誤り</li>
+</ul>
+
+<p>これらを読み込みの時点で保証しておけば、再配置を適用する第10章以降では、範囲を気にせず計算に集中できます。</p>
+
+<p>知らないタイプは、ここでは受け入れます。表示して調べられるほうが便利だからです。適用する段階では計算方法が分からないので、エラーにします（第11章）。</p>
+
+<h3>表示</h3>
+
+<p class="file">src/minilink_core/dump.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.cpp">
+@@ -104,6 +104,25 @@ void dump_symbols(const ObjectFile&amp; object, std::string&amp; out) {
+     }
+ }
+ 
++void dump_relocations(const ObjectFile&amp; object, std::string&amp; out) {
++    auto it = std::back_inserter(out);
++    for (std::size_t i = 0; i &lt; object.sections.size(); ++i) {
++        const Section&amp; section = object.sections[i];
++        if (section.relocations.empty()) continue;
++        std::format_to(it, "\nrelocations of #{:X} {}: {}\n", i + 1, section.name,
++                       section.relocations.size());
++        std::format_to(it, "  {:&lt;8}  {:&lt;8} {:&gt;8}  {}\n", "offset", "type", "addend", "symbol");
++        for (const Relocation&amp; r : section.relocations) {
++            const RelocationInfo* info = find_relocation_info(r.type);
++            const Symbol* symbol = object.find_symbol(r.symbol_index);
++            std::format_to(it, "  {:08X}  {:&lt;8} {:&gt;8X}  #{:X} {}\n", r.offset,
++                           info ? std::string(info-&gt;name) : std::format("({:X})", r.type),
++                           read_addend(section.data, r), r.symbol_index,
++                           symbol ? symbol-&gt;name : "");
++        }
++    }
++}
++
+ }  // namespace
+ 
+ std::string dump_object(const ObjectFile&amp; object) {
+@@ -111,6 +130,7 @@ std::string dump_object(const ObjectFile&amp; object) {
+         std::format("{}: x64 COFF object, {} bytes\n", object.path, object.bytes.size());
+     dump_sections(object, out);
+     dump_symbols(object, out);
++    dump_relocations(object, out);
+     return out;
+ }
+ </pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -33,6 +33,8 @@
+     &lt;ClCompile Include="file_system.cpp" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+     &lt;ClCompile Include="object_file.cpp" /&gt;
++    &lt;ClInclude Include="relocation.h" /&gt;
++    &lt;ClCompile Include="relocation.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/relocation_test.cpp</p>
+<pre data-src="tests/relocation_test.cpp">
+#include "minilink_core/relocation.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;array&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+TEST(RelocationInfo, KnowsNameAndWidth) {
+    EXPECT_EQ(find_relocation_info(coff::kRelAddr64)-&gt;name, "ADDR64");
+    EXPECT_EQ(find_relocation_info(coff::kRelAddr64)-&gt;width, 8u);
+    EXPECT_EQ(find_relocation_info(coff::kRelRel32)-&gt;name, "REL32");
+    EXPECT_EQ(find_relocation_info(coff::kRelRel32 + 5)-&gt;name, "REL32_5");
+    EXPECT_EQ(find_relocation_info(coff::kRelSection)-&gt;width, 2u);
+    EXPECT_EQ(find_relocation_info(0xFFFF), nullptr);
+}
+
+TEST(ReadAddend, ExtendsSignOf32BitValues) {
+    constexpr std::array kData = {std::byte{0xE8}, std::byte{0xFC}, std::byte{0xFF},
+                                  std::byte{0xFF}, std::byte{0xFF}, std::byte{0},
+                                  std::byte{0},    std::byte{0},    std::byte{0}};
+    EXPECT_EQ(read_addend(kData, {.offset = 1, .type = coff::kRelRel32}), -4);
+    EXPECT_EQ(read_addend(kData, {.offset = 1, .type = coff::kRelAddr64}), 0xFFFFFFFC);
+    EXPECT_EQ(read_addend(kData, {.offset = 1, .type = coff::kRelAbsolute}), 0);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/obj_builder.h（前章からの差分）</p>
+<pre data-diff="tests/obj_builder.h">
+@@ -43,6 +43,13 @@ public:
+         return index;
+     }
+ 
++    // section番目のセクションに再配置を加える。
++    void add_relocation(int section, std::uint32_t offset, std::uint32_t symbol,
++                        std::uint16_t type) {
++        sections_[section - 1].relocations += le(offset) + le(symbol) + le(type);
++        ++sections_[section - 1].relocation_count;
++    }
++
+     // 整数をリトルエンディアンの文字列にする。補助レコードを作るときに使う。
+     template &lt;std::unsigned_integral T&gt;
+     static std::string le(T value) {
+@@ -63,7 +70,7 @@ public:
+ 
+         std::size_t data_end =
+             sizeof(coff::FileHeader) + sections_.size() * sizeof(coff::SectionHeader);
+-        for (const Entry&amp; s : sections_) data_end += s.data.size();
++        for (const Entry&amp; s : sections_) data_end += s.data.size() + relocation_bytes(s).size();
+         const bool has_symbol_table = !symbols_.empty() || !strings.empty();
+ 
+         std::vector&lt;std::byte&gt; out;
+@@ -84,14 +91,20 @@ public:
+             put(out, std::uint32_t{0});  // virtual_address
+             put(out, s.size);
+             put(out, static_cast&lt;std::uint32_t&gt;(s.data.empty() ? 0 : data_offset));
+-            put(out, std::uint32_t{0});  // pointer_to_relocations
++            const std::string relocations = relocation_bytes(s);
++            put(out,
++                static_cast&lt;std::uint32_t&gt;(relocations.empty() ? 0 : data_offset + s.data.size()));
+             put(out, std::uint32_t{0});  // pointer_to_line_numbers
+-            put(out, std::uint16_t{0});  // number_of_relocations
++            put(out, overflows(s) ? std::uint16_t{0xFFFF}
++                                  : static_cast&lt;std::uint16_t&gt;(s.relocation_count));
+             put(out, std::uint16_t{0});  // number_of_line_numbers
+-            put(out, s.characteristics);
+-            data_offset += s.data.size();
++            put(out, s.characteristics | (overflows(s) ? coff::kSectionRelocOverflow : 0));
++            data_offset += s.data.size() + relocations.size();
++        }
++        for (const Entry&amp; s : sections_) {
++            put_bytes(out, s.data);
++            put_bytes(out, relocation_bytes(s));
+         }
+-        for (const Entry&amp; s : sections_) put_bytes(out, s.data);
+         if (!has_symbol_table) return out;
+ 
+         for (const SymbolEntry&amp; s : symbols_) {
+@@ -119,8 +132,19 @@ private:
+         std::uint32_t characteristics;
+         std::string data;
+         std::uint32_t size;
++        std::string relocations = "";
++        std::uint32_t relocation_count = 0;
+     };
+ 
++    // 件数が16ビットの欄に入らないか。0xFFFFは「あふれた」という印なので使えない。
++    static bool overflows(const Entry&amp; s) { return s.relocation_count &gt;= 0xFFFF; }
++
++    // あふれる場合は、件数を持つレコードを先頭に置く。
++    static std::string relocation_bytes(const Entry&amp; s) {
++        if (!overflows(s)) return s.relocations;
++        return le(s.relocation_count + 1) + le(0u) + le(coff::kRelAbsolute) + s.relocations;
++    }
++
+     struct SymbolEntry {
+         std::string name;
+         std::uint32_t value;</pre>
+
+<p class="file">tests/object_file_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/object_file_test.cpp">
+@@ -151,10 +151,66 @@ TEST_F(ObjectFileTest, RejectsTooManyAuxRecordsAndUnterminatedString) {
+     EXPECT_FALSE(parse(unterminated).has_value());
+ }
+ 
++TEST_F(ObjectFileTest, ReadsRelocations) {
++    const int text = builder.add_section(".text", kCode, std::string_view("\xE8\0\0\0\0", 5));
++    const auto add = builder.add_symbol("add", 0, 0, coff::kClassExternal);
++    builder.add_relocation(text, 1, add, coff::kRelRel32);
++    const auto object = parse(builder.build());
++
++    ASSERT_TRUE(object.has_value());
++    ASSERT_EQ(object-&gt;sections[0].relocations.size(), 1u);
++    const Relocation&amp; relocation = object-&gt;sections[0].relocations[0];
++    EXPECT_EQ(relocation.offset, 1u);
++    EXPECT_EQ(relocation.type, coff::kRelRel32);
++    EXPECT_EQ(object-&gt;find_symbol(relocation.symbol_index)-&gt;name, "add");
++}
++
++TEST_F(ObjectFileTest, ReadsRelocationCountAroundOverflow) {
++    for (const std::uint32_t count : {0xFFFEu, 0xFFFFu, 0x10000u}) {
++        SCOPED_TRACE(count);
++        ObjBuilder many;
++        const int data = many.add_section(".data", 0, "12345678");
++        const auto target = many.add_symbol("x", 0, 0, coff::kClassExternal);
++        for (std::uint32_t i = 0; i &lt; count; ++i) {
++            many.add_relocation(data, i % 5, target, coff::kRelAddr32);
++        }
++        const auto object = parse(many.build());
++        ASSERT_TRUE(object.has_value());
++        ASSERT_EQ(object-&gt;sections[0].relocations.size(), count);
++        EXPECT_EQ(object-&gt;sections[0].relocations[0].offset, 0u);
++        EXPECT_EQ(object-&gt;sections[0].relocations.back().offset, (count - 1) % 5);
++    }
++}
++
++TEST_F(ObjectFileTest, RejectsBrokenRelocations) {
++    auto parse_with = [&amp;](std::uint32_t offset, std::uint32_t symbol, std::uint16_t type) {
++        ObjBuilder broken;
++        const int data = broken.add_section(".data", 0, "12345678");
++        broken.add_symbol(".data", 0, data, coff::kClassStatic, ObjBuilder::le(8u));
++        broken.add_relocation(data, offset, symbol, type);
++        return parse(broken.build()).has_value();
++    };
++    EXPECT_TRUE(parse_with(4, 0, coff::kRelAddr32));   // 末尾ちょうど
++    EXPECT_FALSE(parse_with(5, 0, coff::kRelAddr32));  // 1バイトはみ出す
++    EXPECT_FALSE(parse_with(1, 0, coff::kRelAddr64));  // 8バイト書くタイプ
++    EXPECT_FALSE(parse_with(0xFFFFFFFF, 0, coff::kRelAddr32));
++    EXPECT_FALSE(parse_with(0, 1, coff::kRelAddr32));    // 補助レコード
++    EXPECT_FALSE(parse_with(0, 2, coff::kRelAddr32));    // 存在しない番号
++    EXPECT_TRUE(parse_with(0, 99, coff::kRelAbsolute));  // 何もしないので番号は見ない
++}
++
++TEST_F(ObjectFileTest, RejectsRelocationInBss) {
++    const int bss = builder.add_bss(".bss", 8);
++    const auto x = builder.add_symbol("x", 0, 0, coff::kClassExternal);
++    builder.add_relocation(bss, 0, x, coff::kRelAddr32);
++    EXPECT_FALSE(parse(builder.build()).has_value());
++}
++
+ TEST_F(ObjectFileTest, RejectsEveryTruncatedFile) {
+     builder.add_section("a_long_section_name", kCode, "\xC3");
+     builder.add_symbol("a_long_symbol_name", 0, 1, coff::kClassExternal);
+-    builder.add_section(".data", coff::kSectionInitializedData, "abc");
++    const int data = builder.add_section(".data", coff::kSectionInitializedData, "12345678");
++    builder.add_relocation(data, 0, 0, coff::kRelAddr64);
+     const std::vector&lt;std::byte&gt; whole = builder.build();
+     ASSERT_TRUE(parse(whole).has_value());
+ </pre>
+
+<p><code>ReadsRelocationCountAroundOverflow</code>は、65,534件、65,535件、65,536件で確かめます。65,535は16ビットで表せる最大の数ですが、<code>FFFF</code>は「あふれた」という印と区別が付かないので、<code>ObjBuilder</code>はあふれた形で書きます。境目の前後を試すのは、このような場所に間違いが集まりやすいからです。</p>
+
+<p><code>RejectsBrokenRelocations</code>では、「末尾にちょうど収まる」場合と「1バイトはみ出す」場合を並べています。</p>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -27,6 +27,7 @@
+     &lt;ClInclude Include="memory_file_system.h" /&gt;
+     &lt;ClInclude Include="obj_builder.h" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
++    &lt;ClCompile Include="relocation_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 6</pre>
+
+<pre data-log="ch06#dump" data-lines="2-10">
+relocations of #3 .data: 1
+  offset    type       addend  symbol
+  00000010  ADDR64          8  #8 ?numbers@@3PAHA
+
+relocations of #5 .text$mn: 3
+  offset    type       addend  symbol
+  00000002  REL32           4  #8 ?numbers@@3PAHA
+  00000012  REL32_4         0  #C ?flag@@3HA
+  00000026  REL32_1         0  #C ?flag@@3HA</pre>
+
+<p>3つの命令がどの変数を使うのか、すべて分かるようになりました。<code>main.obj</code>も見てみましょう。</p>
+
+<pre data-log="ch06#dump-main" data-lines="2-10">
+relocations of #3 .text$mn: 1
+  offset    type       addend  symbol
+  0000000F  REL32           0  #8 ?add@@YAHHH@Z
+
+relocations of #5 .pdata: 3
+  offset    type       addend  symbol
+  00000000  ADDR32NB        0  #A $LN3
+  00000004  ADDR32NB       18  #A $LN3
+  00000008  ADDR32NB        0  #D $unwind$main</pre>
+
+<p><code>.text$mn</code>の1件が、第1章で<code>dumpbin</code>を使って見た<code>add</code>への再配置です。<code>.pdata</code>の3件は、例外処理のための表が<code>main</code>の始まりと終わりを指すものです。終わりの位置は、同じシンボルに加数<code>18</code>を付けて表しています。</p>
+
+<p>7万件のセクションと、minilink自身のオブジェクトを、<code>dumpbin</code>と比べます。</p>
+
+<pre data-log="ch06#many-dump" data-lines="2-2">
+relocations of #4 .data: 70000</pre>
+
+<pre data-log="ch06#compare-many" data-lines="2-2">
+many.obj: dumpbin 70000 relocations, minilink 70000 relocations, identical</pre>
+
+<pre data-log="ch06#compare-driver" data-lines="2-2">
+driver.obj: dumpbin 13651 relocations, minilink 13651 relocations, identical</pre>
+
+<p>位置、タイプ、加数、シンボルの番号が、すべて同じ順序で一致しました。比較に使ったスクリプトは次のとおりです。</p>
+
+<p class="file">samples/ch06/compare.ps1</p>
+<pre data-src="samples/ch06/compare.ps1">
+# minilink --dump と dumpbin /relocations を比べる。位置、タイプ、加数、シンボル番号がすべて同じなら0を返す。
+param([Parameter(Mandatory)][string]$Path)
+
+$types = 'ADDR64|ADDR32NB|ADDR32|REL32(?:_[1-5])?|SECTION|SECREL'
+$expected = dumpbin /nologo /relocations $Path | ForEach-Object {
+    if ($_ -match "^ ([0-9A-F]{8})  ($types) +([0-9A-F]+(?: [0-9A-F]{8})?) +([0-9A-F]+) ") {
+        $bits = switch ($Matches[2]) { 'ADDR64' { 64 } 'SECTION' { 16 } default { 32 } }
+        $value = [Convert]::ToInt64($Matches[3].Replace(' ', ''), 16)
+        if ($bits -lt 64 -and $value -ge [Math]::Pow(2, $bits - 1)) { $value -= [long][Math]::Pow(2, $bits) }
+        '{0} {1} {2} {3}' -f $Matches[1], $Matches[2], $value, $Matches[4]
+    }
+}
+$actual = minilink --dump $Path | ForEach-Object {
+    if ($_ -match "^ +([0-9A-F]{8})  ($types) +(-?)([0-9A-F]+)  #([0-9A-F]+) ") {
+        $value = [Convert]::ToInt64($Matches[4], 16)
+        if ($Matches[3]) { $value = -$value }
+        '{0} {1} {2} {3}' -f $Matches[1], $Matches[2], $value, $Matches[5]
+    }
+}
+$same = [Linq.Enumerable]::SequenceEqual([string[]]@($expected), [string[]]@($actual))
+"$(Split-Path $Path -Leaf): dumpbin $(@($expected).Count) relocations, minilink $(@($actual).Count) relocations, $($same ? 'identical' : 'DIFFERENT')"
+if (-not $expected) { exit 1 }
+exit (-not $same)</pre>
+
+<p>本書の執筆時には、静的CRTの4つのライブラリ（<code>libcmt</code>、<code>libcpmt</code>、<code>libvcruntime</code>、<code>libucrt</code>）に含まれるx64のオブジェクトもすべて読み、セクション、シンボル、再配置の件数が、別に書いた読み取りプログラムの結果と一致することを確かめました。</p>
+
+<p>テストは累計47件です。これで<code>--dump</code>は、リンクに必要な情報をすべて表示できるようになりました。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>加数の置き場所は、形式によって違います。Linuxで使われるELFのx86-64では、加数を再配置レコードの中に持ちます。レコードは大きくなりますが、書き換える場所を先に読む必要はありません。COFFのリンカーを作るときに、ELFの説明をそのまま当てはめられない点の1つです。</p>
+
+<p>LLDは、再配置を<code>ObjectFile</code>の中に作り直さず、ファイルの中のレコードを必要なときに読みます。minilinkは、先に<code>std::vector&lt;Relocation&gt;</code>へ変換します。メモリーは余分に使いますが、検査が1か所で済み、<code>/bigobj</code>などの違いも読み込みの段階で吸収できます。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>再配置は、位置、シンボルの番号、タイプの3つからなる</li>
+<li>加数はレコードではなく、書き換える場所に入っている</li>
+<li><code>REL32_1</code>〜<code>REL32_5</code>の数字は、空欄の後ろに残る命令のバイト数を表す</li>
+<li>件数が<code>FFFF</code>で、あふれの属性があれば、先頭のレコードが実際の件数を持つ。その数は自分自身も含む</li>
+</ul>
+
+<ol>
+<li><code>read_second</code>が<code>numbers[3]</code>を返すように変えると、空欄の4バイトはどうなりますか。</li>
+<li>コンパイラーが、2バイトの変数に1000を代入する<code>66 C7 05 [4バイト] E8 03</code>という命令を出力したとします。再配置のタイプは何になるでしょうか。</li>
+<li>属性にあふれの印があるのに、件数が<code>FFFF</code>ではなく3だった場合、minilinkはどう読みますか。</li>
+<li><code>dump-main</code>の<code>.pdata</code>で、2番目の再配置の加数が<code>18</code>なのはなぜですか。第1章の逆アセンブルを見て説明してください。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch06">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COFF Relocations (Object Only)」「Type Indicators」「Section Flags」（<code>IMAGE_SCN_LNK_NRELOC_OVFL</code>）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/relocations">/RELOCATIONS</a>（Microsoft）：<code>dumpbin</code>のオプション</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64">x64 exception handling</a>（Microsoft）：<code>.pdata</code>の構造。詳しくは第29章で扱う</li>
+</ul>
+
+<footer><a href="ch05.html">← 第5章 シンボルと文字列テーブル</a> ／ <a href="index.html">目次</a></footer>
+</body>
+</html>

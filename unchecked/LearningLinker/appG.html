@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録G 練習問題の解答 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="index.html">目次</a></nav>
+<h1>付録G 練習問題の解答</h1>
+
+<h2 id="ch01">第1章</h2>
+<ol>
+<li>次の命令の番地は<code>140001013</code>なので、距離は<code>140001040 − 140001013 = 2D</code>。入る4バイトは<code>2D 00 00 00</code>です。</li>
+<li>LNK2019になります。<code>main.obj</code>が求めるのは<code>?add@@YAHHH@Z</code>（<code>int</code>が2つ）、<code>add.obj</code>にあるのは<code>?add@@YAHJJ@Z</code>（<code>long</code>が2つ）で、名前が一致しません。<code>link.exe</code> 14.52は、一致しそうな定義として後者を候補に挙げます。x64のWindowsでは<code>int</code>と<code>long</code>は同じ大きさですが、名前修飾では区別されます。</li>
+<li>シンボル解決です。番地を決める前に、1つの名前に定義が2つあると分かります。</li>
+<li>次の命令の番地は<code>14000102F + 4 = 140001033</code>。距離は<code>140001000 − 140001033 = −33</code>（16進数）です。32ビットの2の補数で表すと<code>FFFFFFCD</code>なので、入る4バイトは<code>CD FF FF FF</code>です。</li>
+</ol>
+
+<h2 id="ch02">第2章</h2>
+<ol>
+<li><code>0x200 − 1 = 0x1FF</code>を足すと<code>0x2544</code>。下位9ビットを0にして<code>0x2400</code>です。</li>
+<li>0を返します。15を足すと64ビットを超えて<code>7</code>に戻り、下位4ビットを消すと0になるためです。これを次の配置先と信じると、すでに置いたデータの上に重ねて書いてしまいます。だから、信頼できない値は渡す前に検査します。</li>
+<li>LNK2038の行には、設定の名前（<code>RuntimeLibrary</code>）、2つの値、2つの場所が書かれています。先頭にあるのが<code>MT_StaticRelease</code>を持つ側で、<code>gtest.lib</code>の中のオブジェクトなどです。末尾の<code>in main.obj</code>が、<code>MD_DynamicRelease</code>を持つ側です。ライブラリを<code>/MT</code>用に選んだまま、自分のコードだけを<code>/MD</code>にしたことが読み取れます。</li>
+</ol>
+
+<h2 id="ch03">第3章</h2>
+<ol>
+<li>処理が2段階に分かれているためです。<code>/BOGUS</code>は引数を解釈する段階で見つかります。<code>nofile.obj</code>は、解釈がすべて終わった後の、入力を読む段階で初めて開こうとします。</li>
+<li>なりません。禁止しているのは、応答ファイルの<b>中</b>に<code>@</code>を書くことだけです。2回展開され、<code>main.obj</code>と<code>add.obj</code>が2回ずつ入力になります。実際にリンクすれば重複定義になりますが、この章の段階では入力の大きさが4行表示されます。</li>
+<li><code>Options</code>に<code>bool verbose</code>を加え、<code>parse_option</code>に<code>/HELP</code>と同じ形の分岐を加え、<code>driver.cpp</code>の使い方の表示にも1行加えます。テストでは、指定すると<code>true</code>になること、指定しなければ<code>false</code>のままであること、大文字と小文字を区別しないことを確かめます。</li>
+</ol>
+
+<h2 id="ch04">第4章</h2>
+<ol>
+<li>ファイルヘッダーの20バイトと、40バイトのセクションヘッダー9個で、20 + 40 × 9 = 380バイト。16進数で<code>17C</code>です。中身は、早くてもこの位置から始まります。</li>
+<li>アラインメントの欄は<code>00300000</code>なので、4バイトです。最上位の<code>80000000</code>が立っているので、書き込めます。</li>
+<li>防げません。<code>cut.obj</code>は100バイトあるので、20バイト以上という検査は通ります。はみ出すのは、その後に続くセクションヘッダーの表です。読むたびに、その範囲を確かめる必要があります。</li>
+<li>セクションの中身がファイルからはみ出す場合の検査です。中身がなければ、どの長さで切っても、先にほかの検査で見つかるか、中身の検査を通らずに終わります。</li>
+</ol>
+
+<h2 id="ch05">第5章</h2>
+<ol>
+<li><code>300 + 12 × 10 = 420</code>（すべて16進数）です。シンボルの数には補助レコードも含まれているので、そのまま掛けます。</li>
+<li><code>foo_bar_baz</code>です。先頭の4バイトは、大きさが<code>11</code>（10進数で17）バイトだと言っていますが、実際には16バイトしかありません。minilinkは、文字列テーブルがファイルからはみ出しているとして拒否します。</li>
+<li><code>?counter@@3HA</code>のストレージクラスが、<code>static</code>から<code>external</code>に変わります。<code>/O1</code>などを付けない今回の設定では、<code>.bss</code>と<code>.text$mn</code>の順序も入れ替わり、それに伴ってセクション番号とシンボル番号も変わりました。番号はコンパイラーの都合で決まるので、当てにしてはいけません。</li>
+<li>再配置や弱い外部シンボルは、番号でシンボルを指します。飛ばしたシンボルを指すものがあれば、行き先がなくなります。また、1つのレコードが壊れているなら、ほかのレコードも信用できません。誤った内容のまま、実行ファイルを作ってしまうおそれがあります。</li>
+</ol>
+
+<h2 id="ch06">第6章</h2>
+<ol>
+<li><code>numbers[3]</code>は先頭から12バイト目なので、<code>0C 00 00 00</code>になります。</li>
+<li>空欄の後ろに、代入する値<code>E8 03</code>の2バイトが残るので、<code>REL32_2</code>です。</li>
+<li>普通の3件の再配置として読みます。先頭のレコードを件数として扱うのは、件数が<code>FFFF</code>のときだけです。なお「PE Format」では、この印があるのに件数が<code>FFFF</code>より少ないのは誤りとされています。minilinkは、読み取りに支障がないので受け入れています。</li>
+<li><code>.pdata</code>の2番目の欄は、関数の終わりの位置を表します。<code>main</code>の機械語は<code>18</code>（16進数）バイトなので、先頭を指す<code>$LN3</code>に<code>18</code>を足した位置が、終わりになります。</li>
+</ol>
+
+<h2 id="ch07">第7章</h2>
+<ol>
+<li><code>/bigobj</code>のレコードは20バイト（16進数で<code>14</code>）です。<code>224 + 14 × F = 224 + 12C = 350</code>（すべて16進数）になります。</li>
+<li>下位のバイトから並ぶので、値は<code>9C40</code>、つまり40,000番です。符号付き16ビットとして読むと、40000 − 65536 = −25536になります。</li>
+<li>短いインポート情報（<code>ShortImport</code>）です。先頭が<code>00 00 FF FF</code>で、版が0だからです。</li>
+<li>タイプの番号を、間違った意味で解釈するおそれがあります。たとえば4番は、x64では<code>REL32</code>ですが、ARM64では別の計算をするタイプです。エラーにならないまま、誤った値を書き込んでしまいます。</li>
+</ol>
+
+<h2 id="ch08">第8章</h2>
+<ol>
+<li><code>1000 + 10 = 1010</code>です。</li>
+<li><code>400</code>です。ヘッダーの合計は328 + 40 × 5 = 528バイト（16進数で<code>210</code>）なので、<code>200</code>には収まらず、次の<code>400</code>まで切り上げます。</li>
+<li>300になります。Windowsの終了コードは32ビットなので、256以上の値もそのまま返せます。</li>
+<li>終了コードが43（<code>2B</code>）になります。位置<code>201</code>は、<code>mov eax, 2A</code>の値の部分です。ヘッダーには中身を守る欄がないので、書き換えたことは検出されません。</li>
+</ol>
+
+<h2 id="ch09">第9章</h2>
+<ol>
+<li>RVA<code>2002</code>は<code>.data</code>の先頭から2バイト目なので、<code>400 + 2 = 402</code>です。RVA<code>3500</code>は<code>.bss</code>の中なので、ファイルにはありません。</li>
+<li><code>.rdata</code>は800バイト（16進数で<code>320</code>）になり、ファイル上では<code>400</code>バイトを使います。ファイル上の位置は、<code>.rdata</code>が<code>200</code>のまま、<code>.data</code>が<code>600</code>、<code>.text</code>が<code>800</code>へずれます。RVAは、<code>.rdata</code>が<code>1000</code>バイトに収まっているので、どれも変わりません。</li>
+<li>2,048バイトから14,336バイトに増えます。0でない初期値があると、<code>buffer</code>は<code>.data</code>に入ります。最初の1要素以外は0ですが、<code>.data</code>に入った変数は、全体をファイルに書かなければなりません。</li>
+<li><code>counter</code>に書き込むプログラムです。<code>.rdata</code>は読み取り専用なので、<code>counter = 6;</code>のような代入をした時点で、アクセス違反（<code>C0000005</code>）で終了します。読むだけなら動くので、発見が遅れます。</li>
+</ol>
+
+<h2 id="ch10">第10章</h2>
+<ol>
+<li>Pは<code>3000 + 4A = 304A</code>なので、<code>1000 - (304A + 4) = 1000 - 304E = -204E</code>、バイト列は<code>B2 DF FF FF</code>です。逆アセンブルの<code>3047</code>の行と一致します。</li>
+<li>行き先より4バイト後ろです。引くべき4を引かないので、値が4だけ大きくなります。</li>
+<li>呼ぶ側と呼ばれる側が一緒に動くので、距離が変わらないからです。<code>numbers</code>は<code>.data</code>にあるので、<code>.text</code>だけを動かすと距離が変わり、計算し直さなければなりません。</li>
+</ol>
+
+<h2 id="ch11">第11章</h2>
+<ol>
+<li><code>140000000 + 1000 + 8 = 140001008</code>です。</li>
+<li><code>REL32</code>は引き算なので、両方に含まれるイメージベースが消えます。<code>ADDR64</code>は番地そのものを書くので、消えません。</li>
+<li>成功します。EXE全体が4GBより下にあれば、番地が32ビットに収まるからです。代わりに、EXEを低い番地にしか置けなくなり、ASLRで選べる場所が大きく減ります。</li>
+</ol>
+
+<h2 id="ch12">第12章</h2>
+<ol>
+<li>正しくリンクでき、42を返します。<code>main.obj</code>の<code>helper</code>は静的なので、自分の中だけで解決されます。<code>add.obj</code>の<code>helper</code>が外部シンボルになっても、衝突しません。</li>
+<li>32です。<code>main.obj</code>の<code>helper</code>の代わりに、引数をそのまま返す<code>add.obj</code>の<code>helper</code>が呼ばれると、<code>add(30, 2)</code>になります。表に先に入ったほうが使われる場合は42のままなので、順番によって結果が変わります。</li>
+<li>気付きません。変数の修飾名には型が含まれるので、<code>?offset@@3FA</code>と<code>?offset@@3HA</code>は別の名前になり、<b>未定義</b>として報告されます。「型が違う」とは教えてくれません。<code>extern "C"</code>の変数なら名前が同じになり、エラーなしで誤った大きさのまま読み書きします。</li>
+</ol>
+
+<h2 id="ch13">第13章</h2>
+<ol>
+<li>LNK2005です。両方のオブジェクトに<code>offset</code>の定義が入ります。C++17以降なら<code>inline int offset = 1;</code>とします。または、ヘッダーには<code>extern int offset;</code>だけを書き、定義を1つのソースに置きます。</li>
+<li>引数の型です。未定義として報告されるのは<code>int __cdecl add(int,int)</code>で、定義したのは<code>add(int,long)</code>です。引数の型も名前の一部なので、別の関数とみなされます。</li>
+<li><code>extern "C"</code>の関数は修飾されないので、<code>'entry'</code>のように元の名前だけが表示されます。戻した結果が元と同じなら、括弧の部分を付けません。</li>
+</ol>
+
+<h2 id="ch14">第14章</h2>
+<ol>
+<li>必要ありません。1ページ（4,096バイト）に満たなければ、ガードページを飛び越えないからです。</li>
+<li><code>memset</code>はコンパイラーが特別に扱う組み込み関数なので、<code>/O2</code>や<code>/Oi</code>で組み込み関数を有効にしていると、定義がコンパイルエラー（C2169）になります。<code>/O1</code>だけならエラーにはなりません。<code>#pragma function</code>は、組み込みではなく普通の関数として扱うように指示します。</li>
+<li>成功します。リンカーは型も大きさも調べず、名前だけを結び付けます。<code>_fltused</code>の値は使われないので、動作にも影響しません。</li>
+</ol>
+
+<h2 id="ch15">第15章</h2>
+<ol>
+<li>何も報告しません。先に渡したオブジェクトの<code>area</code>が選ばれ、両方のソースがそれを使います。渡す順番を変えると結果が変わります。</li>
+<li>普通の関数を2回定義したのは誤りなので、報告しなければなりません。ANYにすると、別々の関数がたまたま同じ名前になっていても、片方が黙って消えてしまいます。</li>
+<li>先に見つけたほうです。後のほうが<b>大きい</b>ときだけ置き換えます。</li>
+</ol>
+
+<h2 id="ch16">第16章</h2>
+<ol>
+<li>2番から5番まで、すべてです。たどった先の2番が残るので、従うものも残ります。</li>
+<li>ローカル配列をなくしても、<code>count</code>が<code>fill</code>などのほかの関数を呼ぶなら、呼び出し規約でスタックが必要なので2件のままです。呼び出しもなくなれば、<code>entry</code>の1件だけになります。</li>
+<li>無限ループになり、終わりません。クラッシュならすぐに失敗と分かりますが、終わらない処理は時間切れまで待つことになり、原因も表示されません。</li>
+</ol>
+
+<h2 id="ch17">第17章</h2>
+<ol>
+<li>先に呼ばれます。<code>T</code>は<code>U</code>より前なので、表の前のほうに並びます。</li>
+<li>最初の要素が番兵の0なので、0番地を呼び出してアクセス違反になります。セクションの間にアラインメントのすき間ができた場合も、そこは0になるので、確認が必要です。</li>
+<li><code>.data</code>、<code>.data$a</code>、<code>.data$b</code>の順です。<code>$</code>のない名前は、ほかの名前の先頭と一致する短い文字列なので、最初に来ます。</li>
+</ol>
+
+<h2 id="ch18">第18章</h2>
+<ol>
+<li>8バイトです。大きいほうに合わせるだけで、エラーにはなりません。型が違っても、リンカーは気付きません。</li>
+<li>C++には仮定義がないので、<code>total</code>は0で初期化された普通の定義になり、<code>.bss</code>に置かれます。COMMONはそちらに譲るので、リンクは成功し、結果は42のままです。</li>
+<li><code>ML3006</code>（届かない）です。番地<code>2A</code>は、<code>140000000</code>付近にある命令から4GB以上離れているので、32ビットの距離で表せません。</li>
+</ol>
+
+<h2 id="ch19">第19章</h2>
+<ol>
+<li>67は16進数で<code>43</code>です。<code>82 + 3C + 43 = 101</code>で奇数なので、1バイト詰めて<code>102</code>から始まります。</li>
+<li>番号が欄に入らないので、第2リンカーメンバーでは表せません。第1リンカーメンバーは位置を32ビットで直接書くので、メンバーの数には制限がありません。</li>
+<li><code>03000000</code>、つまり50,331,648個に見えます。必要な大きさがメンバーの大きさを超えるので、索引が壊れているというエラーになります。</li>
+</ol>
+
+<h2 id="ch20">第20章</h2>
+<ol>
+<li><code>main.obj</code>からの参照は<code>L1.lib</code>から探すので、<code>c1.obj</code>が選ばれます。<code>b</code>からの参照も、そのときには定義があるので同じものを使います。<code>a()</code>が1、<code>b()</code>が100、<code>c()</code>が100で、合計は201です。</li>
+<li>どちらも大きくなりません。参照されなければ取り込まれないからです。グローバルコンストラクターの場合は、<b>呼ばれるはずのコンストラクターが呼ばれない</b>という不具合になります。<code>/INCLUDE</code>（第24章）などで、強制的に取り込む必要があります。</li>
+<li>差し替えた関数が入っているメンバーを、ほかの理由で取り込むときです。同じメンバーにある別の関数が必要になると、丸ごと取り込まれ、差し替えたはずの関数とぶつかります。</li>
+</ol>
+
+<h2 id="ch21">第21章</h2>
+<ol>
+<li><code>ExitProcess</code>の11文字とNULで12、<code>KERNEL32.dll</code>とNULで13なので、25 = <code>19</code>です。</li>
+<li><code>0004</code>は2進数で<code>001 00</code>なので、種類は0（code）、名前の種類は1（シンボル名と同じ）です。<code>0005</code>は種類が1（data）に変わります。</li>
+<li>サンクは「飛ぶ命令」なので、変数の代わりになりません。その名前を変数だと思って読むと、命令のバイト列が読めてしまいます。未定義のエラーにするほうが安全です。</li>
+</ol>
+
+<h2 id="ch22">第22章</h2>
+<ol>
+<li>実行を始めるだけなら、IATの初期値から名前を探せるので動く場合があります（ILTのRVAが0なら、ローダーはIATを読みます）。しかし、書き換えた後には名前の情報が消えるので、デバッガーなどの道具が困ります。</li>
+<li>DLLごとの先頭の0が2つ、項目が3つ、最後の0が1つで6項目、48バイトです。</li>
+<li>呼び出しのたびに、サンクの<code>jmp</code>を1回余分に通ります。命令が1つ増えるだけでなく、サンクの分だけコードも大きくなります。</li>
+</ol>
+
+<h2 id="ch23">第23章</h2>
+<ol>
+<li><code>MSVCRT.lib</code>と<code>LIBCMT.lib</code>の両方が既定のライブラリになります。2種類のCRTが混ざり、重複や、実行時の不具合の原因になります。第30章で、これを見つけて拒否します。</li>
+<li>利用者が<code>/MD</code>と<code>/MT</code>のどちらを使うか分からないからです。名前を書かなければ、利用者のオブジェクトの指定に従います。ただし、<code>/MD</code>と<code>/MT</code>では生成されるコードも違うので、これだけで両方に対応できるとは限りません。</li>
+<li>表の順に調べるので<code>main</code>です。<code>/SUBSYSTEM:WINDOWS</code>を付ければ、<code>WinMain</code>になります。</li>
+</ol>
+
+<h2 id="ch24">第24章</h2>
+<ol>
+<li><code>default_hook</code>は普通の定義なので、<code>hook.obj</code>のものと重複してエラーになります。差し替えたいのは<code>hook</code>だけなので、そちらだけを定義します。</li>
+<li>名前の問題だけは隠せます。しかし、<code>__chkstk</code>の代わりに何もしない関数を使うと、第14章で見たようにスタックを確かめずに進み、実行時に落ちます。リンクが通ることと、正しく動くことは別です。</li>
+<li>ライブラリにせず、オブジェクトを直接リンクする方法、そのメンバーの関数を1つ明示的に呼ぶ方法、<code>link.exe</code>なら<code>/WHOLEARCHIVE</code>でライブラリ全体を取り込む方法があります。</li>
+</ol>
+
+<h2 id="ch25">第25章</h2>
+<ol>
+<li><code>0000000140000000</code>です。minilinkが作るEXEは、まだ固定の番地に置かれるからです。第31章でASLRに対応すると、起動するたびに変わり得ます。</li>
+<li>COFFのシンボルの値は32ビットなので、<code>140000000</code>が入りません。また、第31章でイメージが別の番地に置かれるようになると、絶対シンボルは動かないので、間違った番地になります。</li>
+<li>動作はしますが、ローダーがセキュリティクッキーを乱数にしないなど、一部の保護が働きません。<code>/GS</code>を使うなら、CRTと一緒にリンクするのが基本です。</li>
+</ol>
+
+<h2 id="ch26">第26章</h2>
+<ol>
+<li>42です。ライブラリに定義があっても探さないので、<code>default_greeting</code>が使われます。</li>
+<li>できません。CRTがEXEとDLLのそれぞれに1つずつ入り、別々に管理されるからです。確保した側で解放します。<code>/MD</code>なら、両方が同じDLLのCRTを使うので問題は起きません。</li>
+<li>コンパイラーが、本物の<code>??_E</code>をCOMDATとして作ります。本来の定義があるので、弱い外部シンボルの代わりは使われません。</li>
+</ol>
+
+<h2 id="ch27">第27章</h2>
+<ol>
+<li>コンストラクターの中で登録した関数は、<code>global</code>のデストラクターより先に登録されます（デストラクターの登録は、コンストラクターが終わった後です）。逆順に呼ばれるので、<code>destructor</code>、<code>atexit</code>の順になります。</li>
+<li>動きます。検証スクリプトの<code>readonly</code>で確かめています。ローダーは名前ではなく、データディレクトリーで例外の表を探すからです（第29章）。</li>
+<li>並べ替えて<code>.bss</code>が後ろに来るので、ファイル上は<code>100</code>を切り上げた<code>200</code>バイトです。メモリー上は<code>5100</code>バイト（アラインメントのすき間があれば、その分だけ大きくなる）です。</li>
+</ol>
+
+<h2 id="ch28">第28章</h2>
+<ol>
+<li>入りません。ひな形には0などが入り、コンストラクターは、そのスレッドで最初に使う前に実行されます。コンパイラーが、初期化済みかどうかを調べるコードを加えます。</li>
+<li>1つのスレッドにつき1MBを複製するので、約100MBです。大きな配列を<code>thread_local</code>にするときは注意が必要です。</li>
+<li>終了コードだけでなく、表示された値まで確かめる実行テストを用意することです。また、<code>link.exe</code>で作ったEXEのデータディレクトリーと見比べ、<code>link.exe</code>だけが設定している欄がないかを調べる方法も役に立ちます。</li>
+</ol>
+
+<h2 id="ch29">第29章</h2>
+<ol>
+<li>1回比べるたびに半分になるので、約10回です（2の10乗 = 1024）。</li>
+<li>その関数のアンワインド情報です。MASMでは、<code>PROC FRAME</code>と<code>.allocstack</code>、<code>.endprolog</code>などの指示を書くと、<code>.pdata</code>と<code>.xdata</code>が作られます。第26章の<code>weak.asm</code>のように書かないと、例外がその関数を通り抜けられません。</li>
+<li>デバッガーの呼び出し履歴、プロファイラー、異常終了したときのダンプの解析などです。<code>__try</code>と<code>__except</code>を使う構造化例外処理でも必要です。</li>
+</ol>
+
+<h2 id="ch30">第30章</h2>
+<ol>
+<li>デバッグ用（<code>/MTd</code>か<code>/MDd</code>）とリリース用（<code>/MT</code>か<code>/MD</code>）のオブジェクトです。値は、標準の設定ではデバッグ用が2、リリース用が0です。</li>
+<li><code>#ifdef MYLIB_WIDE</code>のときに<code>#pragma detect_mismatch("MYLIB_WIDE", "1")</code>、そうでなければ<code>"0"</code>と書きます。</li>
+<li>それぞれが自分のCRTを持つので、混ぜてリンクすることとは違い、可能です。ただし、一方で確保したメモリーを他方で解放したり、<code>std::string</code>や<code>FILE*</code>を境界を越えて渡したりしてはいけません。</li>
+</ol>
+
+<h2 id="ch31">第31章</h2>
+<ol>
+<li>ページ<code>3000</code>のブロックが<code>8 + 2 × 2 = 12</code>バイト、ページ<code>4000</code>のブロックが<code>8 + 2 + 詰め物2 = 12</code>バイトで、合計24バイトです。</li>
+<li>番地そのものを書いた場所が1つもないからです。直す場所がなければ、どこに置いてもそのまま動きます。<code>RELOCS_STRIPPED</code>の印がないことで、「情報を捨てた」のではなく「直す場所がない」と分かります。</li>
+<li>項目が<code>512 × 2 = 1024</code>バイト、ヘッダーが8バイトで、1032バイトです。4096バイトのページに対して約25%です。</li>
+</ol>
+
+<h2 id="ch32">第32章</h2>
+<ol>
+<li>10から500までの491項目が必要なので、<code>491 × 4 = 1964</code>バイトです。使わない番号の分は0になります。</li>
+<li>一部の名前だけが見つからなくなります。二分探索が途中で反対側に進んでしまうからです。どの名前が見つからないかは並び方によるので、原因に気付きにくい不具合です。</li>
+<li>できます。<code>answer</code>は<code>.data</code>にあるので、書き込める場所です。同じプロセスのすべてのモジュールに影響するので、変数を直接公開するより、関数を通して読み書きするほうが安全です。</li>
+</ol>
+
+<h2 id="ch33">第33章</h2>
+<ol>
+<li><code>answer</code>が未定義のエラーになります。ライブラリには<code>__imp_answer</code>しかないからです。</li>
+<li>付けないと<code>call twice</code>となり、サンクの<code>jmp</code>を経由してIATの番地へ飛びます。付けると<code>call [__imp_twice]</code>となり、直接飛びます。ジャンプ1回分の違いです。</li>
+<li>リンクは成功します。リンカーはDLLそのものを読まないからです。実行すると、ローダーがDLLを見つけられず、起動に失敗します。</li>
+</ol>
+
+<h2 id="ch34">第34章</h2>
+<ol>
+<li>目次の中の位置は「目次の先頭からの距離」ですが、中身の場所は「イメージの先頭からの距離」（RVA）で書く決まりだからです。RVAは、<code>.rsrc</code>を置く場所が決まるまで分かりません。</li>
+<li>ありません。<code>rc</code>と<code>cvtres</code>をやり直し、リンクし直すだけです。</li>
+<li>必ずしも不具合ではありません。版の判定が「宣言した範囲」の答えになるだけです。ただし、判定の結果で動きを変えているなら、Windows 10用の機能が使われないままになります。</li>
+</ol>
+
+<h2 id="ch35">第35章</h2>
+<ol>
+<li>仮想関数テーブル（vftable）です。コンストラクターがテーブルの番地を書き込むので、コンストラクターが残ればテーブルが残り、テーブルの<code>ADDR64</code>再配置から、すべての仮想関数が残ります。呼ばれない仮想関数も捨てられません。</li>
+<li>公開した関数や<code>DllMain</code>から届かなければ、捨てられます。</li>
+<li>直りません。原因は、そのメンバーがライブラリから<b>取り込まれていない</b>こと（第20章）です。誰もその変数を参照しないからです。<code>/INCLUDE</code>で名前を指定するか、<code>.obj</code>を直接渡す必要があります。</li>
+</ol>
+
+<h2 id="ch36">第36章</h2>
+<ol>
+<li>ポインターの大きさと扱いは、指す先の型によらないからです。<code>T</code>を返す関数では、型の大きさや複製の方法が違うので、別の機械語になることが多くなります。</li>
+<li>まとめられます。1回目に同じ色になり、参照先はどちらも「自分と同じ色」なので、2回目でも分かれません。</li>
+<li>関数の中身を変えることです。たとえば、違う定数を<code>volatile</code>な変数に書くと、機械語が変わります。番地を目印に使わず、番号や変数の番地で区別するほうが確実です。</li>
+</ol>
+
+<h2 id="ch37">第37章</h2>
+<ol>
+<li><code>__scrt_acquire_startup_lock</code>です。RVA <code>12D0</code>は番地<code>1400012D0</code>で、<code>1400012B0</code>から始まり、次の関数は<code>140001300</code>から始まります。</li>
+<li>オブジェクトごとの大きさで、どのファイルのデータかを絞ります。次に、そのオブジェクトの<code>.rdata</code>のシンボルを見て、大きな表や文字列を探します。</li>
+<li>EXEからは消えます。CRTはDLL（<code>ucrtbase.dll</code>など）の中にあり、EXEにはインポートだけが入るからです。</li>
+</ol>
+
+<h2 id="ch38">第38章</h2>
+<ol>
+<li>10%の部分が1%になるので、全体は91%になります。約9%しか速くなりません。</li>
+<li>結果を使わないので、コンパイラーが計算を消したからです。測っているのは、空のループです。</li>
+<li>ほかのプログラム（ウイルス対策ソフト、更新など）の動作、CPUの温度による速度の変化、性能の違うコアへの割り当て、ファイルのキャッシュです。計測の回数を増やし、最小値も一緒に見ます。</li>
+</ol>
+
+<h2 id="ch39">第39章</h2>
+<ol>
+<li>対応付けるだけでは、中身は用意されません。解析で初めて触れたときに、ページ単位で用意されるので、その時間が解析に含まれるようになったからです。</li>
+<li>名前が指している<code>ObjectFile::bytes</code>か<code>owned_names</code>を、名前を使い終わるまで残しておくことです。</li>
+<li>表示の順番が、標準ライブラリの版などによって変わります。同じ入力なら同じ結果、という性質が失われます。</li>
+</ol>
+
+<h2 id="ch40">第40章</h2>
+<ol>
+<li>0.1 + 0.9 / 8 = 0.2125なので、約4.7倍です。</li>
+<li>要素の数や領域の位置を、複数のスレッドが同時に書き換えます。要素が失われたり、解放した領域に書いたりします。C++では未定義動作です。</li>
+<li>各セクションの内容と参照先を集めてハッシュ値を求めるところが「計算」です。色の番号を割り当てるところは、セクションの順に行わないと、番号が毎回変わります。ただし、番号そのものが変わっても、まとめる組が同じで、残すものを順番で選べば、結果は同じになります。</li>
+</ol>
+
+<h2 id="ch41">第41章</h2>
+<ol>
+<li>EXEの内容が同じなので、GUIDも同じになります。しかし、PDBの行番号は変わっています。古いPDBと新しいPDBを取り違えても、気付けません。次の章で、PDBの内容も計算に含めます。</li>
+<li>イメージをメモリーに読み込まずに、ファイルとして調べるときです。<code>dumpbin</code>のような道具や、異常終了の記録を後から調べるデバッガーが使います。</li>
+<li>RSDSレコードのPDBのパスです。ほかに、<code>__FILE__</code>マクロや<code>assert</code>の文字列にも、ソースファイルのパスが入ることがあります。</li>
+</ol>
+
+<h2 id="ch42">第42章</h2>
+<ol>
+<li>5000バイトは2ブロック、4096バイトは1ブロックです。2つ目のブロックの残りは使われません。</li>
+<li>4097番は、空きブロック表の場所です。中身がそこにあると、空きブロック表を読む側や更新する側が、中身を表とみなしたり、上書きしたりします。</li>
+<li>番地から関数名を調べることはできるので、コールスタックは表示できます。関数名を指定してブレークポイントを置くような、名前から番地を探す操作はできません。</li>
+</ol>
+
+<h2 id="ch43">第43章</h2>
+<ol>
+<li>両方のモジュールに、同じ番地の関数の情報が入ります。中身が同じなら大きな害はありませんが、PDBが大きくなります。片方が別の行番号を持つ場合（例えば、オプションが違う場合）は、選ばれなかった側の行番号が使われる恐れがあります。</li>
+<li><code>F2</code>にある、ファイルの位置です。行番号の表は、<code>F4</code>の中の位置でファイルを指しています。</li>
+<li>PDBにあるチェックサムと、今のソースファイルから計算したチェックサムを比べます。</li>
+</ol>
+
+<h2 id="ch44">第44章</h2>
+<ol>
+<li>同じ入力でも、通る順序が毎回変わります。「新しい場所を通ったか」の判断が乱れ、見つかった異常を再現できないこともあります。スレッドを作る時間も、毎回かかります。</li>
+<li>ほとんどありません。minilinkは、先頭のクラスIDを見ただけでエラーにするので、その先のコードを通りません。その検査だけなら、1つあれば十分です。</li>
+<li>例：セクションの再配置の個数が0で「個数があふれた」という属性が付いている、補助レコードの個数が残りのシンボルの数より大きい、大きさが0なのに中身の位置がファイルの外にある、などです。</li>
+</ol>
+
+<h2 id="ch45">第45章</h2>
+<ol>
+<li>リンカーが違うからです。セクションの並べ方、取り込むコードの選び方、ヘッダーの細かい値などは、リンカーごとに決めてよい部分です。違っていても、どちらも正しく動きます。</li>
+<li>複数のライブラリに同じ名前の定義があるとき、どちらが使われるかが、フォルダーの状態で変わります。別のコンピューターでビルドすると、違う結果になり得ます。</li>
+<li>先頭の印（BOM）で見分けます。印がなければUTF-8とみなします。UTF-16の英字は、2バイトのうち1つが0なので、NULの混じった文字列として扱われます。minilinkはNULも区切りとみなすので、1文字ずつの引数に分かれ、ファイルが見つからないというエラーになります。</li>
+</ol>
+
+<h2 id="ch46">第46章</h2>
+<ol>
+<li>コンパイラーは、その関数がどこからも使われていないと判断して、消すことがあります。すると、普通のオブジェクトの参照が残り、リンカーが未解決のシンボルのエラーを出します。</li>
+<li>2つの関数A、Bをまとめると、Bを呼んでいた場所もAを指します。Bだけを変更すると、もうまとめられません。Bを別の場所に作り、Bを呼んでいた場所をすべて直す必要があります。しかし、まとめたあとの命令を見ても、AとBのどちらを呼んでいたのかは分かりません。</li>
+<li>ELFは、<code>201170 - 4 - 20118C</code> = <code>-20</code>（16進数）です。COFFは、<code>201170 + 0 - (20118C + 4)</code> = <code>-20</code>です。同じ値になります。</li>
+</ol>
+</body>
+</html>

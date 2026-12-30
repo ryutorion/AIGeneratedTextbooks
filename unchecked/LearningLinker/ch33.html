@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第33章 インポートライブラリを作る - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch32.html">← 第32章</a> ／ <a href="index.html">目次</a> ／ <a href="ch34.html">第34章 →</a></nav>
+<p class="part">第7部 ローダーとの協調</p>
+<h1>第33章 インポートライブラリを作る</h1>
+
+<p>DLLはできましたが、<code>LoadLibrary</code>と<code>GetProcAddress</code>で1つずつ探すのは面倒です。普通の関数のように呼び出すには、<b>インポートライブラリ</b>が必要です。第21章で読んだ形式を、今度は書きます。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch33/app.cpp</p>
+<pre data-src="samples/ch33/app.cpp">
+#include &lt;cstdio&gt;
+
+extern "C" __declspec(dllimport) int add(int a, int b);
+extern "C" __declspec(dllimport) int answer;
+int twice(int value);  // dllimport を付けなくても、関数なら呼び出せる
+
+int main() {
+    std::printf("add(20, 22) = %d, answer = %d, twice(21) = %d\n", add(20, 22), answer, twice(21));
+}</pre>
+
+<pre data-log="ch33-before#dll">
+&gt; minilink math.obj /DLL; Get-ChildItem math.* | ForEach-Object Name
+math.cpp
+math.dll
+math.obj
+[exit code: 0]</pre>
+
+<pre data-log="ch33-before#app">
+&gt; minilink app.obj math.lib
+minilink: error ML2001: cannot read 'math.lib': file not found
+[exit code: 1]</pre>
+
+<p>DLLはできましたが、<code>math.lib</code>がありません。</p>
+
+<h2>2. 仕組み</h2>
+
+<p>インポートライブラリは、アーカイブ（第19章）に短縮インポート（第21章）を並べたものです。DLLを作るときには、公開するものがすべて分かっているので、同時に作れます。</p>
+
+<div class="table"><table>
+<tr><th>公開するもの</th><th>索引に載せる名前</th></tr>
+<tr><td>関数<code>add</code></td><td><code>__imp_add</code>と<code>add</code></td></tr>
+<tr><td>変数<code>answer</code></td><td><code>__imp_answer</code>だけ</td></tr>
+<tr><td><code>PRIVATE</code>を付けたもの</td><td>載せない</td></tr>
+</table></div>
+
+<p>変数に<code>answer</code>という名前を載せないのは、<code>jmp</code>で飛ぶだけの関数（サンク、第22章）では、変数の代わりにならないからです。<code>__declspec(dllimport)</code>を付け忘れると、未定義のエラーになります。間違った場所を読み書きするより、ずっと良い結果です。</p>
+
+<h3><code>link.exe</code>のための部品</h3>
+
+<p>minilinkは、短縮インポートだけがあればインポート表を作れます。しかし<code>link.exe</code>は、表の一部を<b>ライブラリの中のオブジェクト</b>から受け取ります。<code>link.exe</code>が作ったライブラリを調べると、先頭に3つの普通のCOFFオブジェクトがありました。</p>
+
+<div class="table"><table>
+<tr><th>定義する名前</th><th>中身</th></tr>
+<tr><td><code>__IMPORT_DESCRIPTOR_math</code></td><td>ディスクリプター（<code>.idata$2</code>）とDLLの名前</td></tr>
+<tr><td><code>__NULL_IMPORT_DESCRIPTOR</code></td><td>ディスクリプターの並びの終わり（<code>.idata$3</code>）</td></tr>
+<tr><td><code>\x7Fmath_NULL_THUNK_DATA</code></td><td>ILTとIATの終わり（<code>.idata$4</code>、<code>.idata$5</code>）</td></tr>
+</table></div>
+
+<p>ここでも、<code>$</code>の後ろの番号による整列（第17章）が使われています。自分のリンカーだけで使えるライブラリでは不便なので、この3つも作ります。</p>
+
+<h2>3. 実装</h2>
+
+<p>3つの部品に分けます。1つ目は、COFFオブジェクトの書き出しです。</p>
+
+<p class="file">src/minilink_core/object_writer.h</p>
+<pre data-src="src/minilink_core/object_writer.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// object をCOFFオブジェクトのバイト列にする。
+// 対象は、補助レコードを持たない小さなオブジェクト（SyntheticObject で作ったもの）だけ。
+std::vector&lt;std::byte&gt; write_object(const ObjectFile&amp; object);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/object_writer.cpp</p>
+<pre data-src="src/minilink_core/object_writer.cpp">
+#include "minilink_core/object_writer.h"
+
+#include &lt;cassert&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstring&gt;
+#include &lt;string&gt;
+#include &lt;variant&gt;
+
+#include "minilink_core/bytes.h"
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+class StringTable {
+public:
+    // 8文字までの名前はそのまま書き、長い名前は、文字列テーブルでの位置を書く。
+    void set_name(char (&amp;field)[8], const std::string&amp; name) {
+        if (name.size() &lt;= sizeof(field)) {
+            std::memcpy(field, name.data(), name.size());
+            return;
+        }
+        const auto offset = static_cast&lt;std::uint32_t&gt;(sizeof(std::uint32_t) + text_.size());
+        std::memcpy(field + 4, &amp;offset, sizeof(offset));
+        append_string(text_, name);
+    }
+    void write(std::vector&lt;std::byte&gt;&amp; out) const {
+        append(out, static_cast&lt;std::uint32_t&gt;(sizeof(std::uint32_t) + text_.size()));
+        out.append_range(text_);
+    }
+
+private:
+    std::vector&lt;std::byte&gt; text_;
+};
+
+}  // namespace
+
+std::vector&lt;std::byte&gt; write_object(const ObjectFile&amp; object) {
+    // セクションごとに、中身と再配置を続けて置く。
+    std::size_t offset =
+        sizeof(coff::FileHeader) + object.sections.size() * sizeof(coff::SectionHeader);
+    std::vector&lt;std::byte&gt; headers;
+    std::vector&lt;std::byte&gt; contents;
+    for (const Section&amp; section : object.sections) {
+        assert(section.name.size() &lt;= 8 &amp;&amp; section.relocations.size() &lt; 0xFFFF);
+        coff::SectionHeader header{
+            .size_of_raw_data = static_cast&lt;std::uint32_t&gt;(section.data.size()),
+            .pointer_to_raw_data = static_cast&lt;std::uint32_t&gt;(offset),
+            .pointer_to_relocations = static_cast&lt;std::uint32_t&gt;(offset + section.data.size()),
+            .number_of_relocations = static_cast&lt;std::uint16_t&gt;(section.relocations.size()),
+            .characteristics = section.characteristics,
+        };
+        std::memcpy(header.name, section.name.data(), section.name.size());
+        append(headers, header);
+
+        contents.append_range(section.data);
+        for (const Relocation&amp; relocation : section.relocations) {
+            append(contents, relocation.offset);
+            append(contents, relocation.symbol_index);
+            append(contents, relocation.type);
+        }
+        offset = sizeof(coff::FileHeader) + object.sections.size() * sizeof(coff::SectionHeader) +
+                 contents.size();
+    }
+
+    std::vector&lt;std::byte&gt; out;
+    append(out, coff::FileHeader{
+                    .machine = object.machine,
+                    .number_of_sections = static_cast&lt;std::uint16_t&gt;(object.sections.size()),
+                    .pointer_to_symbol_table = static_cast&lt;std::uint32_t&gt;(offset),
+                    .number_of_symbols = static_cast&lt;std::uint32_t&gt;(object.symbols.size()),
+                });
+    out.append_range(headers);
+    out.append_range(contents);
+
+    StringTable strings;
+    for (const Symbol&amp; symbol : object.symbols) {
+        assert(std::holds_alternative&lt;std::monostate&gt;(symbol.aux));
+        coff::SymbolRecord record{
+            .value = symbol.value,
+            .section_number = static_cast&lt;std::int16_t&gt;(symbol.section_number),
+            .type = symbol.type,
+            .storage_class = symbol.storage_class,
+        };
+        strings.set_name(record.name, symbol.name);
+        out.append_range(std::as_bytes(std::span(&amp;record, 1)));
+    }
+    strings.write(out);
+    return out;
+}
+
+}  // namespace minilink</pre>
+
+<p><code>SyntheticObject</code>（第18章）が作るものを、そのままファイルの形にします。</p>
+
+<p>2つ目は、アーカイブの書き出しです。</p>
+
+<p class="file">src/minilink_core/archive_writer.h</p>
+<pre data-src="src/minilink_core/archive_writer.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// ライブラリに入れる1つのファイル。
+struct NewMember {
+    std::string name;
+    std::vector&lt;std::byte&gt; data;
+    std::vector&lt;std::string&gt; symbols;  // 索引に載せる名前
+};
+
+std::vector&lt;std::byte&gt; write_archive(std::span&lt;const NewMember&gt; members);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/archive_writer.cpp</p>
+<pre data-src="src/minilink_core/archive_writer.cpp">
+#include "minilink_core/archive_writer.h"
+
+#include &lt;algorithm&gt;
+#include &lt;bit&gt;
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;string_view&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/bytes.h"
+
+namespace minilink {
+namespace {
+
+void append_text(std::vector&lt;std::byte&gt;&amp; out, std::string_view text) {
+    out.append_range(std::as_bytes(std::span(text)));
+}
+
+// ヘッダーと中身を加える。日付は0にして、同じ入力から同じ出力を作る。
+void append_member(std::vector&lt;std::byte&gt;&amp; out, std::string_view name,
+                   std::span&lt;const std::byte&gt; data) {
+    append_text(
+        out, std::format("{:&lt;16}{:&lt;12}{:&lt;6}{:&lt;6}{:&lt;8}{:&lt;10}`\n", name, 0, "", "", 0, data.size()));
+    out.append_range(data);
+    if (out.size() % 2 != 0) out.push_back(std::byte{'\n'});  // 次は偶数の位置から
+}
+
+}  // namespace
+
+std::vector&lt;std::byte&gt; write_archive(std::span&lt;const NewMember&gt; members) {
+    // 15文字を超える名前は、長い名前の表に置き、その位置を書く。
+    std::vector&lt;std::byte&gt; long_names;
+    std::vector&lt;std::string&gt; names;
+    for (const NewMember&amp; member : members) {
+        if (member.name.size() &lt;= 15) {
+            names.push_back(member.name + "/");
+        } else {
+            names.push_back(std::format("/{}", long_names.size()));
+            append_string(long_names, member.name);
+        }
+    }
+
+    std::vector&lt;std::pair&lt;std::string_view, std::size_t&gt;&gt; symbols;  // 名前と、メンバーの番号
+    for (std::size_t i = 0; i &lt; members.size(); ++i) {
+        for (const std::string&amp; symbol : members[i].symbols) symbols.emplace_back(symbol, i);
+    }
+    const auto symbol_count = static_cast&lt;std::uint32_t&gt;(symbols.size());
+
+    // メンバーの位置は索引の大きさで決まる。1回目は位置を0として組み立て、大きさを知る。
+    std::vector&lt;std::uint32_t&gt; offsets(members.size());
+    auto build = [&amp;] {
+        // 第1リンカーメンバー：ビッグエンディアンで、メンバーの順に並べる。
+        std::ranges::stable_sort(symbols, {}, [](const auto&amp; s) { return s.second; });
+        std::vector&lt;std::byte&gt; first;
+        append(first, std::byteswap(symbol_count));
+        for (const auto&amp; [name, member] : symbols) append(first, std::byteswap(offsets[member]));
+        for (const auto&amp; [name, member] : symbols) append_string(first, name);
+
+        // 第2リンカーメンバー：リトルエンディアンで、名前の順に並べる。
+        std::ranges::stable_sort(symbols, {}, [](const auto&amp; s) { return s.first; });
+        std::vector&lt;std::byte&gt; second;
+        append(second, static_cast&lt;std::uint32_t&gt;(members.size()));
+        for (const std::uint32_t offset : offsets) append(second, offset);
+        append(second, symbol_count);
+        for (const auto&amp; [name, member] : symbols) {
+            append(second, static_cast&lt;std::uint16_t&gt;(member + 1));
+        }
+        for (const auto&amp; [name, member] : symbols) append_string(second, name);
+
+        std::vector&lt;std::byte&gt; out;
+        append_text(out, "!&lt;arch&gt;\n");
+        append_member(out, "/", first);
+        append_member(out, "/", second);
+        if (!long_names.empty()) append_member(out, "//", long_names);
+        for (std::size_t i = 0; i &lt; members.size(); ++i) {
+            offsets[i] = static_cast&lt;std::uint32_t&gt;(out.size());
+            append_member(out, names[i], members[i].data);
+        }
+        return out;
+    };
+    build();
+    return build();
+}
+
+}  // namespace minilink</pre>
+
+<p>索引にはメンバーの位置を書きますが、位置は索引の大きさによって変わります。大きさは位置の値によらないので、同じ手順を2回行えば、正しい値になります。</p>
+
+<p>3つ目が、インポートライブラリの中身です。</p>
+
+<p class="file">src/minilink_core/import_library.h</p>
+<pre data-src="src/minilink_core/import_library.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/export.h"
+
+namespace minilink {
+
+// dll が公開するもののインポートライブラリを作る。link.exe でも使える。
+std::vector&lt;std::byte&gt; make_import_library(const std::string&amp; dll, std::span&lt;const Export&gt; exports);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/import_library.cpp</p>
+<pre data-src="src/minilink_core/import_library.cpp">
+#include "minilink_core/import_library.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstdint&gt;
+#include &lt;utility&gt;
+
+#include "minilink_core/archive_writer.h"
+#include "minilink_core/bytes.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/object_writer.h"
+#include "minilink_core/pe.h"
+#include "minilink_core/synthetic.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kData =
+    coff::kSectionInitializedData | coff::kSectionRead | coff::kSectionWrite;
+constexpr const char* kNullDescriptor = "__NULL_IMPORT_DESCRIPTOR";
+
+// 次の3つのオブジェクトは、link.exe がインポート表を組み立てるときの部品になる。
+// minilinkは表を自分で作るので使わない。
+
+// DLLのディスクリプターと名前。残りの2つを参照して、一緒に取り込ませる。
+std::vector&lt;std::byte&gt; descriptor(const std::string&amp; dll, const std::string&amp; symbol,
+                                  const std::string&amp; null_thunk) {
+    using Descriptor = pe::ImportDescriptor;
+    SyntheticObject object(dll);
+    const int table = object.add_section(".idata$2", kData | alignment_flag(4),
+                                         std::vector&lt;std::byte&gt;(sizeof(Descriptor)));
+    std::vector&lt;std::byte&gt; text;
+    append_string(text, dll);
+    const int name = object.add_section(".idata$6", kData | alignment_flag(2), std::move(text));
+    object.add_symbol(symbol, table, 0);
+    object.add_relocation(table, offsetof(Descriptor, name),
+                          object.add_symbol(".idata$6", name, 0, coff::kClassStatic),
+                          coff::kRelAddr32Nb);
+    // 「このDLLの .idata$4 と .idata$5 の先頭」を、セクションの名前で参照する。
+    object.add_relocation(table, offsetof(Descriptor, lookup_table),
+                          object.add_symbol(".idata$4", 0, kData, coff::kClassSection),
+                          coff::kRelAddr32Nb);
+    object.add_relocation(table, offsetof(Descriptor, address_table),
+                          object.add_symbol(".idata$5", 0, kData, coff::kClassSection),
+                          coff::kRelAddr32Nb);
+    object.add_symbol(kNullDescriptor, 0, 0);
+    object.add_symbol(null_thunk, 0, 0);
+    return write_object(*object.finish());
+}
+
+// ディスクリプターの並びの、終わりの印。
+std::vector&lt;std::byte&gt; null_descriptor(const std::string&amp; dll) {
+    SyntheticObject object(dll);
+    const int section = object.add_section(".idata$3", kData | alignment_flag(4),
+                                           std::vector&lt;std::byte&gt;(sizeof(pe::ImportDescriptor)));
+    object.add_symbol(kNullDescriptor, section, 0);
+    return write_object(*object.finish());
+}
+
+// ILTとIATの、終わりの印。
+std::vector&lt;std::byte&gt; null_thunk_data(const std::string&amp; dll, const std::string&amp; symbol) {
+    SyntheticObject object(dll);
+    const int address = object.add_section(".idata$5", kData | alignment_flag(8),
+                                           std::vector&lt;std::byte&gt;(sizeof(std::uint64_t)));
+    object.add_section(".idata$4", kData | alignment_flag(8),
+                       std::vector&lt;std::byte&gt;(sizeof(std::uint64_t)));
+    object.add_symbol(symbol, address, 0);
+    return write_object(*object.finish());
+}
+
+std::vector&lt;std::byte&gt; short_import(const std::string&amp; dll, const Export&amp; e, std::uint16_t hint) {
+    const std::uint16_t type = e.is_data ? coff::kImportData : coff::kImportCode;
+    const std::uint16_t name_type = e.no_name ? coff::kImportOrdinal : coff::kImportName;
+    std::vector&lt;std::byte&gt; text;
+    append_string(text, e.name);
+    append_string(text, dll);
+    std::vector&lt;std::byte&gt; out;
+    append(out, coff::ImportHeader{.sig2 = 0xFFFF,
+                                   .machine = coff::kMachineAmd64,
+                                   .size_of_data = static_cast&lt;std::uint32_t&gt;(text.size()),
+                                   .ordinal_or_hint = e.no_name ? e.ordinal : hint,
+                                   .flags = static_cast&lt;std::uint16_t&gt;(type | name_type &lt;&lt; 2)});
+    out.append_range(text);
+    return out;
+}
+
+}  // namespace
+
+std::vector&lt;std::byte&gt; make_import_library(const std::string&amp; dll,
+                                           std::span&lt;const Export&gt; exports) {
+    const std::string stem = dll.substr(0, dll.rfind('.'));
+    const std::string descriptor_symbol = "__IMPORT_DESCRIPTOR_" + stem;
+    const std::string null_thunk = "\x7F" + stem + "_NULL_THUNK_DATA";
+    std::vector&lt;NewMember&gt; members = {
+        {dll, descriptor(dll, descriptor_symbol, null_thunk), {descriptor_symbol}},
+        {dll, null_descriptor(dll), {kNullDescriptor}},
+        {dll, null_thunk_data(dll, null_thunk), {null_thunk}},
+    };
+
+    std::vector&lt;Export&gt; sorted(exports.begin(), exports.end());
+    std::ranges::sort(sorted, {}, &amp;Export::name);
+    std::uint16_t hint = 0;  // 名前の表での位置
+    for (const Export&amp; e : sorted) {
+        const std::uint16_t current = e.no_name ? hint : hint++;
+        if (e.is_private) continue;
+        NewMember member{dll, short_import(dll, e, current), {"__imp_" + e.name}};
+        if (!e.is_data) member.symbols.push_back(e.name);
+        members.push_back(std::move(member));
+    }
+    return write_archive(members);
+}
+
+}  // namespace minilink</pre>
+
+<p><code>.idata$4</code>への参照には、<code>SECTION</code>という種類のシンボルを使います。「この名前のセクションの先頭」を表します。</p>
+
+<p>バイト列に加える処理が3か所で必要になったので、共通のファイルに移しました。</p>
+
+<p class="file">src/minilink_core/bytes.h</p>
+<pre data-src="src/minilink_core/bytes.h">
+#pragma once
+
+#include &lt;bit&gt;
+#include &lt;cstddef&gt;
+#include &lt;span&gt;
+#include &lt;string_view&gt;
+#include &lt;type_traits&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+// 構造体の内容を、そのまま末尾に加える。
+template &lt;typename T&gt;
+void append(std::vector&lt;std::byte&gt;&amp; out, const T&amp; value) {
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(std::has_unique_object_representations_v&lt;T&gt;);  // 詰め物がない
+    out.append_range(std::as_bytes(std::span(&amp;value, 1)));
+}
+
+// 文字列と、終わりのNULを加える。
+inline void append_string(std::vector&lt;std::byte&gt;&amp; out, std::string_view text) {
+    out.append_range(std::as_bytes(std::span(text)));
+    out.push_back(std::byte{0});
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/image.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/image.cpp">
+@@ -1,13 +1,11 @@
+ #include "minilink_core/image.h"
+ 
+ #include &lt;algorithm&gt;
+-#include &lt;bit&gt;
+ #include &lt;cassert&gt;
+ #include &lt;cstring&gt;
+-#include &lt;span&gt;
+-#include &lt;type_traits&gt;
+ 
+ #include "minilink_core/align.h"
++#include "minilink_core/bytes.h"
+ #include "minilink_core/coff.h"
+ 
+ namespace minilink {
+@@ -21,14 +19,6 @@ std::uint32_t align32(std::uint64_t value, std::uint32_t alignment) {
+     return static_cast&lt;std::uint32_t&gt;(result);
+ }
+ 
+-// 構造体の内容を、そのまま末尾に加える。
+-template &lt;typename T&gt;
+-void append(std::vector&lt;std::byte&gt;&amp; out, const T&amp; value) {
+-    static_assert(std::endian::native == std::endian::little);
+-    static_assert(std::has_unique_object_representations_v&lt;T&gt;);  // 詰め物がない
+-    out.append_range(std::as_bytes(std::span(&amp;value, 1)));
+-}
+-
+ coff::FileHeader make_file_header(const Image&amp; image) {
+     return {
+         .machine = coff::kMachineAmd64,</pre>
+
+<p class="file">src/minilink_core/import.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/import.cpp">
+@@ -6,6 +6,7 @@
+ #include &lt;vector&gt;
+ 
+ #include "minilink_core/byte_reader.h"
++#include "minilink_core/bytes.h"
+ #include "minilink_core/coff.h"
+ #include "minilink_core/pe.h"
+ #include "minilink_core/synthetic.h"
+@@ -24,8 +25,8 @@ std::vector&lt;std::byte&gt; bytes_of(const T&amp; value) {
+ }
+ 
+ std::vector&lt;std::byte&gt; bytes_of(const std::string&amp; text) {
+-    std::vector&lt;std::byte&gt; bytes(text.size() + 1);  // 終わりのNULを含む
+-    std::memcpy(bytes.data(), text.data(), text.size());
++    std::vector&lt;std::byte&gt; bytes;
++    append_string(bytes, text);
+     return bytes;
+ }
+ </pre>
+
+<p class="file">src/minilink_core/export.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/export.cpp">
+@@ -9,6 +9,7 @@
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/byte_reader.h"
++#include "minilink_core/bytes.h"
+ #include "minilink_core/coff.h"
+ #include "minilink_core/pe.h"
+ #include "minilink_core/synthetic.h"
+@@ -112,8 +113,7 @@ std::unique_ptr&lt;ObjectFile&gt; make_export_table(const std::string&amp; dll,
+     std::vector&lt;std::pair&lt;std::uint32_t, std::uint32_t&gt;&gt; relocations;  // 位置とシンボル
+     auto add_string = [&amp;](const std::string&amp; text) {
+         const auto offset = static_cast&lt;std::uint32_t&gt;(data.size());
+-        data.append_range(std::as_bytes(std::span(text)));
+-        data.push_back(std::byte{0});
++        append_string(data, text);
+         return object.add_symbol("text", 1, offset, coff::kClassStatic);
+     };
+     auto add_table = [&amp;](std::size_t field, std::uint32_t offset) {</pre>
+
+<p>オプション<code>/IMPLIB</code>と、書き出しです。公開するものが1つもなければ、ライブラリは作りません。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -21,6 +21,7 @@ struct Options {
+     std::optional&lt;std::uint16_t&gt; subsystem;    // /SUBSYSTEM。同上
+     bool dll = false;                          // /DLL
+     bool no_entry = false;                     // /NOENTRY
++    std::string import_library;                // /IMPLIB。指定がなければ /OUT から決める
+     std::optional&lt;std::uint64_t&gt; image_base;   // /BASE
+     bool dynamic_base = true;                  // /DYNAMICBASE。/FIXED なら false
+     std::vector&lt;std::string&gt; library_folders;  // /LIBPATH と、環境変数 LIB</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -54,8 +54,7 @@ void parse_switch(const std::string&amp; arg, std::string_view value, bool&amp; result,
+ 
+ // パスから、フォルダーと拡張子を除いた名前を取り出す。
+ std::string_view stem(std::string_view path) {
+-    const std::size_t slash = path.find_last_of("/\\");
+-    if (slash != std::string_view::npos) path.remove_prefix(slash + 1);
++    path = file_name(path);
+     return path.substr(0, path.rfind('.'));
+ }
+ 
+@@ -65,6 +64,12 @@ void set_defaults(Options&amp; options) {
+         options.output =
+             std::string(stem(options.inputs.front())) + (options.dll ? ".dll" : ".exe");
+     }
++    if (options.import_library.empty()) {
++        const std::string_view name = file_name(options.output);
++        const std::size_t folder = options.output.size() - name.size();
++        options.import_library =
++            options.output.substr(0, folder) + std::string(stem(name)) + ".lib";
++    }
+ }
+ 
+ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+@@ -86,6 +91,13 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+             return;
+         }
+         options.output = value;
++    } else if (equals_ignore_case(name, "IMPLIB")) {
++        if (value.empty()) {
++            diagnostics.error(DiagCode::MissingOptionValue,
++                              std::format("option '{}' requires a file name", arg));
++            return;
++        }
++        options.import_library = value;
+     } else if (equals_ignore_case(name, "ENTRY")) {
+         if (value.empty()) {
+             diagnostics.error(DiagCode::MissingOptionValue,</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -4,6 +4,7 @@
+ #include &lt;iterator&gt;
+ #include &lt;memory&gt;
+ #include &lt;optional&gt;
++#include &lt;span&gt;
+ #include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+@@ -12,10 +13,12 @@
+ #include "minilink_core/diagnostics.h"
+ #include "minilink_core/dump.h"
+ #include "minilink_core/file_kind.h"
++#include "minilink_core/import_library.h"
+ #include "minilink_core/library_path.h"
+ #include "minilink_core/linker.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/resolver.h"
++#include "minilink_core/text.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -28,6 +31,7 @@ constexpr const char* kHelp =
+     "  /DLL              make a DLL\n"
+     "  /EXPORT:name[=symbol][,@ordinal[,NONAME]][,DATA][,PRIVATE]\n"
+     "                    let other programs use this function or variable\n"
++    "  /IMPLIB:file      name of the import library\n"
+     "  /NOENTRY          make a DLL without an entry point\n"
+     "  /BASE:address     preferred load address\n"
+     "  /DYNAMICBASE[:NO] allow (default) or forbid loading at a random address\n"
+@@ -104,10 +108,16 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Environment
+     const std::optional&lt;Image&gt; image = link_objects(resolver, options, diagnostics);
+     if (!image) return finish(diagnostics.verbose_text(), diagnostics);
+ 
+-    if (const auto written = files.write(options.output, write_image(*image)); !written) {
+-        diagnostics.error(
+-            DiagCode::CannotWriteFile,
+-            std::format("cannot write '{}': {}", options.output, describe(written.error())));
++    auto write = [&amp;](const std::string&amp; path, std::span&lt;const std::byte&gt; bytes) {
++        if (const auto written = files.write(path, bytes); !written) {
++            diagnostics.error(DiagCode::CannotWriteFile, std::format("cannot write '{}': {}", path,
++                                                                     describe(written.error())));
++        }
++    };
++    write(options.output, write_image(*image));
++    if (const auto exports = resolver.exports(); !exports.empty()) {
++        write(options.import_library,
++              make_import_library(std::string(file_name(options.output)), exports));
+     }
+     return finish(diagnostics.verbose_text(), diagnostics);
+ }</pre>
+
+<p class="file">src/minilink_core/text.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/text.h">
+@@ -17,6 +17,11 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+     return std::ranges::equal(a, b, {}, to_upper_ascii, to_upper_ascii);
+ }
+ 
++// パスから、フォルダーを除く。
++inline std::string_view file_name(std::string_view path) {
++    return path.substr(path.find_last_of("/\\") + 1);
++}
++
+ // 空白で区切って引数に分ける。" で囲んだ部分の空白は残す。" が閉じていなければ値を返さない。
+ std::optional&lt;std::vector&lt;std::string&gt;&gt; split_arguments(std::string_view text);
+ </pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -16,6 +16,7 @@
+ #include "minilink_core/linker_symbols.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/synthetic.h"
++#include "minilink_core/text.h"
+ #include "minilink_core/tls.h"
+ #include "minilink_core/undefined.h"
+ #include "minilink_core/unwind.h"
+@@ -142,11 +143,6 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+     }
+ }
+ 
+-// パスから、フォルダーを除く。
+-std::string file_name(const std::string&amp; path) {
+-    return path.substr(path.find_last_of("/\\") + 1);
+-}
+-
+ // 最後のセクションとして .reloc を加える。
+ void add_reloc_section(std::vector&lt;std::uint32_t&gt; base_relocations, Image&amp; image,
+                        Diagnostics&amp; diagnostics) {
+@@ -178,7 +174,8 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     if (!entry-&gt;name.empty()) resolver.require(entry-&gt;name, "the entry point");
+     resolver.load_members();
+     if (const auto exports = resolver.exports(); !exports.empty()) {
+-        resolver.add_object(make_export_table(file_name(options.output), exports));
++        const std::string dll(file_name(options.output));
++        resolver.add_object(make_export_table(dll, exports));
+     }
+     const ObjectList&amp; objects = resolver.objects();
+     const SymbolTable&amp; symbols = resolver.symbols();</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -113,7 +113,7 @@ void Resolver::report_conflicting_libraries() {
+     for (const auto&amp; [name, source] : disallowed_libraries_) {
+         for (const Library&amp; library : libraries_) {
+             const std::string_view path = library.archive-&gt;path;
+-            if (!equals_ignore_case(path.substr(path.find_last_of("/\\") + 1), name)) continue;
++            if (!equals_ignore_case(file_name(path), name)) continue;
+             diagnostics_.warning(
+                 DiagCode::ConflictingLibrary,
+                 std::format("library '{}' must not be used with {}", path, source));
+@@ -207,8 +207,7 @@ bool Resolver::load(const Reference&amp; reference) {
+         const ArchiveMember&amp; member = library.archive-&gt;members[found-&gt;member_index];
+         // メンバーの名前には、作ったときのフォルダーが付いていることがある。
+         const std::string path =
+-            std::format("{}({})", library.archive-&gt;path,
+-                        std::string_view(member.name).substr(member.name.find_last_of("/\\") + 1));
++            std::format("{}({})", library.archive-&gt;path, file_name(member.name));
+         diagnostics_.verbose([&amp;] {
+             return std::format("loaded {}\n    for {}\n    referenced by {}", path,
+                                diagnostics_.display_name(reference.name), reference.requester);</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -21,9 +21,12 @@
+     &lt;ClCompile Include="align.cpp" /&gt;
+     &lt;ClCompile Include="archive.cpp" /&gt;
+     &lt;ClInclude Include="archive.h" /&gt;
++    &lt;ClCompile Include="archive_writer.cpp" /&gt;
++    &lt;ClInclude Include="archive_writer.h" /&gt;
+     &lt;ClCompile Include="base_relocation.cpp" /&gt;
+     &lt;ClInclude Include="base_relocation.h" /&gt;
+     &lt;ClInclude Include="byte_reader.h" /&gt;
++    &lt;ClInclude Include="bytes.h" /&gt;
+     &lt;ClInclude Include="coff.h" /&gt;
+     &lt;ClCompile Include="comdat.cpp" /&gt;
+     &lt;ClInclude Include="comdat.h" /&gt;
+@@ -51,6 +54,8 @@
+     &lt;ClCompile Include="image.cpp" /&gt;
+     &lt;ClCompile Include="import.cpp" /&gt;
+     &lt;ClInclude Include="import.h" /&gt;
++    &lt;ClCompile Include="import_library.cpp" /&gt;
++    &lt;ClInclude Include="import_library.h" /&gt;
+     &lt;ClInclude Include="layout.h" /&gt;
+     &lt;ClCompile Include="layout.cpp" /&gt;
+     &lt;ClCompile Include="library_path.cpp" /&gt;
+@@ -61,6 +66,8 @@
+     &lt;ClInclude Include="linker_symbols.h" /&gt;
+     &lt;ClInclude Include="object_file.h" /&gt;
+     &lt;ClCompile Include="object_file.cpp" /&gt;
++    &lt;ClCompile Include="object_writer.cpp" /&gt;
++    &lt;ClInclude Include="object_writer.h" /&gt;
+     &lt;ClInclude Include="pe.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/import_library_test.cpp</p>
+<pre data-src="tests/import_library_test.cpp">
+#include "minilink_core/import_library.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;memory&gt;
+
+#include "minilink_core/archive.h"
+#include "minilink_core/import.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+namespace {
+
+// 書いたものを、第19章から第21章の処理で読み戻す。
+TEST(ImportLibrary, CanBeReadBack) {
+    const std::string dll = "a_library_with_long_name.dll";
+    const std::vector&lt;Export&gt; exports = {
+        {.name = "f", .symbol = "f", .ordinal = 1},
+        {.name = "data", .symbol = "data", .ordinal = 2, .is_data = true},
+        {.name = "secret", .symbol = "s", .ordinal = 30, .no_name = true},
+        {.name = "private", .symbol = "p", .ordinal = 31, .is_private = true}};
+    Diagnostics diagnostics;
+    const auto archive = parse_archive("t.lib", make_import_library(dll, exports), diagnostics);
+    ASSERT_TRUE(archive.has_value());
+    ASSERT_EQ(archive-&gt;members.size(), 6u);
+    EXPECT_EQ(archive-&gt;members[0].name, dll);
+    EXPECT_EQ(archive-&gt;symbols.size(), 3u + 2u + 1u + 2u);
+    EXPECT_EQ(archive-&gt;find("data"), nullptr);
+    EXPECT_EQ(archive-&gt;find("private"), nullptr);
+
+    const auto import = [&amp;](std::string_view symbol) {
+        const auto&amp; member = archive-&gt;members[archive-&gt;find(symbol)-&gt;member_index];
+        return parse_import("t", member.data, diagnostics).value();
+    };
+    EXPECT_EQ(describe(import("f")), dll + ": f (hint 1, code)");
+    EXPECT_EQ(describe(import("__imp_data")), dll + ": data (hint 0, data)");
+    EXPECT_EQ(describe(import("secret")), dll + ": ordinal 30 (code)");
+
+    for (std::size_t i = 0; i &lt; 3; ++i) {
+        const auto bytes = archive-&gt;members[i].data;
+        const auto object = parse_object("t", {bytes.begin(), bytes.end()}, diagnostics);
+        ASSERT_TRUE(object.has_value());
+        if (i != 0) continue;
+        EXPECT_EQ(object-&gt;sections[0].name, ".idata$2");
+        EXPECT_EQ(object-&gt;sections[0].relocations.size(), 3u);
+        EXPECT_EQ(object-&gt;sections[1].data.size(), dll.size() + 1);
+        EXPECT_EQ(object-&gt;symbols[0].name, "__IMPORT_DESCRIPTOR_a_library_with_long_name");
+    }
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>書いたものを、すでにテスト済みの読み取り処理で読み戻します。書く側と読む側が同じ勘違いをしていると見つけられないので、次の節で<code>dumpbin</code>と<code>link.exe</code>にも読ませます。</p>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -82,6 +82,9 @@ TEST_F(CommandLineTest, AcceptsDllOptions) {
+     const Options options = parse({"a.obj", "/dll", "/NOENTRY", "/EXPORT:f=g,@3"});
+     EXPECT_TRUE(options.dll &amp;&amp; options.no_entry);
+     EXPECT_EQ(options.output, "a.dll");
++    EXPECT_EQ(options.import_library, "a.lib");
++    EXPECT_EQ(parse({"a.obj", "/OUT:x\\y.z.dll"}).import_library, "x\\y.z.lib");
++    EXPECT_EQ(parse({"a.obj", "/IMPLIB:b.lib"}).import_library, "b.lib");
+     ASSERT_EQ(options.directives.exports.size(), 1u);
+     EXPECT_EQ(options.directives.exports[0].ordinal, 3);
+     EXPECT_FALSE(diagnostics.has_errors());</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -23,6 +23,7 @@
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="entry_point_test.cpp" /&gt;
+     &lt;ClCompile Include="export_test.cpp" /&gt;
++    &lt;ClCompile Include="import_library_test.cpp" /&gt;
+     &lt;ClCompile Include="import_table_test.cpp" /&gt;
+     &lt;ClCompile Include="import_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 33</pre>
+
+<pre data-log="ch33#dll">
+&gt; minilink math.obj /DLL; Get-ChildItem math.* | ForEach-Object Name
+math.cpp
+math.dll
+math.lib
+math.obj
+[exit code: 0]</pre>
+
+<pre data-log="ch33#app">
+&gt; minilink app.obj math.lib; .\app.exe
+add(20, 22) = 42, answer = 42, twice(21) = 42
+[exit code: 0]</pre>
+
+<p>自作のEXEから、自作のDLLを、普通の関数呼び出しで使えました。</p>
+
+<p>ライブラリの中身を確かめます。</p>
+
+<pre data-log="ch33#library">
+&gt; &amp; { (dumpbin /nologo /linkermember:2 math.lib) -match "^ +\d+ \S+$|symbols|offsets"; (dumpbin /nologo /headers math.lib) -match "DLL name|Symbol name|Type  |Name type|Hint" }
+       0 mode
+    6 offsets
+    8 public symbols
+        4 ?twice@@YAHH@Z
+        1 __IMPORT_DESCRIPTOR_math
+        2 __NULL_IMPORT_DESCRIPTOR
+        4 __imp_?twice@@YAHH@Z
+        5 __imp_add
+        6 __imp_answer
+        5 add
+        3 math_NULL_THUNK_DATA
+          14 .idata$2
+          14 .idata$3
+           8 .idata$4
+           8 .idata$5
+           9 .idata$6
+  DLL name     : math.dll
+  Symbol name  : ?twice@@YAHH@Z (int __cdecl twice(int))
+  Type         : code
+  Name type    : name
+  Hint         : 0
+  DLL name     : math.dll
+  Symbol name  : add
+  Type         : code
+  Name type    : name
+  Hint         : 1
+  DLL name     : math.dll
+  Symbol name  : answer
+  Type         : data
+  Name type    : name
+  Hint         : 2
+[exit code: 0]</pre>
+
+<p>次に、minilinkが作ったライブラリを<code>link.exe</code>に渡します。</p>
+
+<pre data-log="ch33#ms-app">
+&gt; &amp; { link /nologo app.obj math.lib /OUT:ms_app.exe; .\ms_app.exe }
+add(20, 22) = 42, answer = 42, twice(21) = 42
+[exit code: 0]</pre>
+
+<p>反対に、<code>link.exe</code>が作ったライブラリをminilinkに渡しても動きます。</p>
+
+<pre data-log="ch33#ms-lib">
+&gt; &amp; { mkdir ms -Force | Out-Null; link /nologo math.obj /DLL /OUT:ms\math.dll; minilink app.obj ms\math.lib /OUT:app2.exe; .\app2.exe }
+   Creating library ms\math.lib and object ms\math.exp
+add(20, 22) = 42, answer = 42, twice(21) = 42
+[exit code: 0]</pre>
+
+<p>2つのライブラリの索引を比べると、大文字と小文字も含めて同じ名前が並んでいます。</p>
+
+<pre data-log="ch33#compare">
+&gt; &amp; { $names = { param($p) @((dumpbin /nologo /linkermember:2 $p) -match "^ +\d+ [^.\s]\S*$" -notmatch " mode$" | ForEach-Object { ($_.Trim() -split " ")[1] }) -join " " }; (&amp; $names math.lib) -ceq (&amp; $names ms\math.lib) }
+True
+[exit code: 0]</pre>
+
+<p>序数だけの公開でも使えます。</p>
+
+<pre data-log="ch33#ordinal">
+&gt; &amp; { minilink math.obj /DLL /OUT:ord.dll "/EXPORT:add,@100,NONAME"; minilink app.obj ord.lib /OUT:ord.exe; .\ord.exe; (dumpbin /nologo /imports:ord.dll ord.exe) -match "Ordinal|answer" }
+add(20, 22) = 42, answer = 42, twice(21) = 42
+                             Ordinal   100
+                           1 answer
+[exit code: 0]</pre>
+
+<p>テストは累計147件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>は、<code>.lib</code>と一緒に<code>.exp</code>というファイルも作ります。エクスポート表の入ったオブジェクトで、2つのDLLが互いを使うときに必要になります。先に<code>lib /DEF</code>で<code>.lib</code>と<code>.exp</code>を作っておけば、どちらのDLLからでもリンクを始められるからです。minilinkは作りません。</p>
+
+<p>LLDは、minilinkと同じように、短縮インポートから表を自分で作る方針です。</p>
+
+<p>DLLを作り直すと、<code>.lib</code>も新しくなります。中身が変わっていないのに<code>.lib</code>の日時だけが新しくなると、ビルドシステムは、それを使うすべてのEXEをリンクし直します。中身が同じなら書き換えない、という工夫の余地があります。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>インポートライブラリは、短縮インポートを並べたアーカイブ</li>
+<li>変数は<code>__imp_</code>付きの名前だけを載せる</li>
+<li>書いたファイルは、自分の読み取り処理だけでなく、ほかの道具でも確かめる</li>
+</ul>
+
+<ol>
+<li><code>app.cpp</code>の<code>answer</code>から<code>__declspec(dllimport)</code>を外すと、どうなりますか。</li>
+<li><code>twice</code>は<code>dllimport</code>を付けずに呼び出しました。付けた場合と、機械語はどう違いますか。</li>
+<li>インポートライブラリだけがあり、DLLがない状態で、リンクは成功しますか。実行はどうですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch33">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Archive (Library) File Format」「Import Library Format」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/implib-name-import-library">/IMPLIB</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch32.html">← 第32章 DLLを作る</a> ／ <a href="index.html">目次</a> ／ <a href="ch34.html">第34章 リソースとマニフェスト →</a></footer>
+</body>
+</html>

@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第15章 COMDAT：同じ関数がいくつもある - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch14.html">← 第14章</a> ／ <a href="index.html">目次</a> ／ <a href="ch16.html">第16章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第15章 COMDAT：同じ関数がいくつもある</h1>
+
+<p>テンプレートやinline関数は、ヘッダーに書きます。すると、読み込んだソースファイルの数だけ、同じ関数の機械語が作られます。第13章のminilinkなら、これはすべて「重複」です。しかし実際のC++では、エラーになりません。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>2つのソースが、同じヘッダーを使います。</p>
+
+<p class="file">samples/ch15/shapes.h</p>
+<pre data-src="samples/ch15/shapes.h">
+#pragma once
+
+// 使ったソースファイルごとに、実体が作られる。
+template &lt;typename T&gt;
+T clamp(T value, T low, T high) {
+    return value &lt; low ? low : value &gt; high ? high : value;
+}
+
+inline int area(int width, int height) {
+    return width * height;
+}
+
+inline int call_count = 0;</pre>
+
+<p class="file">samples/ch15/a.cpp</p>
+<pre data-src="samples/ch15/a.cpp">
+#include "shapes.h"
+
+int perimeter_score(int width, int height);
+
+extern "C" int entry() {
+    ++call_count;
+    const int score = clamp(area(5, 10), 0, 30) + perimeter_score(5, 1);
+    return call_count == 2 ? score : 1;
+}</pre>
+
+<p class="file">samples/ch15/b.cpp</p>
+<pre data-src="samples/ch15/b.cpp">
+#include "shapes.h"
+
+int perimeter_score(int width, int height) {
+    ++call_count;
+    return clamp(area(width, height) + 100, 0, 12);
+}</pre>
+
+<pre data-log="ch15-before#link">
+&gt; minilink a.obj b.obj /ENTRY:entry
+minilink: error ML3008: duplicate symbol '?area@@YAHHH@Z' (int __cdecl area(int,int))
+    defined in a.obj
+    and in b.obj
+minilink: error ML3008: duplicate symbol '??$clamp@H@@YAHHHH@Z' (int __cdecl clamp&lt;int&gt;(int,int,int))
+    defined in a.obj
+    and in b.obj
+minilink: error ML3008: duplicate symbol '?call_count@@3HA' (int call_count)
+    defined in a.obj
+    and in b.obj
+[exit code: 1]</pre>
+
+<p>inline関数、テンプレート、inline変数の3つが重複しました。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>「重複してよい」という印</h3>
+
+<p>コンパイラーは、<code>a.cpp</code>を処理しているとき、<code>b.cpp</code>が同じ関数を作るかどうかを知りません。そこで、「ほかにも同じものがあるかもしれません。その場合は1つだけ残してください」という印を付けます。これが<b>COMDAT</b>です。</p>
+
+<p><code>a.obj</code>のセクションとシンボルを見ます。</p>
+
+<pre data-log="ch15#symbols" data-lines="2-18">
+   3  .text$mn                F      20F     4  code comdat execute read
+   4  .text$mn                6      21E     4  code comdat execute read
+   5  .text$mn               53      224     4  code comdat execute read
+   6  00000000     3    0  static    .text$mn
+      + length F, relocations 0, checksum 244329E6, selection 2, associated 0
+   8  00000000     4    0  static    .text$mn
+      + length 6, relocations 0, checksum 273D3594, selection 2, associated 0
+   A  00000000     5    0  static    .text$mn
+      + length 53, relocations 5, checksum BF90C216, selection 1, associated 0
+   C  00000000     4   20  external  ?area@@YAHHH@Z
+   F  00000000     3   20  external  ??$clamp@H@@YAHHHH@Z
+      + length C, relocations 0, checksum 2559CD25, selection 5, associated 5
+      + length C, relocations 3, checksum DBA9F425, selection 5, associated 5
+      + length 4, relocations 0, checksum 00000000, selection 2, associated 0
+  19  00000000     8    0  external  ?call_count@@3HA
+relocations of #5 .text$mn: 5
+  00000011  REL32           0  #19 ?call_count@@3HA</pre>
+
+<p><code>.text$mn</code>に<code>comdat</code>の属性が付いています。セクションを表すシンボルの補助レコードには、<code>selection</code>があります。どうやって1つを選ぶかを表す番号です。</p>
+
+<div class="table"><table>
+<tr><th>番号</th><th>名前</th><th>意味</th></tr>
+<tr><td>1</td><td>NODUPLICATES</td><td>重複を許さない</td></tr>
+<tr><td>2</td><td>ANY</td><td>どれか1つを選ぶ</td></tr>
+<tr><td>3</td><td>SAME_SIZE</td><td>大きさが同じなら1つを選ぶ。違えばエラー</td></tr>
+<tr><td>4</td><td>EXACT_MATCH</td><td>中身が同じなら1つを選ぶ。違えばエラー</td></tr>
+<tr><td>5</td><td>ASSOCIATIVE</td><td>別のセクションに従う（次章）</td></tr>
+<tr><td>6</td><td>LARGEST</td><td>最も大きいものを選ぶ</td></tr>
+</table></div>
+
+<p><code>area</code>と<code>clamp</code>は2（ANY）です。<code>entry</code>は、<code>/Gy</code>のために独立したセクションになっていますが、普通の関数なので1（NODUPLICATES）です。</p>
+
+<h3>名前はどこにあるのか</h3>
+
+<p>「同じもの」かどうかは、名前で判断します。その名前を持つのが、<b>セクションを表すシンボルの、次に現れる同じセクションのシンボル</b>です。本書では、これを<b>代表シンボル（leader）</b>と呼びます。</p>
+
+<p>3番のセクションなら、<code>6</code>番のシンボルがセクションを表し、その後ろで同じ3番のセクションにある<code>F</code>番の<code>??$clamp@H@@YAHHHH@Z</code>が代表です。すぐ次の番号とは限りません。</p>
+
+<h3>捨てた側の参照</h3>
+
+<p>選ばれなかったセクションは、出力に入れません。すると、捨てた側の関数を呼んでいた命令は、選ばれたほうを呼ぶように直す必要があります。</p>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="b.obj の clamp は捨て、参照は a.obj の clamp へ向ける">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="46" y="31" text-anchor="end">a.obj</text>
+  <rect class="box" x="56" y="8" width="80" height="36"/><text x="96" y="31" text-anchor="middle">entry</text>
+  <rect class="hot" x="136" y="8" width="186" height="36"/><text x="229" y="31" text-anchor="middle">clamp（残す）</text>
+  <text x="46" y="115" text-anchor="end">b.obj</text>
+  <rect class="box" x="56" y="92" width="195" height="36"/><text x="154" y="115" text-anchor="middle">perimeter_score</text>
+  <rect class="box" x="251" y="92" width="184" height="36"/><text x="343" y="115" text-anchor="middle">clamp（捨てる）</text>
+  <path class="arrow" marker-end="url(#a1)" d="M96 44L154 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M154 92L229 47"/>
+  <text class="sub" x="199" y="74">付け替える</text>
+</svg>
+<figcaption>図15-1　b.obj の clamp は捨て、参照は a.obj の clamp へ向ける</figcaption>
+</figure>
+
+<p>付け替えのための特別な処理は要りません。参照を<b>番号ではなく名前で</b>解決し直せば、自然に選ばれたほうへ向かいます。</p>
+
+<h3>どれを選んでも同じなのか</h3>
+
+<p>ANYでは、リンカーは中身を比べません。C++には「同じ名前のinline関数やテンプレートは、すべてのソースで同じ内容でなければならない」という規則があります。<b>単一定義規則（One Definition Rule、ODR）</b>です。違反していても、リンカーは気付かずに1つを選びます。</p>
+
+<h2>3. 実装</h2>
+
+<p>選択の番号と、セクションを出力するかどうかの印を加えます。</p>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -143,6 +143,14 @@ inline constexpr std::uint8_t kClassFile = 103;
+ inline constexpr std::uint8_t kClassSection = 104;
+ inline constexpr std::uint8_t kClassWeakExternal = 105;
+ 
++// COMDATの選択方法
++inline constexpr std::uint8_t kSelectNoDuplicates = 1;
++inline constexpr std::uint8_t kSelectAny = 2;
++inline constexpr std::uint8_t kSelectSameSize = 3;
++inline constexpr std::uint8_t kSelectExactMatch = 4;
++inline constexpr std::uint8_t kSelectAssociative = 5;
++inline constexpr std::uint8_t kSelectLargest = 6;
++
+ inline constexpr std::uint16_t kMachineUnknown = 0;  // どの機種にも使える
+ inline constexpr std::uint16_t kMachineAmd64 = 0x8664;
+ </pre>
+
+<p class="file">src/minilink_core/object_file.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/object_file.h">
+@@ -20,6 +20,7 @@ struct Section {
+     std::uint32_t characteristics = 0;  // coff::kSection... の組み合わせ
+     std::span&lt;const std::byte&gt; data;    // ObjectFile::bytes の一部を指す
+     std::vector&lt;Relocation&gt; relocations;
++    bool live = true;  // 出力に入れるか。シンボル解決で、不要と分かれば false にする
+ 
+     // 要求するアラインメント。指定がなければ0。
+     std::uint32_t alignment() const;</pre>
+
+<p>代表シンボルを探す関数と、1つを選ぶクラスです。</p>
+
+<p class="file">src/minilink_core/comdat.h</p>
+<pre data-src="src/minilink_core/comdat.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;map&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// 1つのCOMDATセクション。
+struct Comdat {
+    std::size_t section_index = 0;
+    std::uint8_t selection = 0;      // coff::kSelect... の値
+    const Symbol* leader = nullptr;  // 同じものかどうかを決めるシンボル
+};
+
+// オブジェクトの中のCOMDATセクションを、シンボル表での順に集める。
+std::vector&lt;Comdat&gt; find_comdats(const ObjectFile&amp; object);
+
+// 同じ名前のCOMDATセクションから、1つを選ぶ。選ばれなかったセクションの live を false にする。
+class ComdatSelector {
+public:
+    void add_object(ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+
+private:
+    struct Chosen {
+        ObjectFile* object = nullptr;
+        std::size_t section_index = 0;
+        std::uint8_t selection = 0;
+
+        Section&amp; section() const { return object-&gt;sections[section_index]; }
+    };
+
+    void select(Chosen&amp; current, const Chosen&amp; next, std::string_view name,
+                Diagnostics&amp; diagnostics);
+
+    std::map&lt;std::string_view, Chosen&gt; chosen_;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/comdat.cpp</p>
+<pre data-src="src/minilink_core/comdat.cpp">
+#include "minilink_core/comdat.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;variant&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+bool same_contents(const Section&amp; a, const Section&amp; b) {
+    return a.size == b.size &amp;&amp; std::ranges::equal(a.data, b.data) &amp;&amp;
+           a.relocations.size() == b.relocations.size();
+}
+
+}  // namespace
+
+std::vector&lt;Comdat&gt; find_comdats(const ObjectFile&amp; object) {
+    std::vector&lt;Comdat&gt; comdats;
+    // 添字はセクション番号-1、値は comdats での位置+1。0はCOMDATではないか、決定済み。
+    std::vector&lt;std::size_t&gt; waiting(object.sections.size());
+
+    for (const Symbol&amp; symbol : object.symbols) {
+        if (symbol.section_number &lt;= 0) continue;
+        const std::size_t index = symbol.section_number - 1;
+        const auto* definition = std::get_if&lt;SectionDefinition&gt;(&amp;symbol.aux);
+        if (definition &amp;&amp; definition-&gt;selection != 0 &amp;&amp;
+            (object.sections[index].characteristics &amp; coff::kSectionComdat)) {
+            comdats.push_back({.section_index = index, .selection = definition-&gt;selection});
+            waiting[index] = comdats.size();
+        } else if (waiting[index] != 0) {
+            // セクションを表すシンボルの、次に現れるシンボルが代表になる。
+            comdats[waiting[index] - 1].leader = &amp;symbol;
+            waiting[index] = 0;
+        }
+    }
+    return comdats;
+}
+
+void ComdatSelector::add_object(ObjectFile&amp; object, Diagnostics&amp; diagnostics) {
+    for (const Comdat&amp; comdat : find_comdats(object)) {
+        if (comdat.selection == coff::kSelectAssociative) continue;  // 第16章で扱う
+        if (!comdat.leader || comdat.leader-&gt;storage_class != coff::kClassExternal) continue;
+
+        const Chosen next{&amp;object, comdat.section_index, comdat.selection};
+        const auto [it, added] = chosen_.try_emplace(comdat.leader-&gt;name, next);
+        if (!added) select(it-&gt;second, next, comdat.leader-&gt;name, diagnostics);
+    }
+}
+
+void ComdatSelector::select(Chosen&amp; current, const Chosen&amp; next, std::string_view name,
+                            Diagnostics&amp; diagnostics) {
+    auto conflict = [&amp;](std::string_view reason) {
+        diagnostics.error(
+            DiagCode::ComdatMismatch,
+            std::format("{} of symbol {}\n    in {}\n    and in {}", reason,
+                        diagnostics.display_name(name), current.object-&gt;path, next.object-&gt;path));
+        next.section().live = false;
+    };
+
+    std::uint8_t selection = current.selection;
+    if (selection != next.selection) {
+        // ANY と LARGEST の組み合わせは、LARGEST とみなす。
+        const auto [low, high] = std::minmax(selection, next.selection);
+        if (low != coff::kSelectAny || high != coff::kSelectLargest) {
+            return conflict("conflicting COMDAT selections");
+        }
+        selection = current.selection = coff::kSelectLargest;
+    }
+
+    switch (selection) {
+        case coff::kSelectNoDuplicates:
+            return;  // どちらも残し、シンボル表で重複として報告する
+        case coff::kSelectSameSize:
+            if (current.section().size != next.section().size) return conflict("different sizes");
+            break;
+        case coff::kSelectExactMatch:
+            if (!same_contents(current.section(), next.section())) {
+                return conflict("different contents");
+            }
+            break;
+        case coff::kSelectLargest:
+            if (next.section().size &gt; current.section().size) {
+                current.section().live = false;
+                current = next;
+                return;
+            }
+            break;
+        default:
+            break;  // ANY：先に見つけたものを使う
+    }
+    next.section().live = false;
+}
+
+}  // namespace minilink</pre>
+
+<p>ANYとLARGESTが混ざった場合は、LARGESTとして扱います。C++の実行時型情報を有効にしたオブジェクトと無効にしたオブジェクトを混ぜると、同じ仮想関数表で起こり得る組み合わせです。それ以外の混在は、仕様に扱いが書かれていないので、エラーにします。</p>
+
+<p>シンボル表では、捨てたセクションの定義を登録しません。</p>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -4,6 +4,7 @@
+ #include &lt;map&gt;
+ #include &lt;string_view&gt;
+ 
++#include "minilink_core/comdat.h"
+ #include "minilink_core/object_file.h"
+ 
+ namespace minilink {
+@@ -20,13 +21,15 @@ class SymbolTable {
+ public:
+     // object の外部シンボルのうち、定義のあるものを登録する。
+     // 同じ名前がすでにあれば、重複として報告する。
++    // COMDATは1つを選び、選ばれなかったセクションの live を false にする。
+     // 名前とシンボルは object の中を指すので、object は表より長く残しておく。
+-    void add_object(std::size_t object_index, const ObjectFile&amp; object, Diagnostics&amp; diagnostics);
++    void add_object(std::size_t object_index, ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+ 
+     // 見つからなければ nullptr。
+     const Definition* find(std::string_view name) const;
+ 
+ private:
++    ComdatSelector comdats_;
+     std::map&lt;std::string_view, Definition&gt; definitions_;
+ };
+ </pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -6,13 +6,27 @@
+ 
+ namespace minilink {
+ 
+-void SymbolTable::add_object(std::size_t object_index, const ObjectFile&amp; object,
++namespace {
++
++bool is_live(const Definition&amp; definition) {
++    return definition.object-&gt;sections[definition.symbol-&gt;section_number - 1].live;
++}
++
++}  // namespace
++
++void SymbolTable::add_object(std::size_t object_index, ObjectFile&amp; object,
+                              Diagnostics&amp; diagnostics) {
++    comdats_.add_object(object, diagnostics);
+     for (const Symbol&amp; symbol : object.symbols) {
+         if (symbol.storage_class != coff::kClassExternal || symbol.section_number &lt;= 0) continue;
+-        const auto [it, added] =
+-            definitions_.try_emplace(symbol.name, Definition{object_index, &amp;object, &amp;symbol});
+-        if (!added) {
++        const Definition definition{object_index, &amp;object, &amp;symbol};
++        if (!is_live(definition)) continue;
++
++        const auto [it, added] = definitions_.try_emplace(symbol.name, definition);
++        if (added) continue;
++        if (!is_live(it-&gt;second)) {
++            it-&gt;second = definition;  // LARGEST で、後のほうが選ばれた
++        } else {
+             diagnostics.error(DiagCode::DuplicateSymbol,
+                               std::format("duplicate symbol {}\n    defined in {}\n    and in {}",
+                                           diagnostics.display_name(symbol.name),</pre>
+
+<p>LARGESTでは、後から来た大きいほうが選ばれることがあります。そのときは、登録済みの定義を置き換えます。</p>
+
+<p class="file">src/minilink_core/linker.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.h">
+@@ -11,7 +11,8 @@
+ namespace minilink {
+ 
+ // オブジェクトをつなぎ、実行可能ファイルの内容を作る。失敗したら値を返さない。
+-std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
++// 不要なセクションの live を false に変える。
++std::optional&lt;Image&gt; link_objects(std::span&lt;ObjectFile&gt; objects, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics);
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -14,10 +14,13 @@ namespace {
+ // あるオブジェクトから見たシンボルの、定義を探す。見つからなければ nullptr を持つ。
+ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
+                    const SymbolTable&amp; symbols) {
+-    // 自分の中にあれば、それを使う。同じ名前の静的シンボルが、別のオブジェクトにあってもよい。
+-    if (symbol.section_number &gt; 0) return {object_index, &amp;object, &amp;symbol};
+-    const Definition* definition = symbols.find(symbol.name);
+-    return definition ? *definition : Definition{};
++    // 外部シンボルは、自分の中に定義があっても表で探す。
++    // COMDATでは、別のオブジェクトの定義が選ばれていることがある。
++    if (symbol.storage_class == coff::kClassExternal) {
++        const Definition* definition = symbols.find(symbol.name);
++        return definition ? *definition : Definition{};
++    }
++    return symbol.section_number &gt; 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
+ }
+ 
+ // 入力セクションの中身を、決められた位置に並べる。
+@@ -116,7 +119,7 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+ 
+ }  // namespace
+ 
+-std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
++std::optional&lt;Image&gt; link_objects(std::span&lt;ObjectFile&gt; objects, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
+     // 先にすべての定義を集める。参照は、後のオブジェクトの定義を指すこともある。
+     SymbolTable symbols;</pre>
+
+<p><code>resolve</code>の変更が、付け替えの本体です。前章までは「自分の中に定義があれば、それを使う」でした。これからは、外部シンボルなら必ず表を引きます。</p>
+
+<p class="file">src/minilink_core/layout.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/layout.cpp">
+@@ -21,6 +21,7 @@ constexpr std::uint32_t kContentMask =
+ 
+ // 実行時に必要なセクションだけを出力する。
+ bool is_needed(const Section&amp; section) {
++    if (!section.live) return false;
+     if (section.characteristics &amp; (coff::kSectionInfo | coff::kSectionRemove)) return false;
+     if (section.name.starts_with(".debug$")) return false;
+     return section.size != 0;</pre>
+
+<p class="file">src/minilink_core/undefined.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/undefined.cpp">
+@@ -63,6 +63,7 @@ void report_undefined(std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; sy
+         if (undefined.empty()) continue;
+ 
+         for (std::size_t i = 0; i &lt; object.sections.size(); ++i) {
++            if (!object.sections[i].live) continue;
+             for (const Relocation&amp; relocation : object.sections[i].relocations) {
+                 const auto it = undefined.find(relocation.symbol_index);
+                 if (it == undefined.end()) continue;</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -34,6 +34,7 @@ enum class DiagCode {
+     RelocationOutOfReach = 3006,
+     UnsupportedRelocation = 3007,
+     DuplicateSymbol = 3008,
++    ComdatMismatch = 3009,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -58,7 +58,7 @@ RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler de
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ 
+-    const std::vector&lt;ObjectFile&gt; objects = load_objects(options, files, diagnostics);
++    std::vector&lt;ObjectFile&gt; objects = load_objects(options, files, diagnostics);
+     if (options.dump) {
+         std::string output;
+         for (const ObjectFile&amp; object : objects) {</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -21,6 +21,8 @@
+     &lt;ClCompile Include="align.cpp" /&gt;
+     &lt;ClInclude Include="byte_reader.h" /&gt;
+     &lt;ClInclude Include="coff.h" /&gt;
++    &lt;ClCompile Include="comdat.cpp" /&gt;
++    &lt;ClInclude Include="comdat.h" /&gt;
+     &lt;ClInclude Include="command_line.h" /&gt;
+     &lt;ClCompile Include="command_line.cpp" /&gt;
+     &lt;ClInclude Include="diagnostics.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/comdat_test.cpp</p>
+<pre data-src="tests/comdat_test.cpp">
+#include "minilink_core/comdat.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kComdat = 0x60501020;  // code comdat execute read
+
+ObjBuilder comdat_object(std::uint8_t selection, std::string_view data) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", kComdat, data);
+    builder.add_comdat_symbol(text, selection);
+    builder.add_symbol("f", 0, text, coff::kClassExternal);
+    return builder;
+}
+
+struct Result {
+    bool first_live;
+    bool second_live;
+    std::vector&lt;DiagCode&gt; errors;
+    bool operator==(const Result&amp;) const = default;
+};
+
+// 2つのオブジェクトを順に渡し、どちらのセクションが残るかを調べる。
+Result select(const ObjBuilder&amp; first, const ObjBuilder&amp; second) {
+    Diagnostics diagnostics;
+    ObjectFile a = parse_object("a.obj", first.build(), diagnostics).value();
+    ObjectFile b = parse_object("b.obj", second.build(), diagnostics).value();
+    ComdatSelector selector;
+    selector.add_object(a, diagnostics);
+    selector.add_object(b, diagnostics);
+    std::vector&lt;DiagCode&gt; errors;
+    for (const Diagnostic&amp; d : diagnostics.items()) errors.push_back(d.code);
+    return {a.sections[0].live, b.sections[0].live, errors};
+}
+
+TEST(ComdatSelector, FollowsSelection) {
+    const std::vector mismatch{DiagCode::ComdatMismatch};
+    struct Case {
+        std::uint8_t first, second;
+        std::string_view first_data, second_data;
+        Result expected;
+    };
+    const Case cases[] = {
+        {coff::kSelectNoDuplicates, coff::kSelectNoDuplicates, "a", "a", {true, true, {}}},
+        {coff::kSelectAny, coff::kSelectAny, "a", "bb", {true, false, {}}},
+        {coff::kSelectSameSize, coff::kSelectSameSize, "a", "b", {true, false, {}}},
+        {coff::kSelectSameSize, coff::kSelectSameSize, "a", "bb", {true, false, mismatch}},
+        {coff::kSelectExactMatch, coff::kSelectExactMatch, "a", "a", {true, false, {}}},
+        {coff::kSelectExactMatch, coff::kSelectExactMatch, "a", "b", {true, false, mismatch}},
+        {coff::kSelectLargest, coff::kSelectLargest, "a", "bb", {false, true, {}}},
+        {coff::kSelectLargest, coff::kSelectLargest, "aa", "b", {true, false, {}}},
+        {coff::kSelectAny, coff::kSelectLargest, "a", "bb", {false, true, {}}},
+        {coff::kSelectAny, coff::kSelectSameSize, "a", "a", {true, false, mismatch}},
+    };
+    for (const Case&amp; c : cases) {
+        SCOPED_TRACE(std::to_string(c.first) + " and " + std::to_string(c.second));
+        EXPECT_EQ(
+            select(comdat_object(c.first, c.first_data), comdat_object(c.second, c.second_data)),
+            c.expected);
+    }
+}
+
+TEST(FindComdats, LeaderIsNextSymbolOfSameSection) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", kComdat, "a");
+    const int data = builder.add_section(".data", 0xC0301040, "a");
+    builder.add_comdat_symbol(text, coff::kSelectAny);
+    builder.add_comdat_symbol(data, coff::kSelectNoDuplicates);
+    builder.add_symbol("value", 0, data, coff::kClassExternal);
+    builder.add_symbol("function", 0, text, coff::kClassExternal);
+    builder.add_symbol("label", 0, text, coff::kClassLabel);
+    Diagnostics diagnostics;
+    const ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
+    const auto comdats = find_comdats(object);
+    ASSERT_EQ(comdats.size(), 2u);
+    EXPECT_EQ(comdats[0].leader-&gt;name, "function");
+    EXPECT_EQ(comdats[1].leader-&gt;name, "value");
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p>5種類の選択方法と、混在する場合を表にして試します。C++のコンパイラーが普段使わない選択方法も、<code>ObjBuilder</code>なら作れます。</p>
+
+<p class="file">tests/obj_builder.h（前章からの差分）</p>
+<pre data-diff="tests/obj_builder.h">
+@@ -44,6 +44,14 @@ public:
+         return index;
+     }
+ 
++    // COMDATセクションを表すシンボルを加える。associated は ASSOCIATIVE のときの相手の番号。
++    std::uint32_t add_comdat_symbol(int section, std::uint8_t selection, int associated = 0) {
++        const auto number = static_cast&lt;std::uint16_t&gt;(associated);
++        const std::string aux = le(sections_[section - 1].size) + le(0u) + le(0u) + le(number) +
++                                le(static_cast&lt;std::uint16_t&gt;(selection));
++        return add_symbol(sections_[section - 1].name, 0, section, coff::kClassStatic, aux);
++    }
++
+     // section番目のセクションに再配置を加える。
+     void add_relocation(int section, std::uint32_t offset, std::uint32_t symbol,
+                         std::uint16_t type) {</pre>
+
+<p class="file">tests/symbol_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/symbol_table_test.cpp">
+@@ -14,7 +14,7 @@ TEST(SymbolTable, ContainsOnlyDefinedExternals) {
+     builder.add_symbol("local", 0, text, coff::kClassStatic);
+     builder.add_symbol("undefined", 0, 0, coff::kClassExternal);
+     Diagnostics diagnostics;
+-    const ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
++    ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
+ 
+     SymbolTable table;
+     table.add_object(7, object, diagnostics);
+@@ -31,8 +31,8 @@ TEST(SymbolTable, ReportsEveryDuplicate) {
+     builder.add_symbol("f", 0, text, coff::kClassExternal);
+     builder.add_symbol("g", 0, text, coff::kClassExternal);
+     Diagnostics diagnostics;
+-    const ObjectFile a = parse_object("a.obj", builder.build(), diagnostics).value();
+-    const ObjectFile b = parse_object("b.obj", builder.build(), diagnostics).value();
++    ObjectFile a = parse_object("a.obj", builder.build(), diagnostics).value();
++    ObjectFile b = parse_object("b.obj", builder.build(), diagnostics).value();
+ 
+     SymbolTable table;
+     table.add_object(0, a, diagnostics);
+@@ -44,5 +44,23 @@ TEST(SymbolTable, ReportsEveryDuplicate) {
+     EXPECT_EQ(table.find("f")-&gt;object_index, 0u);
+ }
+ 
++TEST(SymbolTable, LargestComdatReplacesDefinition) {
++    const auto build = [](std::string_view data) {
++        ObjBuilder builder;
++        const int section = builder.add_section(".rdata", 0x40301040, data);
++        builder.add_comdat_symbol(section, coff::kSelectLargest);
++        builder.add_symbol("table", 0, section, coff::kClassExternal);
++        return builder.build();
++    };
++    Diagnostics diagnostics;
++    ObjectFile a = parse_object("a.obj", build("1"), diagnostics).value();
++    ObjectFile b = parse_object("b.obj", build("22"), diagnostics).value();
++    SymbolTable table;
++    table.add_object(0, a, diagnostics);
++    table.add_object(1, b, diagnostics);
++    EXPECT_FALSE(diagnostics.has_errors());
++    EXPECT_EQ(table.find("table")-&gt;object_index, 1u);
++}
++
+ }  // namespace
+ }  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -113,6 +113,28 @@ TEST_F(LinkerTest, ResolvesAcrossObjects) {
+     EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[0].data, 4), 0x100Au - 0x1008u);
+ }
+ 
++TEST_F(LinkerTest, RedirectsReferencesToChosenComdat) {
++    // どちらのオブジェクトにも f があり、それぞれ自分の f を呼ぶ。
++    const auto fill = [](ObjBuilder&amp; b, const char* caller) {
++        const int text = b.add_section(".text$mn", kCode | 0x00100000, {"\0\0\0\0", 4});
++        const int comdat = b.add_section(".text$mn", 0x60101020, "\xC3");
++        b.add_comdat_symbol(comdat, coff::kSelectAny);
++        const auto f = b.add_symbol("f", 0, comdat, coff::kClassExternal);
++        b.add_symbol(caller, 0, text, coff::kClassExternal);
++        b.add_relocation(text, 0, f, coff::kRelRel32);
++    };
++    fill(builder, "entry");
++    fill(more.emplace_back(), "other");
++
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    // 1000：entry、1004：f、1005：other。2つ目の f は出力しない。
++    const auto&amp; data = image-&gt;sections[0].data;
++    ASSERT_EQ(data.size(), 9u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0), 0u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 5), 0x1004u - 0x1009u);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -18,6 +18,7 @@
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+   &lt;ItemGroup&gt;
++    &lt;ClCompile Include="comdat_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;
+     &lt;ClCompile Include="byte_reader_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 15</pre>
+
+<pre data-log="ch15#run">
+&gt; .\a.exe
+[exit code: 42]</pre>
+
+<p>42が返りました。<code>call_count</code>を2つのソースから1回ずつ増やし、最後に2かどうかを調べているので、inline変数が1つにまとまっていることも確かめられます。</p>
+
+<p>これで、<b>テンプレートとinline関数を含む、複数ファイルのC++が動く</b>ようになりました。第4部のマイルストーンです。</p>
+
+<h3>片方だけがCOMDATの場合</h3>
+
+<p><code>__declspec(selectany)</code>は、変数にANYを付ける指定です。普通の定義と組み合わせると、どうなるでしょうか。</p>
+
+<pre data-log="ch15#any-plain">
+&gt; minilink a.obj b.obj any.obj plain.obj /ENTRY:entry
+minilink: error ML3008: duplicate symbol 'shared'
+    defined in any.obj
+    and in plain.obj
+[exit code: 1]</pre>
+
+<p>COMDATの中から選んだ1つと、普通の定義がぶつかるので、重複になりました。「何個あってもよい」のは、全員がそう宣言しているときだけです。</p>
+
+<p>テストは累計95件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>も、片方だけがCOMDATの場合を拒否します。</p>
+
+<pre data-log="ch15#any-link" data-lines="2-3">
+plain.obj : error LNK2005: shared already defined in any.obj
+ms.exe : fatal error LNK1169: one or more multiply defined symbols found</pre>
+
+<p>ANYは「中身を比べない」という指定なので、名前が同じで中身の違うinline関数があっても、リンカーは仕様どおりに1つを選ぶだけです。「ソースの読み込み順を変えたら動作が変わった」という不具合に出会ったら、同じ名前のinline関数やクラスが2種類ないかを疑ってください。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>COMDATは「同じものがあれば、1つだけ残してよい」という印</li>
+<li>名前は、セクションを表すシンボルの次に現れる、同じセクションのシンボルが持つ</li>
+<li>選ばれなかったセクションは出力せず、参照は名前で解決し直す</li>
+<li>ANYでは中身を比べない。同じ内容であることは、プログラマーの責任</li>
+</ul>
+
+<ol>
+<li><code>a.cpp</code>と<code>b.cpp</code>で、<code>area</code>の中身を変えました（片方は掛け算、片方は足し算）。minilinkは何を報告し、結果はどうなりますか。</li>
+<li><code>entry</code>のCOMDATが1（NODUPLICATES）なのは、なぜですか。2（ANY）だと何が困りますか。</li>
+<li>LARGESTで、大きさが同じものが2つあったら、minilinkはどちらを選びますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch15">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COMDAT Sections (Object Only)」「Auxiliary Format 5: Section Definitions」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/cpp/selectany">selectany</a>（Microsoft）</li>
+<li><a href="https://en.cppreference.com/w/cpp/language/definition">Definition and ODR</a>（cppreference）</li>
+</ul>
+
+<footer><a href="ch14.html">← 第14章 書いていない関数が呼ばれる</a> ／ <a href="index.html">目次</a> ／ <a href="ch16.html">第16章 道連れになるセクション →</a></footer>
+</body>
+</html>

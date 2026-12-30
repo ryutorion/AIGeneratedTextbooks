@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第40章 並列化と再現性 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch39.html">← 第39章</a> ／ <a href="index.html">目次</a> ／ <a href="ch41.html">第41章 →</a></nav>
+<p class="part">第8部 小さく、速く</p>
+<h1>第40章 並列化と再現性</h1>
+
+<p>今のCPUには、いくつものコアがあります。minilinkは、まだ1つしか使っていません。この章では、仕事を複数のスレッドに分けます。大事なのは、<b>何回実行しても、同じ入力から同じファイルができる</b>ことです。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>前の章の結果です。</p>
+
+<pre data-log="ch40-before#baseline">
+&gt; Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME }
+read files               15.2 ms  (min 14.6, max 16.0)
+parse files              75.3 ms  (min 73.4, max 77.5)
+resolve symbols         118.4 ms  (min 108.8, max 129.9)
+bind references          47.1 ms  (min 40.7, max 49.3)
+discard (REF)            32.1 ms  (min 30.6, max 35.6)
+fold (ICF)               78.7 ms  (min 75.8, max 79.8)
+layout                   17.1 ms  (min 15.6, max 17.4)
+copy sections             4.2 ms  (min 3.9, max 4.7)
+relocate                  9.9 ms  (min 9.6, max 12.2)
+finish tables             2.8 ms  (min 2.6, max 3.0)
+write files               4.0 ms  (min 3.7, max 4.1)
+total                   408.2 ms  (min 386.9, max 410.7)
+process                 442.4 ms  (min 420.1, max 445.2)
+[exit code: 0]</pre>
+
+<p>読み込みと解析に、2割を超える時間がかかっています。オブジェクトは1つずつ独立しているので、並列に解析できそうです。素朴に書いてみます。</p>
+
+<p class="file">samples/ch40/naive.cpp</p>
+<pre data-src="samples/ch40/naive.cpp">
+// 素朴に並列化したリンカー。解析が終わった順に、オブジェクトを加えてしまう。
+#include &lt;memory&gt;
+#include &lt;mutex&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/command_line.h"
+#include "minilink_core/file_system.h"
+#include "minilink_core/image.h"
+#include "minilink_core/linker.h"
+#include "minilink_core/parallel.h"
+
+using namespace minilink;
+
+int main(int argc, char** argv) {
+    const std::vector&lt;std::string&gt; args(argv + 1, argv + argc);
+    Diagnostics diagnostics;
+    DiskFileSystem files;
+    const Options options = parse_command_line(args, files, diagnostics);
+    Resolver resolver(options, files, diagnostics);
+    std::mutex mutex;
+    parallel_for(options.inputs.size(), choose_thread_count(options.threads), [&amp;](std::size_t i) {
+        const std::string&amp; path = options.inputs[i];
+        Diagnostics own;
+        auto object = parse_object(path, files.read(path).value(), own);
+        const std::scoped_lock lock(mutex);  // 壊れはしない。しかし、順序が毎回違う
+        resolver.add_object(std::make_unique&lt;ObjectFile&gt;(std::move(object.value())));
+    });
+    StageTimer timer;
+    const auto result = link_objects(resolver, options, timer, diagnostics);
+    if (!result || !files.write(options.output, write_image(result-&gt;image))) return 1;
+}</pre>
+
+<p>複数のスレッドが同時に<code>resolver</code>を変更しないように、鍵（<code>mutex</code>）をかけました。5回実行します。</p>
+
+<pre data-log="ch40#naive-runs">
+&gt; &amp; { Get-Kinds 5 naive.exe { ..\naive.exe "@files.rsp" /ENTRY:entry /OUT:naive.exe }; .\naive.exe }
+5 links, 5 different file(s)
+[exit code: 42]</pre>
+
+<p>プログラムは正しく動きます。しかし、<b>5回とも違うファイル</b>ができました。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>なぜ違うファイルになるのか</h3>
+
+<p><code>add_object</code>を呼ぶ順は、解析が終わった順です。どのスレッドが先に終わるかは、毎回違います。オブジェクトの順が変われば、関数の配置も、COMDATでどれを選ぶかも変わります。</p>
+
+<p>鍵は、「データが壊れない」ことを守ります。「結果が同じ」ことは守りません。</p>
+
+<p>同じ入力から同じ出力ができる性質を、<b>再現性</b>（reproducibility）といいます。これがないと、次のことに困ります。</p>
+
+<ul>
+<li>できたファイルを比べて、変更の影響を調べられない</li>
+<li>問題が、ときどきしか起きない</li>
+<li>ビルドの結果を使い回す仕組み（キャッシュ）が働かない</li>
+</ul>
+
+<h3>並列にできる仕事</h3>
+
+<p>「計算は並列に、つなげるのは順番に」が基本の形です。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="並列に解析し、入力の順に加える">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="48" y="31" text-anchor="end">並列</text>
+  <rect class="box" x="58" y="8" width="142" height="36"/><text x="129" y="31" text-anchor="middle">a.objを解析</text>
+  <rect class="box" x="200" y="8" width="142" height="36"/><text x="272" y="31" text-anchor="middle">b.objを解析</text>
+  <rect class="box" x="343" y="8" width="142" height="36"/><text x="414" y="31" text-anchor="middle">c.libを解析</text>
+  <text x="48" y="115" text-anchor="end">結果</text>
+  <rect class="box" x="58" y="92" width="54" height="36"/><text x="85" y="115" text-anchor="middle">0番</text>
+  <rect class="box" x="112" y="92" width="54" height="36"/><text x="140" y="115" text-anchor="middle">1番</text>
+  <rect class="box" x="167" y="92" width="54" height="36"/><text x="194" y="115" text-anchor="middle">2番</text>
+  <text x="48" y="199" text-anchor="end">順番に</text>
+  <rect class="hot" x="58" y="176" width="226" height="36"/><text x="171" y="199" text-anchor="middle">加える（0→1→2）</text>
+  <path class="arrow" marker-end="url(#a1)" d="M129 44L85 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M272 44L140 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M414 44L194 89"/>
+</svg>
+<figcaption>図40-1　並列に解析し、入力の順に加える</figcaption>
+</figure>
+
+<div class="table"><table>
+<tr><th>段階</th><th>並列にできるか</th></tr>
+<tr><td>読み込みと解析</td><td>できる。ファイルごとに独立している</td></tr>
+<tr><td>シンボル解決</td><td>難しい。前の結果で、次に取り込むものが変わる</td></tr>
+<tr><td>定義の表を作る</td><td>できる。シンボル表は、もう変わらない</td></tr>
+<tr><td>REF</td><td>難しい。たどる先が、前の結果で決まる</td></tr>
+<tr><td>ICF</td><td>工夫すればできる。本書では行わない</td></tr>
+<tr><td>再配置</td><td>できる。書き込む場所が重ならない</td></tr>
+</table></div>
+
+<h3>アムダールの法則</h3>
+
+<p>全体のうち、並列にできる割合をp、スレッドの数をnとします。どれだけ仕事を均等に分けても、時間は次の割合までしか減りません。</p>
+
+<pre>(1 - p) + p / n</pre>
+
+<p>1スレッドで415ミリ秒のうち、並列にできるのは、読み込みと解析84、定義の表43、再配置9の、合わせて136ミリ秒です。割合は33%です。8スレッドなら、0.67 + 0.33 / 8 = 0.71で、約296ミリ秒と予想できます。無限にスレッドがあっても、279ミリ秒より速くなりません。これを、<b>アムダールの法則（Amdahl's law）</b>といいます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/parallel.h</p>
+<pre data-src="src/minilink_core/parallel.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;functional&gt;
+
+namespace minilink {
+
+// 使うスレッドの数を決める。requested が0なら、CPUに合わせる。
+unsigned choose_thread_count(unsigned requested);
+
+// 0 から count-1 までの i について、work(i) を1回ずつ呼ぶ。
+// 呼ぶ順序は決まっていない。複数のスレッドから同時に呼ぶので、
+// work は i ごとに別の場所だけに書き込むこと。
+// すべて終わるまで戻らない。work が例外を投げたら、1つを呼び出し元に投げ直す。
+void parallel_for(std::size_t count, unsigned threads,
+                  const std::function&lt;void(std::size_t)&gt;&amp; work);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/parallel.cpp</p>
+<pre data-src="src/minilink_core/parallel.cpp">
+#include "minilink_core/parallel.h"
+
+#include &lt;algorithm&gt;
+#include &lt;atomic&gt;
+#include &lt;exception&gt;
+#include &lt;mutex&gt;
+#include &lt;thread&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+unsigned choose_thread_count(unsigned requested) {
+    // これより増やしても、ほとんど速くならなかった（第40章の計測）。
+    constexpr unsigned kMaxDefault = 8;
+    if (requested != 0) return requested;
+    return std::clamp(std::thread::hardware_concurrency(), 1u, kMaxDefault);
+}
+
+void parallel_for(std::size_t count, unsigned threads,
+                  const std::function&lt;void(std::size_t)&gt;&amp; work) {
+    std::atomic&lt;std::size_t&gt; next = 0;
+    std::exception_ptr error;
+    std::mutex error_mutex;
+    // 早く終わったスレッドが、残っている仕事を取っていく。
+    auto run = [&amp;] {
+        try {
+            for (std::size_t i = next++; i &lt; count; i = next++) work(i);
+        } catch (...) {
+            next = count;  // 残りの仕事は始めない
+            const std::scoped_lock lock(error_mutex);
+            if (!error) error = std::current_exception();
+        }
+    };
+    {
+        std::vector&lt;std::jthread&gt; workers;  // 壊されるときに、終わるのを待つ
+        const std::size_t extra = std::min&lt;std::size_t&gt;(threads, count);
+        for (std::size_t i = 1; i &lt; extra; ++i) workers.emplace_back(run);
+        run();  // 呼び出したスレッドも働く
+    }
+    if (error) std::rethrow_exception(error);
+}
+
+}  // namespace minilink</pre>
+
+<p>仕事を最初に均等に分けず、終わったスレッドが次の番号を取りに行きます。大きなファイルに当たったスレッドがあっても、ほかのスレッドが残りを進めます。</p>
+
+<p>スレッドの中で例外を捕まえないと、プログラム全体がその場で終了します。例外を取っておき、呼び出し元で投げ直します。</p>
+
+<p><code>Diagnostics</code>は、同時に使えるように作っていません。鍵をかけると、エラーの表示順が毎回変わってしまいます。そこで仕事ごとに別の<code>Diagnostics</code>を持たせ、最後に順番に集めます。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -72,6 +72,10 @@ public:
+     void error(DiagCode code, std::string message);
+     void warning(DiagCode code, std::string message);
+ 
++    // ほかで集めた診断を、後ろに加える。
++    // Diagnostics は同時に使えないので、並列に処理するときは、仕事ごとに作ってから集める。
++    void append(Diagnostics other);
++
+     // /VERBOSE が指定されているときだけ、make_text を呼んで記録する。
+     void set_verbose(bool verbose) { verbose_ = verbose; }
+     void verbose(const std::function&lt;std::string()&gt;&amp; make_text) {</pre>
+
+<p class="file">src/minilink_core/diagnostics.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.cpp">
+@@ -29,4 +29,10 @@ void Diagnostics::warning(DiagCode code, std::string message) {
+     items_.push_back({Severity::Warning, code, std::move(message)});
+ }
+ 
++void Diagnostics::append(Diagnostics other) {
++    items_.append_range(std::move(other.items_));
++    error_count_ += other.error_count_;
++    verbose_text_ += other.verbose_text_;
++}
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -18,6 +18,7 @@
+ #include "minilink_core/linker.h"
+ #include "minilink_core/map_file.h"
+ #include "minilink_core/object_file.h"
++#include "minilink_core/parallel.h"
+ #include "minilink_core/resolver.h"
+ #include "minilink_core/stage_timer.h"
+ #include "minilink_core/text.h"
+@@ -53,39 +54,55 @@ constexpr const char* kHelp =
+     "  /DUMP             print the contents of object files\n"
+     "  /VERBOSE          show which library members are loaded and why\n"
+     "  /TIME             show the time spent in each stage\n"
++    "  /THREADS:number   number of threads to use\n"
+     "  /NOLOGO           accepted for compatibility\n"
+     "  /HELP, /?         show this help\n";
+ 
++// 1つの入力を読んだ結果。
++struct LoadedInput {
++    std::optional&lt;Archive&gt; archive;
++    std::optional&lt;ObjectFile&gt; object;
++    std::string dump;
++    Diagnostics diagnostics;
++};
++
++LoadedInput load_input(const std::string&amp; path, const Options&amp; options, FileSystem&amp; files) {
++    LoadedInput result;
++    auto file = find_file(files, options.library_folders, path);
++    if (!file) {
++        result.diagnostics.error(DiagCode::CannotReadFile,
++                                 std::format("cannot read '{}': {}", path, describe(file.error())));
++    } else if (identify_file(file-&gt;bytes) == FileKind::Archive) {
++        result.archive = parse_archive(path, std::move(file-&gt;bytes), result.diagnostics);
++        if (options.dump &amp;&amp; result.archive) result.dump = dump_archive(*result.archive);
++    } else {
++        result.object = parse_object(path, std::move(file-&gt;bytes), result.diagnostics);
++        if (options.dump &amp;&amp; result.object) result.dump = dump_object(*result.object);
++    }
++    return result;
++}
++
+ // 入力をすべて読んで解析し、resolver に渡す。誤りがあった入力は、報告して飛ばす。
+ // /DUMP が指定されていれば、表示する内容を入力の順に並べて返す。
+ std::string load_inputs(const Options&amp; options, FileSystem&amp; files, Resolver&amp; resolver,
+                         StageTimer&amp; timer, Diagnostics&amp; diagnostics) {
++    timer.start("read and parse");
++    std::vector&lt;LoadedInput&gt; inputs(options.inputs.size());
++    parallel_for(inputs.size(), choose_thread_count(options.threads),
++                 [&amp;](std::size_t i) { inputs[i] = load_input(options.inputs[i], options, files); });
++
++    // ここからは、必ず入力の順に処理する。シンボル解決の結果は、順序で変わる。
++    timer.start("resolve symbols");
+     std::string dump;
+-    auto add_dump = [&amp;](const std::string&amp; text) {
+-        if (!dump.empty()) dump += '\n';
+-        dump += text;
+-    };
+-    for (const std::string&amp; path : options.inputs) {
+-        timer.start("read files");
+-        auto file = find_file(files, options.library_folders, path);
+-        timer.start("parse files");
+-        if (!file) {
+-            diagnostics.error(DiagCode::CannotReadFile,
+-                              std::format("cannot read '{}': {}", path, describe(file.error())));
+-            continue;
+-        }
+-        if (identify_file(file-&gt;bytes) == FileKind::Archive) {
+-            if (auto archive = parse_archive(path, std::move(file-&gt;bytes), diagnostics)) {
+-                if (options.dump) add_dump(dump_archive(*archive));
+-                resolver.add_archive(std::move(*archive));
+-            }
+-        } else if (auto object = parse_object(path, std::move(file-&gt;bytes), diagnostics)) {
+-            if (options.dump) {
+-                add_dump(dump_object(*object));
+-            } else {
+-                timer.start("resolve symbols");
+-                resolver.add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)));
+-            }
++    for (LoadedInput&amp; input : inputs) {
++        diagnostics.append(std::move(input.diagnostics));
++        if (options.dump) {
++            if (!dump.empty() &amp;&amp; !input.dump.empty()) dump += '\n';
++            dump += input.dump;
++        } else if (input.archive) {
++            resolver.add_archive(std::move(*input.archive));
++        } else if (input.object) {
++            resolver.add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*input.object)));
+         }
+     }
+     return dump;</pre>
+
+<p><code>FileSystem</code>には、「同時に呼んでもよい」という約束を加えました。</p>
+
+<p class="file">src/minilink_core/file_system.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/file_system.h">
+@@ -19,7 +19,7 @@ class FileSystem {
+ public:
+     virtual ~FileSystem() = default;
+ 
+-    // path はUTF-8。ファイル全体を読む。
++    // path はUTF-8。ファイル全体を読む。複数のスレッドから同時に呼んでもよい。
+     virtual std::expected&lt;FileData, FileError&gt; read(const std::string&amp; path) = 0;
+ 
+     // ファイル全体を書く。すでにあれば置き換える。</pre>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -57,7 +57,7 @@ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Sym
+ // オブジェクトとシンボルが増えなくなってから作る。
+ class DefinitionTable {
+ public:
+-    DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols);
++    DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols, unsigned threads);
+ 
+     // symbol_index は、再配置に書かれている番号。定義がなければ symbol は nullptr。
+     // 種類が ABS の再配置は何もしないので、番号が範囲外のこともある。</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -6,6 +6,7 @@
+ #include &lt;variant&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/parallel.h"
+ #include "minilink_core/synthetic.h"
+ 
+ namespace minilink {
+@@ -109,15 +110,18 @@ Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Sym
+     return symbol.section_number != 0 ? Definition{object_index, &amp;object, &amp;symbol} : Definition{};
+ }
+ 
+-DefinitionTable::DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols) {
+-    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
++DefinitionTable::DefinitionTable(const ObjectList&amp; objects, const SymbolTable&amp; symbols,
++                                 unsigned threads)
++    : definitions_(objects.size()) {
++    // symbols は、もう変わらない。読むだけなら、同時に使ってよい。
++    parallel_for(objects.size(), threads, [&amp;](std::size_t i) {
+         const ObjectFile&amp; object = *objects[i];
+-        auto&amp; definitions = definitions_.emplace_back();
++        std::vector&lt;Definition&gt;&amp; definitions = definitions_[i];
+         if (!object.symbols.empty()) definitions.resize(object.symbols.back().index + 1);
+         for (const Symbol&amp; symbol : object.symbols) {
+             definitions[symbol.index] = resolve(i, object, symbol, symbols);
+         }
+-    }
++    });
+ }
+ 
+ }  // namespace minilink</pre>
+
+<p>再配置は、入力セクションを512個ずつの組に分けます。1つ1つはとても短い仕事なので、分けすぎると、番号を取り合う手間のほうが大きくなります。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -17,6 +17,7 @@
+ #include "minilink_core/icf.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/linker_symbols.h"
++#include "minilink_core/parallel.h"
+ #include "minilink_core/symbol_table.h"
+ #include "minilink_core/synthetic.h"
+ #include "minilink_core/text.h"
+@@ -81,12 +82,13 @@ std::optional&lt;RelocationTarget&gt; find_target(const Definition&amp; definition, const
+                             .offset_in_section = std::uint64_t{placement.offset} + symbol.value};
+ }
+ 
+-// 1つの出力セクションに、再配置を適用する。
++// 出力セクションのうち、inputs の部分に再配置を適用する。
+ // 番地そのものを書いた場所のRVAを、base_relocations に加える。
+-void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const ObjectList&amp; objects,
++void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
++              std::span&lt;const PlacedSection&gt; inputs, const ObjectList&amp; objects,
+               const DefinitionTable&amp; definitions, const Layout&amp; layout, std::uint64_t image_base,
+               std::vector&lt;std::uint32_t&gt;&amp; base_relocations, Diagnostics&amp; diagnostics) {
+-    for (const PlacedSection&amp; input : output.inputs) {
++    for (const PlacedSection&amp; input : inputs) {
+         const ObjectFile&amp; object = *objects[input.object_index];
+         if (input.section-&gt;relocations.empty()) continue;
+         const auto data = std::span(image_section.data).subspan(input.offset, input.section-&gt;size);
+@@ -135,6 +137,32 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output, const Ob
+     }
+ }
+ 
++// 1つの出力セクションを、入力セクションの組に分けて、並列に再配置する。
++void relocate_in_parallel(ImageSection&amp; image_section, const OutputSection&amp; output,
++                          const ObjectList&amp; objects, const DefinitionTable&amp; definitions,
++                          const Layout&amp; layout, std::uint64_t image_base, unsigned threads,
++                          std::vector&lt;std::uint32_t&gt;&amp; base_relocations, Diagnostics&amp; diagnostics) {
++    // 1つずつ配ると、仕事を配る手間のほうが大きくなる。
++    constexpr std::size_t kBlockSize = 512;
++    struct Result {
++        std::vector&lt;std::uint32_t&gt; base_relocations;
++        Diagnostics diagnostics;
++    };
++    const std::span all(output.inputs);
++    std::vector&lt;Result&gt; results((all.size() + kBlockSize - 1) / kBlockSize);
++    parallel_for(results.size(), threads, [&amp;](std::size_t i) {
++        const std::size_t first = i * kBlockSize;
++        const auto inputs = all.subspan(first, std::min(kBlockSize, all.size() - first));
++        relocate(image_section, output, inputs, objects, definitions, layout, image_base,
++                 results[i].base_relocations, results[i].diagnostics);
++    });
++    // 終わった順ではなく、並んでいる順に集める。
++    for (Result&amp; result : results) {
++        base_relocations.append_range(result.base_relocations);
++        diagnostics.append(std::move(result.diagnostics));
++    }
++}
++
+ // 最後のセクションとして .reloc を加える。
+ void add_reloc_section(std::vector&lt;std::uint32_t&gt; base_relocations, Image&amp; image,
+                        Diagnostics&amp; diagnostics) {
+@@ -196,7 +224,8 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+     check_resources(objects, diagnostics);
+     if (diagnostics.has_errors()) return std::nullopt;
+     timer.start("bind references");
+-    const DefinitionTable definitions(objects, symbols);
++    const unsigned threads = choose_thread_count(options.threads);
++    const DefinitionTable definitions(objects, symbols, threads);
+     if (options.discard_unreferenced) {
+         timer.start("discard (REF)");
+         discard_unreferenced(objects, symbols, definitions, resolver.roots(), diagnostics);
+@@ -231,8 +260,8 @@ std::optional&lt;LinkResult&gt; link_objects(Resolver&amp; resolver, const Options&amp; option
+         timer.start("copy sections");
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
+         timer.start("relocate");
+-        relocate(section, output, objects, definitions, *layout, image.base, base_relocations,
+-                 diagnostics);
++        relocate_in_parallel(section, output, objects, definitions, *layout, image.base, threads,
++                             base_relocations, diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
+     timer.start("finish tables");</pre>
+
+<p>スレッドの数は<code>/THREADS</code>で指定できます。LLDにもある名前です。</p>
+
+<p class="file">src/minilink_core/command_line.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.h">
+@@ -32,6 +32,7 @@ struct Options {
+     Directives directives;                     // オブジェクトにも書ける指示
+     bool verbose = false;                      // /VERBOSE
+     bool show_time = false;                    // /TIME
++    unsigned threads = 0;                      // /THREADS。0ならCPUに合わせる
+     bool show_help = false;                    // /HELP または /?
+     bool dump = false;                         // /DUMP または --dump
+ };</pre>
+
+<p class="file">src/minilink_core/command_line.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/command_line.cpp">
+@@ -24,6 +24,18 @@ void parse_subsystem(const std::string&amp; arg, std::string_view value, Options&amp; op
+ }
+ 
+ // "/BASE:0x180000000" の値を読む。0x がなければ10進数とみなす。
++void parse_threads(const std::string&amp; arg, std::string_view value, Options&amp; options,
++                   Diagnostics&amp; diagnostics) {
++    constexpr unsigned kMaxThreads = 256;
++    const char* const end = value.data() + value.size();
++    const auto [last, error] = std::from_chars(value.data(), end, options.threads);
++    if (error != std::errc{} || last != end || options.threads == 0 ||
++        options.threads &gt; kMaxThreads) {
++        diagnostics.error(DiagCode::InvalidOptionValue,
++                          std::format("'{}' must be a number from 1 to {}", arg, kMaxThreads));
++    }
++}
++
+ void parse_base(const std::string&amp; arg, std::string_view value, Options&amp; options,
+                 Diagnostics&amp; diagnostics) {
+     const bool hex = value.starts_with("0x") || value.starts_with("0X");
+@@ -133,6 +145,8 @@ void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnos
+         parse_subsystem(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(name, "BASE")) {
+         parse_base(arg, value, options, diagnostics);
++    } else if (equals_ignore_case(name, "THREADS")) {
++        parse_threads(arg, value, options, diagnostics);
+     } else if (equals_ignore_case(name, "DYNAMICBASE")) {
+         parse_switch(arg, value, options.dynamic_base, diagnostics);
+     } else if (equals_ignore_case(name, "MAP")) {</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -75,6 +75,8 @@
+     &lt;ClCompile Include="object_file.cpp" /&gt;
+     &lt;ClCompile Include="object_writer.cpp" /&gt;
+     &lt;ClInclude Include="object_writer.h" /&gt;
++    &lt;ClCompile Include="parallel.cpp" /&gt;
++    &lt;ClInclude Include="parallel.h" /&gt;
+     &lt;ClInclude Include="pe.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/parallel_test.cpp</p>
+<pre data-src="tests/parallel_test.cpp">
+#include "minilink_core/parallel.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;stdexcept&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+namespace {
+
+TEST(ParallelFor, CallsEachIndexOnce) {
+    for (const unsigned threads : {1u, 2u, 8u, 100u}) {
+        for (const std::size_t count : {0u, 1u, 7u, 1000u}) {
+            std::vector&lt;int&gt; calls(count);  // vector&lt;bool&gt; は、隣と同じバイトを使うので避ける
+            parallel_for(count, threads, [&amp;](std::size_t i) { ++calls[i]; });
+            EXPECT_EQ(calls, std::vector&lt;int&gt;(count, 1));
+        }
+    }
+}
+
+TEST(ParallelFor, RethrowsException) {
+    const auto fail = [](std::size_t i) {
+        if (i == 5) throw std::runtime_error("five");
+    };
+    EXPECT_THROW(parallel_for(100, 4, fail), std::runtime_error);
+    EXPECT_THROW(parallel_for(100, 1, fail), std::runtime_error);
+}
+
+TEST(ChooseThreadCount, UsesRequestedNumber) {
+    EXPECT_EQ(choose_thread_count(3), 3u);
+    EXPECT_GE(choose_thread_count(0), 1u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>std::vector&lt;bool&gt;</code>は、8つの値を1バイトに詰めています。隣り合う要素を別のスレッドが書くと、同じバイトを同時に変更して壊れます。</p>
+
+<p>出力だけでなく、エラーの順番も変わらないことを確かめます。</p>
+
+<p class="file">tests/driver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/driver_test.cpp">
+@@ -68,6 +68,41 @@ TEST(Driver, LoadsEntryPointFromLibrary) {
+     EXPECT_TRUE(files.read("b.exe").has_value());
+ }
+ 
++// スレッドの数を変えても、出力も診断も変わらないこと。
++TEST(Driver, ResultDoesNotDependOnThreads) {
++    MemoryFileSystem files;
++    std::vector&lt;std::string&gt; args = {"/ENTRY:f0", "/VERBOSE", "/MAP"};
++    for (int i = 0; i &lt; 50; ++i) {
++        ObjBuilder builder;
++        const int text = builder.add_section(".text$mn", 0x60500020, std::string(8 + i, '\x90'));
++        builder.add_symbol("f" + std::to_string(i), 0, text, coff::kClassExternal);
++        const auto next =
++            builder.add_symbol("f" + std::to_string((i + 1) % 50), 0, 0, coff::kClassExternal);
++        builder.add_relocation(text, 0, next, coff::kRelRel32);
++        args.push_back(std::to_string(i) + ".obj");
++        files.add(args.back(), builder.build());
++    }
++    auto link = [&amp;](const char* threads) {
++        args.push_back(threads);
++        const RunResult result = run_with(files, args);
++        args.pop_back();
++        return result;
++    };
++    ASSERT_EQ(link("/THREADS:1").errors, "");
++    const FileData image = files.read("0.exe").value();
++    const FileData map = files.read("0.map").value();
++    for (int i = 0; i &lt; 20; ++i) {
++        ASSERT_EQ(link("/THREADS:8").exit_code, 0);
++        EXPECT_EQ(files.read("0.exe"), image);
++        EXPECT_EQ(files.read("0.map"), map);
++    }
++
++    for (int i = 0; i &lt; 50; i += 7) files.add(std::to_string(i) + ".obj", "broken");
++    const std::string errors = link("/THREADS:1").errors;
++    EXPECT_NE(errors, "");
++    for (int i = 0; i &lt; 20; ++i) EXPECT_EQ(link("/THREADS:8").errors, errors);
++}
++
+ TEST(Driver, FindsDefaultLibraryInFolders) {
+     ObjBuilder builder;
+     const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");</pre>
+
+<p class="file">tests/command_line_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/command_line_test.cpp">
+@@ -83,6 +83,16 @@ TEST_F(CommandLineTest, AcceptsTime) {
+     EXPECT_TRUE(parse({"a.obj", "/time"}).show_time);
+ }
+ 
++TEST_F(CommandLineTest, AcceptsThreads) {
++    EXPECT_EQ(parse({"a.obj"}).threads, 0u);
++    EXPECT_EQ(parse({"a.obj", "/threads:12"}).threads, 12u);
++    EXPECT_FALSE(diagnostics.has_errors());
++    for (const char* bad : {"/THREADS:0", "/THREADS:257", "/THREADS:-1", "/THREADS:2x"}) {
++        parse({"a.obj", bad});
++    }
++    EXPECT_EQ(diagnostics.error_count(), 4u);
++}
++
+ TEST_F(CommandLineTest, AcceptsMap) {
+     EXPECT_FALSE(parse({"a.obj"}).make_map);
+     EXPECT_TRUE(parse({"a.obj", "/MAP"}).make_map);</pre>
+
+<p class="file">tests/icf_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/icf_test.cpp">
+@@ -32,7 +32,8 @@ protected:
+         objects.push_back(std::make_unique&lt;ObjectFile&gt;(
+             parse_object("t.obj", builder.build(), diagnostics).value()));
+         symbols.add_object(0, *objects[0], diagnostics);
+-        folds = fold_identical_functions(objects, DefinitionTable(objects, symbols), diagnostics);
++        folds =
++            fold_identical_functions(objects, DefinitionTable(objects, symbols, 1), diagnostics);
+         return folds.size();
+     }
+ </pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -41,6 +41,7 @@
+     &lt;ClCompile Include="layout_test.cpp" /&gt;
+     &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
++    &lt;ClCompile Include="parallel_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="resolver_test.cpp" /&gt;
+     &lt;ClCompile Include="stage_timer_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 40</pre>
+
+<p>10回リンクしても、スレッドの数を1から32まで変えても、できるファイルは1種類です。</p>
+
+<pre data-log="ch40#runs">
+&gt; &amp; { Get-Kinds 10 big.exe { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe }; .\big.exe }
+10 links, 1 different file(s)
+[exit code: 42]</pre>
+
+<pre data-log="ch40#threads">
+&gt; &amp; { Get-Kinds 32 big.exe { param($n) minilink "@files.rsp" /ENTRY:entry /OUT:big.exe "/THREADS:$n" } }
+32 links, 1 different file(s)
+[exit code: 0]</pre>
+
+<p>時間は、1スレッドで約415ミリ秒、8スレッドで約305ミリ秒でした。予想の296ミリ秒に近い値です。</p>
+
+<pre data-log="ch40#one">
+&gt; &amp; { Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME /THREADS:1 } }
+read and parse           84.0 ms  (min 83.5, max 87.5)
+resolve symbols         103.9 ms  (min 101.0, max 112.1)
+bind references          43.1 ms  (min 39.4, max 46.0)
+discard (REF)            30.9 ms  (min 30.0, max 34.8)
+fold (ICF)               77.8 ms  (min 75.8, max 79.1)
+layout                   15.9 ms  (min 14.0, max 16.6)
+copy sections             4.2 ms  (min 3.9, max 4.5)
+relocate                  9.2 ms  (min 9.0, max 9.5)
+finish tables             2.9 ms  (min 2.7, max 3.0)
+write files               3.8 ms  (min 3.8, max 4.3)
+total                   376.4 ms  (min 371.4, max 383.5)
+process                 413.5 ms  (min 407.6, max 422.1)
+[exit code: 0]</pre>
+
+<pre data-log="ch40#eight">
+&gt; &amp; { Measure-Stages 5 { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe /TIME /THREADS:8 } }
+read and parse           21.8 ms  (min 20.1, max 23.7)
+resolve symbols         106.4 ms  (min 101.4, max 108.6)
+bind references           9.9 ms  (min 6.8, max 13.9)
+discard (REF)            28.8 ms  (min 28.2, max 31.2)
+fold (ICF)               76.3 ms  (min 73.0, max 223.7)
+layout                   15.2 ms  (min 14.2, max 16.2)
+copy sections             4.0 ms  (min 3.8, max 4.2)
+relocate                  3.9 ms  (min 3.6, max 4.1)
+finish tables             2.7 ms  (min 2.5, max 3.1)
+write files               3.8 ms  (min 3.7, max 4.0)
+total                   270.0 ms  (min 268.8, max 420.8)
+process                 307.1 ms  (min 305.5, max 456.7)
+[exit code: 0]</pre>
+
+<p>「read and parse」は約4分の1になりました。8分の1にならないのは、メモリーの確保や、Windowsがファイルのページを用意する処理で、互いに待つことがあるためと考えられます（確かめてはいません）。</p>
+
+<p>スレッドの数を変えて測ります。</p>
+
+<pre data-log="ch40#sweep">
+&gt; &amp; { foreach ($n in 1, 2, 4, 8, 12, 16, 24) { Measure-Process 9 "/THREADS:$n" { minilink "@files.rsp" /ENTRY:entry /OUT:big.exe "/THREADS:$n" } } }
+/THREADS:1      418.8 ms  (min 399.5, max 479.3)
+/THREADS:2      347.4 ms  (min 343.0, max 361.8)
+/THREADS:4      330.4 ms  (min 314.7, max 344.9)
+/THREADS:8      323.0 ms  (min 307.1, max 335.1)
+/THREADS:12     323.5 ms  (min 307.6, max 361.2)
+/THREADS:16     319.0 ms  (min 305.8, max 328.9)
+/THREADS:24     313.5 ms  (min 302.1, max 368.3)
+[exit code: 0]</pre>
+
+<p>8を超えても、ほとんど変わりません。既定値の上限は8にしました。</p>
+
+<h3>ほかのリンカーと比べる</h3>
+
+<p>プロセス全体の時間で比べます。入力は同じで、どのリンカーも、使わない関数を捨て、同じ関数をまとめ、デバッグ情報は作りません。9回の中央値です。</p>
+
+<pre data-log="ch40#versions">
+&gt; &amp; { (link 2&gt;&amp;1)[0].ToString(); lld-link --version }
+Microsoft (R) Incremental Linker Version 14.52.37032.0
+LLD 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211)
+[exit code: 0]</pre>
+
+<pre data-log="ch40#compare">
+&gt; &amp; { Measure-Process 9 minilink { minilink "@files.rsp" $same /OUT:mini.exe }; Measure-Process 9 lld-link { lld-link "@files.rsp" $same /OUT:lld.exe }; Measure-Process 9 link { link "@files.rsp" $same /INCREMENTAL:NO /OUT:ms.exe }; Get-Item mini.exe, lld.exe, ms.exe | ForEach-Object { "{0,-10}{1,10} bytes" -f $_.Name, $_.Length } }
+minilink        313.6 ms  (min 304.0, max 323.6)
+lld-link        165.0 ms  (min 156.7, max 193.2)
+link            333.4 ms  (min 320.7, max 355.9)
+mini.exe     5150720 bytes
+lld.exe      4830208 bytes
+ms.exe       4830208 bytes
+[exit code: 0]</pre>
+
+<p>minilinkは<code>link.exe</code>と同じくらいの時間で、lld-linkの約2倍かかりました。1スレッドで比べると、差は約2.4倍です。</p>
+
+<pre data-log="ch40#compare-one">
+&gt; &amp; { Measure-Process 9 minilink { minilink "@files.rsp" $same /OUT:mini.exe /THREADS:1 }; Measure-Process 9 lld-link { lld-link "@files.rsp" $same /OUT:lld.exe /THREADS:1 } }
+minilink        419.0 ms  (min 411.2, max 455.4)
+lld-link        177.0 ms  (min 169.7, max 219.7)
+[exit code: 0]</pre>
+
+<p>LLDの速さは、スレッドの数だけによるものではないことが分かります。</p>
+
+<p>次は、CRTを取り込む小さなプログラムです。</p>
+
+<pre data-log="ch40#compare-println">
+&gt; &amp; { Measure-Process 9 minilink { minilink $real /OUT:mini.exe }; Measure-Process 9 lld-link { lld-link $real /OUT:lld.exe }; Measure-Process 9 link { link $real /INCREMENTAL:NO /OUT:ms.exe }; .\mini.exe; .\lld.exe; .\ms.exe }
+minilink         58.5 ms  (min 57.5, max 61.0)
+lld-link         55.3 ms  (min 50.7, max 63.8)
+link             69.9 ms  (min 68.5, max 73.4)
+sorted: [1, 2, 3]
+sorted: [1, 2, 3]
+sorted: [1, 2, 3]
+[exit code: 0]</pre>
+
+<p>この結果から、「minilinkは<code>link.exe</code>と同じ速さ」と結論付けてはいけません。</p>
+
+<ul>
+<li>生成した入力は、minilinkの計測に使ってきたもので、実際のプログラムとは違う</li>
+<li><code>link.exe</code>とLLDは、minilinkにない検査や機能を持っている</li>
+<li>デバッグ情報を作ると、時間の内訳は大きく変わる</li>
+<li><code>link.exe</code>に、同じ条件にするためのスレッド数の指定は見つからなかった</li>
+</ul>
+
+<p>出力の大きさも比べました。minilinkだけ、約320KB大きくなっています。</p>
+
+<pre data-log="ch40#sizes">
+&gt; &amp; { foreach ($f in "mini.exe", "ms.exe") { $f; dumpbin /nologo /summary $f | Select-String "pdata|data|text|reloc" } }
+mini.exe
+       76000 .pdata
+       4F000 .rdata
+      426000 .text
+ms.exe
+       76000 .pdata
+        1000 .rdata
+      426000 .text
+[exit code: 0]</pre>
+
+<p>違うのは<code>.rdata</code>です。生成した入力の<code>.xdata</code>（8バイト）は、4万個すべて同じ内容です。<code>link.exe</code>とLLDは、これも1つにまとめます。8バイト×4万は320KBで、差と一致します。minilinkは、関数がまとめられるときの道連れとしてしか扱いません。第37章で見た差にも、同じ理由のものが含まれています。</p>
+
+<p>テストは累計170件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>LLDは、もっと多くの段階を並列にしています。ICFでは、セクションをハッシュ値の範囲で分けて、同時に比べます。シンボル解決は、基本的に順番に行います。</p>
+
+<p><code>link.exe</code>も複数のスレッドを使いますが、何をどう分けているかは公開されていません。</p>
+
+<p>再現性に関係するものとして、PEヘッダーの日時があります。<code>link.exe</code>は、既定では作った時刻を書くので、リンクのたびに違うファイルになります。文書にない<code>/Brepro</code>を付けると、内容から決めた値になります。minilinkは、第8章からいつも0を書いています。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>計算は並列に、結果をつなげるのは順番に</li>
+<li>鍵はデータを守るが、順序は守らない</li>
+<li>並列にできない部分が、速さの上限を決める</li>
+</ul>
+
+<ol>
+<li>並列にできる割合が90%なら、8スレッドで何倍速くなりますか。</li>
+<li><code>parallel_for</code>の中で、<code>std::vector</code>の<code>push_back</code>を鍵なしで呼ぶと、何が起こり得ますか。</li>
+<li>ICFを並列にするとき、どの部分を「計算」、どの部分を「つなげる」に分けますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch40">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://lld.llvm.org/windows_support.html">LLD - The LLVM Linker: Windows support</a>（LLVM）</li>
+<li><a href="https://lld.llvm.org/NewLLD.html">The ELF, COFF and Wasm Linkers</a>（LLVM）：「Important Data Structures」</li>
+</ul>
+
+<footer><a href="ch39.html">← 第39章 データ構造を変える</a> ／ <a href="index.html">目次</a> ／ <a href="ch41.html">第41章 EXEとPDBを結び付ける →</a></footer>
+</body>
+</html>

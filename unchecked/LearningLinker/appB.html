@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録B エラー番号と処理段階の対応表 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="appA.html">← 付録A</a> ／ <a href="index.html">目次</a> ／ <a href="appC.html">付録C →</a></nav>
+<p class="part">付録</p>
+<h1>付録B エラー番号と処理段階の対応表</h1>
+
+<p>番号の千の位が、処理の段階を表します。「近い番号」は、同じ種類の問題で<code>link.exe</code>が出す番号です。条件が完全に一致するとは限りません。</p>
+
+<h2>1000番台：コマンドライン</h2>
+
+<div class="table"><table>
+<tr><th>番号</th><th>内容</th><th>近い番号</th><th>説明</th></tr>
+<tr><td><code>ML1001</code></td><td>知らないオプション</td><td>LNK4044（警告）</td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML1002</code></td><td>オプションの値がない</td><td></td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML1003</code></td><td>入力がない</td><td></td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML1004</code></td><td>応答ファイルの引用符が閉じていない</td><td></td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML1005</code></td><td>応答ファイルの中に、別の応答ファイルがある</td><td></td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML1006</code></td><td>応答ファイルの文字コードが正しくない</td><td></td><td><a href="ch03.html">第3章</a>、<a href="ch45.html">第45章</a></td></tr>
+<tr><td><code>ML1007</code></td><td>オプションの値が正しくない</td><td></td><td><a href="ch08.html">第8章</a></td></tr>
+</table></div>
+
+<h2>2000番台：入力の読み込み</h2>
+
+<div class="table"><table>
+<tr><th>番号</th><th>内容</th><th>近い番号</th><th>説明</th></tr>
+<tr><td><code>ML2001</code></td><td>ファイルを読めない</td><td>LNK1104、LNK1181</td><td><a href="ch03.html">第3章</a></td></tr>
+<tr><td><code>ML2002</code></td><td>オブジェクトが壊れている</td><td>LNK1107、LNK1136</td><td><a href="ch04.html">第4章</a></td></tr>
+<tr><td><code>ML2003</code></td><td>x64以外の機種</td><td>LNK1112</td><td><a href="ch04.html">第4章</a></td></tr>
+<tr><td><code>ML2004</code></td><td>扱えない種類のファイル</td><td></td><td><a href="ch07.html">第7章</a></td></tr>
+<tr><td><code>ML2005</code></td><td>ライブラリが壊れている</td><td>LNK1136</td><td><a href="ch19.html">第19章</a></td></tr>
+<tr><td><code>ML2006</code></td><td>短縮インポートが壊れている</td><td></td><td><a href="ch21.html">第21章</a></td></tr>
+<tr><td><code>ML2007</code></td><td>知らない<code>.drectve</code>の指令（警告）</td><td>LNK4229（警告）</td><td><a href="ch23.html">第23章</a></td></tr>
+<tr><td><code>ML2008</code></td><td>デバッグ情報を読めない（警告）</td><td></td><td><a href="ch43.html">第43章</a></td></tr>
+</table></div>
+
+<h2>3000番台：リンク</h2>
+
+<div class="table"><table>
+<tr><th>番号</th><th>内容</th><th>近い番号</th><th>説明</th></tr>
+<tr><td><code>ML3001</code></td><td>エントリーポイントが決まらない</td><td>LNK1561</td><td><a href="ch08.html">第8章</a></td></tr>
+<tr><td><code>ML3002</code></td><td>出力が2GBを超える</td><td>LNK1248</td><td><a href="ch09.html">第9章</a></td></tr>
+<tr><td><code>ML3003</code></td><td>出力セクションが多すぎる</td><td></td><td><a href="ch09.html">第9章</a></td></tr>
+<tr><td><code>ML3004</code></td><td>シンボルの定義がない</td><td>LNK2001、LNK2019</td><td><a href="ch10.html">第10章</a>、<a href="ch13.html">第13章</a></td></tr>
+<tr><td><code>ML3005</code></td><td>捨てたセクションを参照している</td><td></td><td><a href="ch10.html">第10章</a>、<a href="ch16.html">第16章</a></td></tr>
+<tr><td><code>ML3006</code></td><td>再配置の値が幅に収まらない</td><td>LNK2013、LNK2017</td><td><a href="ch10.html">第10章</a></td></tr>
+<tr><td><code>ML3007</code></td><td>対応していない再配置タイプ</td><td></td><td><a href="ch11.html">第11章</a></td></tr>
+<tr><td><code>ML3008</code></td><td>シンボルの定義が重複している</td><td>LNK2005</td><td><a href="ch13.html">第13章</a></td></tr>
+<tr><td><code>ML3009</code></td><td>COMDATの大きさや内容が一致しない</td><td></td><td><a href="ch15.html">第15章</a></td></tr>
+<tr><td><code>ML3010</code></td><td>書き込みと実行の両方ができるセクション</td><td></td><td><a href="ch27.html">第27章</a></td></tr>
+<tr><td><code>ML3011</code></td><td><code>/MERGE</code>の指定が輪になっている</td><td></td><td><a href="ch27.html">第27章</a></td></tr>
+<tr><td><code>ML3012</code></td><td><code>.pdata</code>の大きさが正しくない、または中身がない</td><td>LNK1223</td><td><a href="ch29.html">第29章</a>、<a href="ch44.html">第44章</a></td></tr>
+<tr><td><code>ML3013</code></td><td><code>/FAILIFMISMATCH</code>の値が一致しない</td><td>LNK2038</td><td><a href="ch30.html">第30章</a></td></tr>
+<tr><td><code>ML3014</code></td><td>混ぜてはいけないライブラリ（警告）</td><td>LNK4098（警告）</td><td><a href="ch30.html">第30章</a></td></tr>
+<tr><td><code>ML3015</code></td><td>エクスポートの指定が正しくない</td><td></td><td><a href="ch32.html">第32章</a></td></tr>
+<tr><td><code>ML3016</code></td><td>リソースが2つのオブジェクトにある</td><td></td><td><a href="ch34.html">第34章</a></td></tr>
+</table></div>
+
+<h2>4000番台：書き出し</h2>
+
+<div class="table"><table>
+<tr><th>番号</th><th>内容</th><th>近い番号</th><th>説明</th></tr>
+<tr><td><code>ML4001</code></td><td>ファイルに書けない</td><td>LNK1104、LNK1201</td><td><a href="ch08.html">第8章</a></td></tr>
+</table></div>
+
+<h2>終了コード</h2>
+
+<div class="table"><table>
+<tr><th>値</th><th>意味</th></tr>
+<tr><td>0</td><td>成功。警告があっても0</td></tr>
+<tr><td>1</td><td>エラーがあった。出力は作らない</td></tr>
+<tr><td>2</td><td>minilink自身の内部エラー</td></tr>
+</table></div>
+
+<h2>参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2019">Linker Tools Error LNK2019</a>（Microsoft Learn）。ほかの番号も、同じ場所にあります。</li>
+</ul>
+
+<footer><a href="appA.html">← 付録A</a> ／ <a href="index.html">目次</a> ／ <a href="appC.html">付録C →</a></footer>
+</body>
+</html>

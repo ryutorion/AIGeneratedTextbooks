@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第3章 エラー報告とコマンドライン - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch02.html">← 第2章</a> ／ <a href="index.html">目次</a> ／ <a href="ch04.html">第4章 →</a></nav>
+<p class="part">第1部 準備</p>
+<h1>第3章 エラー報告とコマンドライン</h1>
+
+<p>大きなプログラムをリンクして、エラーを1つ直す。もう一度リンクすると、次のエラーが出る。それを直すと、また次が出る。1回のリンクに数分かかるなら、これはつらい作業です。</p>
+<p>リンカーにとって、エラーの報告は付け足しではなく、主要な機能の1つです。この章では、複数の誤りを1回で報告できる土台を作り、minilinkをコマンドとして使えるようにします。</p>
+
+<h2>1. この章で解決する問題</h2>
+<p>存在しないファイルを2つ、<code>link.exe</code>に渡します。</p>
+<pre data-log="ch03#link-missing">
+&gt; link /nologo nofile1.obj nofile2.obj
+LINK : fatal error LNK1181: cannot open input file 'nofile1.obj'
+[exit code: 1181]</pre>
+<p>報告されたのは<code>nofile1.obj</code>だけです。<code>nofile2.obj</code>もないことは、1つ目を直すまで分かりません。</p>
+<p>もう1つ、書き間違えたオプションを渡してみます。</p>
+<pre data-log="ch03#link-unknown">
+&gt; link /nologo /BOGUS main.obj add.obj
+LINK : warning LNK4044: unrecognized option '/BOGUS'; ignored
+[exit code: 0]</pre>
+<p>こちらは警告だけで、リンクは成功しました。必要なオプションを書き間違えても、出力が作られるということです。</p>
+<p>前章のminilinkは、引数を見もせずにメッセージを表示するだけでした。この章の終わりには、次のように報告できるようになります。</p>
+<pre data-log="ch03#mixed">
+&gt; minilink nofile.obj /BOGUS /OUT: main.obj
+main.obj: 972 bytes
+minilink: error ML1001: unknown option '/BOGUS'
+minilink: error ML1002: option '/OUT:' requires a file name
+minilink: error ML2001: cannot read 'nofile.obj': file not found
+[exit code: 1]</pre>
+
+<h2>2. 仕組み</h2>
+<h3>止まるべき誤りと、続けられる誤り</h3>
+<p>誤りを見つけた後も処理を続けられるかどうかは、後の処理がその結果に頼るかどうかで決まります。</p>
+<ul>
+<li>1つ目のファイルが開けなくても、2つ目が開けるかどうかは調べられる</li>
+<li>入力が1つでも欠けていれば、シンボル解決をしても、欠けたファイルにあるはずの名前が「未定義」と報告される。これは本当の原因ではない</li>
+</ul>
+<p>そこで、<b>同じ段階の中では最後まで調べ、段階の終わりに誤りがあれば次へ進まない</b>、という方針にします。</p>
+<figure>
+<svg viewBox="0 0 760 180" role="img" aria-label="引数の解釈、入力の読み込み、後の段階が順に並び、各段階の診断がDiagnosticsに集まる。誤りがあれば後の段階へは進まない">
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="box" x="10" y="20" width="170" height="44" rx="4"/><text x="95" y="47" text-anchor="middle">引数の解釈</text>
+  <rect class="box" x="250" y="20" width="170" height="44" rx="4"/><text x="335" y="47" text-anchor="middle">入力の読み込み</text>
+  <rect class="box" x="580" y="20" width="170" height="44" rx="4"/><text x="665" y="47" text-anchor="middle">シンボル解決以降</text>
+  <path class="arrow" marker-end="url(#a)" d="M180 42H248"/><path class="arrow" marker-end="url(#a)" d="M420 42H578"/><text class="sub" x="499" y="32" text-anchor="middle">誤りがなければ進む</text>
+  <rect class="hot" x="130" y="115" width="250" height="44" rx="4"/><text class="mono" x="255" y="142" text-anchor="middle">Diagnostics</text>
+  <path class="arrow" marker-end="url(#a)" d="M95 64L170 113"/><path class="arrow" marker-end="url(#a)" d="M335 64L310 113"/>
+  <text class="sub" x="395" y="142">見つけた順に集め、最後にまとめて表示</text>
+</svg>
+<figcaption>図3-1　診断を集める流れ。引数に誤りがあっても、入力の読み込みまでは進める</figcaption>
+</figure>
+<p>引数の解釈に誤りがあっても、入力の読み込みまでは続けます。未知のオプションがあっても、ファイルの有無は正しく調べられるからです。</p>
+
+<h3>失敗を値として返す</h3>
+<p>ファイルを読む関数は、成功すればバイト列を、失敗すれば理由を返します。C++23の<code>std::expected&lt;T, E&gt;</code>は、これをそのまま表す型です。成功なら<code>T</code>、失敗なら<code>E</code>の、どちらか一方が入っています。</p>
+<p>例外ではなく値で返すのは、「ファイルがない」ことが、リンカーにとって日常的に起きる結果だからです。呼び出した側は、その場で診断に変えて次のファイルへ進めます。</p>
+
+<h3>コマンドラインの形式</h3>
+<p><code>link.exe</code>の書き方に合わせます。</p>
+<div class="table"><table>
+<tr><th>形</th><th>意味</th></tr>
+<tr><td><code>main.obj</code></td><td>入力ファイル</td></tr>
+<tr><td><code>/OUT:app.exe</code></td><td>オプション。大文字と小文字を区別せず、<code>-out:app.exe</code>とも書ける</td></tr>
+<tr><td><code>@build.rsp</code></td><td>応答ファイル（response file）。中に書いた引数を、その位置に展開する</td></tr>
+</table></div>
+<p>応答ファイルは、引数が多すぎてコマンドラインの長さの制限を超える場合に使います。オブジェクトが何百個もあるプログラムでは欠かせません。</p>
+
+<h3>本書独自の決めごと</h3>
+<p><code>link.exe</code>と変えた点は次のとおりです。</p>
+<ul>
+<li>未知のオプションは、警告ではなくエラーにする。minilinkはオプションの一部しか実装しないので、無視すると「指定したのに効いていない」ことに気付けない</li>
+<li>診断の番号は<code>ML</code>で始め、千の位で処理の段階を表す。番号を見れば、どこで見つかった誤りか分かる</li>
+<li>終了コードは、成功が0、入力の誤りが1、minilink自身の不具合が2</li>
+<li>応答ファイルの文字コードはUTF-8とする。UTF-16は明確なエラーにする（第45章で見直す）</li>
+</ul>
+
+<h2>3. 実装</h2>
+<h3>診断を集める</h3>
+<p class="file">src/minilink_core/diagnostics.h</p>
+<pre data-src="src/minilink_core/diagnostics.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+enum class Severity { Warning, Error };
+
+// 診断の番号。千の位が処理の段階を表す（1xxx：コマンドライン、2xxx：入力の読み込み）。
+enum class DiagCode {
+    UnknownOption = 1001,
+    MissingOptionValue = 1002,
+    NoInputFiles = 1003,
+    UnterminatedQuote = 1004,
+    NestedResponseFile = 1005,
+    UnsupportedEncoding = 1006,
+    CannotReadFile = 2001,
+    NotImplemented = 9001,
+};
+
+struct Diagnostic {
+    Severity severity;
+    DiagCode code;
+    std::string message;
+};
+
+// "error ML1001: unknown option '/FOO'" の形にする。
+std::string to_string(const Diagnostic&amp; diagnostic);
+
+// 処理中に見つかった診断を、見つけた順に集める。
+class Diagnostics {
+public:
+    void error(DiagCode code, std::string message);
+    void warning(DiagCode code, std::string message);
+
+    bool has_errors() const { return error_count_ != 0; }
+    std::size_t error_count() const { return error_count_; }
+    std::span&lt;const Diagnostic&gt; items() const { return items_; }
+
+private:
+    std::vector&lt;Diagnostic&gt; items_;
+    std::size_t error_count_ = 0;
+};
+
+}  // namespace minilink</pre>
+<p class="file">src/minilink_core/diagnostics.cpp</p>
+<pre data-src="src/minilink_core/diagnostics.cpp">
+#include "minilink_core/diagnostics.h"
+
+#include &lt;format&gt;
+#include &lt;utility&gt;
+
+namespace minilink {
+
+std::string to_string(const Diagnostic&amp; diagnostic) {
+    const char* severity = diagnostic.severity == Severity::Error ? "error" : "warning";
+    return std::format("{} ML{:04}: {}", severity, std::to_underlying(diagnostic.code),
+                       diagnostic.message);
+}
+
+void Diagnostics::error(DiagCode code, std::string message) {
+    items_.push_back({Severity::Error, code, std::move(message)});
+    ++error_count_;
+}
+
+void Diagnostics::warning(DiagCode code, std::string message) {
+    items_.push_back({Severity::Warning, code, std::move(message)});
+}
+
+}  // namespace minilink</pre>
+<p>メッセージの組み立ては、診断を加える側が<code>std::format</code>で行います。<code>std::to_underlying</code>は、列挙型の値を元の整数に変えるC++23の関数です。</p>
+<p>シンボル名や参照元を持つ欄は、まだありません。必要になる第13章で加えます。</p>
+
+<h3>ファイルを読む</h3>
+<p class="file">src/minilink_core/file_system.h</p>
+<pre data-src="src/minilink_core/file_system.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;expected&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+namespace minilink {
+
+enum class FileError { NotFound, NotAFile, InvalidPath, ReadFailed };
+
+std::string_view describe(FileError error);
+
+// ファイルの読み書きの窓口。テストではメモリー上の実装に差し替える。
+class FileSystem {
+public:
+    virtual ~FileSystem() = default;
+
+    // path はUTF-8。ファイル全体を読む。
+    virtual std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) = 0;
+};
+
+// 実際のディスクを読む実装。
+class DiskFileSystem : public FileSystem {
+public:
+    std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) override;
+};
+
+}  // namespace minilink</pre>
+<p><code>FileSystem</code>は、ディスクとの間に置く小さな窓口です。テストではメモリー上の実装に差し替えるので、「ファイルがない」状況も簡単に作れます。</p>
+<p class="file">src/minilink_core/file_system.cpp</p>
+<pre data-src="src/minilink_core/file_system.cpp">
+#include "minilink_core/file_system.h"
+
+#include &lt;filesystem&gt;
+#include &lt;fstream&gt;
+#include &lt;system_error&gt;
+
+namespace minilink {
+
+std::string_view describe(FileError error) {
+    switch (error) {
+        case FileError::NotFound:
+            return "file not found";
+        case FileError::NotAFile:
+            return "not a regular file";
+        case FileError::InvalidPath:
+            return "path is not valid UTF-8";
+        case FileError::ReadFailed:
+            return "read failed";
+    }
+    return "unknown error";
+}
+
+std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; DiskFileSystem::read(const std::string&amp; path) {
+    std::filesystem::path native;
+    try {
+        native = std::u8string(path.begin(), path.end());
+    } catch (const std::system_error&amp;) {
+        return std::unexpected(FileError::InvalidPath);
+    }
+
+    std::error_code ec;
+    const std::filesystem::file_status status = std::filesystem::status(native, ec);
+    if (status.type() == std::filesystem::file_type::not_found) {
+        return std::unexpected(FileError::NotFound);
+    }
+    if (ec) return std::unexpected(FileError::ReadFailed);
+    if (!std::filesystem::is_regular_file(status)) return std::unexpected(FileError::NotAFile);
+
+    const std::uintmax_t size = std::filesystem::file_size(native, ec);
+    if (ec) return std::unexpected(FileError::ReadFailed);
+
+    std::ifstream file(native, std::ios::binary);
+    std::vector&lt;std::byte&gt; bytes(static_cast&lt;std::size_t&gt;(size));
+    if (!file.read(reinterpret_cast&lt;char*&gt;(bytes.data()), static_cast&lt;std::streamsize&gt;(size))) {
+        return std::unexpected(FileError::ReadFailed);
+    }
+    return bytes;
+}
+
+}  // namespace minilink</pre>
+<p>注意する点が3つあります。</p>
+<ul>
+<li><code>std::ios::binary</code>を付ける。付けないと改行の変換が行われ、バイナリーファイルの中身が変わる</li>
+<li>フォルダーかどうかを先に調べる。調べないと、「読めない」という分かりにくい報告になる</li>
+<li>パスをUTF-8から変換できない場合を、例外のまま外へ出さず<code>InvalidPath</code>にする。文字コードの違う応答ファイルで実際に起こり得る</li>
+</ul>
+<p>ファイル全体をメモリーに読み込む方法は単純ですが、大きな入力では無駄があります。第39章で、計測した上で見直します。</p>
+
+<h3>引数を解釈する</h3>
+<p class="file">src/minilink_core/command_line.h</p>
+<pre data-src="src/minilink_core/command_line.h">
+#pragma once
+
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/file_system.h"
+
+namespace minilink {
+
+struct Options {
+    std::vector&lt;std::string&gt; inputs;  // 指定された順
+    std::string output;               // /OUT。指定がなければ空
+    bool show_help = false;           // /HELP または /?
+};
+
+// 応答ファイルの中身を引数に分ける。空白で区切り、" で囲んだ部分の空白は残す。
+// path は診断のメッセージに使う。
+std::vector&lt;std::string&gt; split_response_file(std::string_view text, const std::string&amp; path,
+                                             Diagnostics&amp; diagnostics);
+
+// 引数を解釈する。誤りがあっても最後まで調べ、すべて diagnostics に加える。
+Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+                           Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+<p class="file">src/minilink_core/command_line.cpp</p>
+<pre data-src="src/minilink_core/command_line.cpp">
+#include "minilink_core/command_line.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;utility&gt;
+
+namespace minilink {
+namespace {
+
+char to_upper_ascii(char c) {
+    return c &gt;= 'a' &amp;&amp; c &lt;= 'z' ? static_cast&lt;char&gt;(c - 'a' + 'A') : c;
+}
+
+bool equals_ignore_case(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, {}, to_upper_ascii, to_upper_ascii);
+}
+
+bool is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+void parse_option(const std::string&amp; arg, Options&amp; options, Diagnostics&amp; diagnostics) {
+    const std::string_view body = std::string_view(arg).substr(1);
+    const std::size_t colon = body.find(':');
+    const std::string_view name = body.substr(0, colon);
+    const std::string_view value =
+        colon == std::string_view::npos ? std::string_view{} : body.substr(colon + 1);
+
+    if (equals_ignore_case(name, "OUT")) {
+        if (value.empty()) {
+            diagnostics.error(DiagCode::MissingOptionValue,
+                              std::format("option '{}' requires a file name", arg));
+            return;
+        }
+        options.output = value;
+    } else if (equals_ignore_case(body, "NOLOGO")) {
+        // minilinkは著作権表示を出さないので、受け付けるだけでよい。
+    } else if (equals_ignore_case(body, "HELP") || body == "?") {
+        options.show_help = true;
+    } else {
+        diagnostics.error(DiagCode::UnknownOption, std::format("unknown option '{}'", arg));
+    }
+}
+
+std::vector&lt;std::string&gt; read_response_file(const std::string&amp; path, FileSystem&amp; files,
+                                            Diagnostics&amp; diagnostics) {
+    const auto bytes = files.read(path);
+    if (!bytes) {
+        diagnostics.error(
+            DiagCode::CannotReadFile,
+            std::format("cannot read response file '{}': {}", path, describe(bytes.error())));
+        return {};
+    }
+
+    std::string text(bytes-&gt;size(), '\0');
+    std::ranges::transform(*bytes, text.begin(),
+                           [](std::byte b) { return std::to_integer&lt;char&gt;(b); });
+
+    if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) {
+        diagnostics.error(DiagCode::UnsupportedEncoding,
+                          std::format("response file '{}' is UTF-16; save it as UTF-8", path));
+        return {};
+    }
+    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+    return split_response_file(text, path, diagnostics);
+}
+
+}  // namespace
+
+std::vector&lt;std::string&gt; split_response_file(std::string_view text, const std::string&amp; path,
+                                             Diagnostics&amp; diagnostics) {
+    std::vector&lt;std::string&gt; args;
+    std::string current;
+    bool in_token = false;
+    bool in_quote = false;
+
+    for (const char c : text) {
+        if (c == '"') {
+            in_quote = !in_quote;
+            in_token = true;
+        } else if (is_space(c) &amp;&amp; !in_quote) {
+            if (in_token) args.push_back(std::exchange(current, {}));
+            in_token = false;
+        } else {
+            current.push_back(c);
+            in_token = true;
+        }
+    }
+    if (in_quote) {
+        diagnostics.error(DiagCode::UnterminatedQuote,
+                          std::format("missing closing quote in response file '{}'", path));
+        return args;
+    }
+    if (in_token) args.push_back(std::move(current));
+    return args;
+}
+
+Options parse_command_line(std::span&lt;const std::string&gt; args, FileSystem&amp; files,
+                           Diagnostics&amp; diagnostics) {
+    Options options;
+
+    auto parse_argument = [&amp;](const std::string&amp; arg) {
+        if (arg.starts_with('/') || arg.starts_with('-')) {
+            parse_option(arg, options, diagnostics);
+        } else {
+            options.inputs.push_back(arg);
+        }
+    };
+
+    for (const std::string&amp; arg : args) {
+        if (!arg.starts_with('@')) {
+            parse_argument(arg);
+            continue;
+        }
+        const std::string path = arg.substr(1);
+        for (const std::string&amp; inner : read_response_file(path, files, diagnostics)) {
+            if (inner.starts_with('@')) {
+                diagnostics.error(
+                    DiagCode::NestedResponseFile,
+                    std::format("response file '{}' cannot contain another response file '{}'",
+                                path, inner));
+            } else {
+                parse_argument(inner);
+            }
+        }
+    }
+
+    if (options.inputs.empty() &amp;&amp; !options.show_help &amp;&amp; !diagnostics.has_errors()) {
+        diagnostics.error(DiagCode::NoInputFiles, "no input files");
+    }
+    return options;
+}
+
+}  // namespace minilink</pre>
+<p>応答ファイルを分ける処理では、<code>"</code>を「引用の開始と終了を切り替える記号」として扱います。引数の途中にあってもよいので、<code>/OUT:"my app.exe"</code>は1つの引数になります。<code>\</code>は特別扱いしません。Windowsのパスの区切りだからです。</p>
+<p>応答ファイルの中の<code>@</code>はエラーにします。許すと、自分自身を参照するファイルで処理が終わらなくなります。</p>
+<p>最後の「入力がない」という診断は、ほかに誤りがないときだけ出します。応答ファイルを開けなかった場合、入力がないのは当然の結果で、伝えるべき原因ではないからです。</p>
+
+<h3>全体をつなぐ</h3>
+<p class="file">src/minilink_core/driver.h</p>
+<pre data-src="src/minilink_core/driver.h">
+#pragma once
+
+#include &lt;span&gt;
+#include &lt;string&gt;
+
+#include "minilink_core/file_system.h"
+
+namespace minilink {
+
+struct RunResult {
+    int exit_code;
+    std::string output;  // 標準出力へ書く内容
+    std::string errors;  // 標準エラー出力へ書く内容
+};
+
+// minilinkの処理全体。args にプログラム名は含めない。
+RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files);
+
+}  // namespace minilink</pre>
+<p class="file">src/minilink_core/driver.cpp</p>
+<pre data-src="src/minilink_core/driver.cpp">
+#include "minilink_core/driver.h"
+
+#include &lt;format&gt;
+#include &lt;iterator&gt;
+
+#include "minilink_core/command_line.h"
+#include "minilink_core/diagnostics.h"
+
+namespace minilink {
+namespace {
+
+constexpr const char* kHelp =
+    "usage: minilink [options] files... [@response-file]\n"
+    "  /OUT:file   output file name\n"
+    "  /NOLOGO     accepted for compatibility\n"
+    "  /HELP, /?   show this help\n";
+
+RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+    std::string errors;
+    for (const Diagnostic&amp; diagnostic : diagnostics.items()) {
+        std::format_to(std::back_inserter(errors), "minilink: {}\n", to_string(diagnostic));
+    }
+    return {diagnostics.has_errors() ? 1 : 0, std::move(output), std::move(errors)};
+}
+
+}  // namespace
+
+RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files) {
+    Diagnostics diagnostics;
+    const Options options = parse_command_line(args, files, diagnostics);
+    if (options.show_help) return finish(kHelp, diagnostics);
+
+    std::string output;
+    for (const std::string&amp; path : options.inputs) {
+        const auto bytes = files.read(path);
+        if (!bytes) {
+            diagnostics.error(DiagCode::CannotReadFile,
+                              std::format("cannot read '{}': {}", path, describe(bytes.error())));
+            continue;
+        }
+        std::format_to(std::back_inserter(output), "{}: {} bytes\n", path, bytes-&gt;size());
+    }
+
+    if (!diagnostics.has_errors()) {
+        diagnostics.error(DiagCode::NotImplemented, "linking is not implemented yet");
+    }
+    return finish(std::move(output), diagnostics);
+}
+
+}  // namespace minilink</pre>
+<p><code>run</code>は画面に直接書かず、出力する文字列を返します。そのため、終了コードとメッセージをまとめてテストできます。</p>
+<p>すべての入力を読めた場合も、「リンクはまだ実装していない」というエラーで終わります。何も作っていないのに成功と報告しては、呼び出したスクリプトをだますことになります。</p>
+<p>EXEの側は、文字コードの変換と出力だけを受け持ちます。</p>
+<p class="file">src/minilink/main.cpp</p>
+<pre data-src="src/minilink/main.cpp">
+#include &lt;cstdio&gt;
+#include &lt;exception&gt;
+#include &lt;filesystem&gt;
+#include &lt;print&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/driver.h"
+
+namespace {
+
+std::string to_utf8(const wchar_t* text) {
+    const std::u8string utf8 = std::filesystem::path(text).u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        std::vector&lt;std::string&gt; args;
+        for (int i = 1; i &lt; argc; ++i) args.push_back(to_utf8(argv[i]));
+
+        minilink::DiskFileSystem files;
+        const minilink::RunResult result = minilink::run(args, files);
+        std::print(stdout, "{}", result.output);
+        std::print(stderr, "{}", result.errors);
+        return result.exit_code;
+    } catch (const std::exception&amp; e) {
+        std::println(stderr, "minilink: internal error: {}", e.what());
+        return 2;
+    }
+}</pre>
+<p><code>main</code>ではなく<code>wmain</code>を使うのは、日本語などを含むファイル名を確実に受け取るためです。WindowsはUTF-16で引数を渡すので、内部で使うUTF-8に変換します。</p>
+<p>新しいファイルは、プロジェクトにも加えます。</p>
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -19,6 +19,14 @@
+   &lt;ItemGroup&gt;
+     &lt;ClInclude Include="align.h" /&gt;
+     &lt;ClCompile Include="align.cpp" /&gt;
++    &lt;ClInclude Include="command_line.h" /&gt;
++    &lt;ClCompile Include="command_line.cpp" /&gt;
++    &lt;ClInclude Include="diagnostics.h" /&gt;
++    &lt;ClCompile Include="diagnostics.cpp" /&gt;
++    &lt;ClInclude Include="driver.h" /&gt;
++    &lt;ClCompile Include="driver.cpp" /&gt;
++    &lt;ClInclude Include="file_system.h" /&gt;
++    &lt;ClCompile Include="file_system.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+<p>メモリー上の<code>FileSystem</code>を用意します。</p>
+<p class="file">tests/memory_file_system.h</p>
+<pre data-src="tests/memory_file_system.h">
+#pragma once
+
+#include &lt;algorithm&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/file_system.h"
+
+namespace minilink {
+
+// ディスクを使わないテスト用の実装。
+class MemoryFileSystem : public FileSystem {
+public:
+    void add(const std::string&amp; path, std::string_view text) {
+        std::vector&lt;std::byte&gt; bytes(text.size());
+        std::ranges::transform(text, bytes.begin(),
+                               [](char c) { return static_cast&lt;std::byte&gt;(c); });
+        files_[path] = std::move(bytes);
+    }
+
+    std::expected&lt;std::vector&lt;std::byte&gt;, FileError&gt; read(const std::string&amp; path) override {
+        const auto it = files_.find(path);
+        if (it == files_.end()) return std::unexpected(FileError::NotFound);
+        return it-&gt;second;
+    }
+
+private:
+    std::map&lt;std::string, std::vector&lt;std::byte&gt;&gt; files_;
+};
+
+}  // namespace minilink</pre>
+<p class="file">tests/command_line_test.cpp</p>
+<pre data-src="tests/command_line_test.cpp">
+#include "minilink_core/command_line.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;initializer_list&gt;
+
+#include "memory_file_system.h"
+
+namespace minilink {
+namespace {
+
+using Strings = std::vector&lt;std::string&gt;;
+
+class CommandLineTest : public testing::Test {
+protected:
+    Options parse(const Strings&amp; args) { return parse_command_line(args, files, diagnostics); }
+
+    // 集まった診断の番号を、見つけた順に返す。
+    std::vector&lt;DiagCode&gt; codes() const {
+        std::vector&lt;DiagCode&gt; result;
+        for (const Diagnostic&amp; d : diagnostics.items()) result.push_back(d.code);
+        return result;
+    }
+
+    MemoryFileSystem files;
+    Diagnostics diagnostics;
+};
+
+TEST_F(CommandLineTest, KeepsInputOrder) {
+    const Options options = parse({"b.obj", "a.obj"});
+    EXPECT_EQ(options.inputs, (Strings{"b.obj", "a.obj"}));
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+TEST_F(CommandLineTest, OptionsIgnoreCaseAndAcceptDash) {
+    EXPECT_EQ(parse({"a.obj", "-out:x.exe", "/NoLogo"}).output, "x.exe");
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+TEST_F(CommandLineTest, OutputPathMayContainColon) {
+    EXPECT_EQ(parse({"a.obj", "/OUT:C:\\tmp\\x.exe"}).output, "C:\\tmp\\x.exe");
+}
+
+TEST_F(CommandLineTest, LastOutputWins) {
+    EXPECT_EQ(parse({"a.obj", "/OUT:1.exe", "/OUT:2.exe"}).output, "2.exe");
+}
+
+TEST_F(CommandLineTest, CollectsAllErrors) {
+    const Options options = parse({"/BOGUS", "a.obj", "/OUT:", "@missing.rsp"});
+    EXPECT_EQ(codes(), (std::vector{DiagCode::UnknownOption, DiagCode::MissingOptionValue,
+                                    DiagCode::CannotReadFile}));
+    EXPECT_EQ(options.inputs, Strings{"a.obj"});
+}
+
+TEST_F(CommandLineTest, ReportsNoInputFiles) {
+    parse({});
+    EXPECT_EQ(codes(), std::vector{DiagCode::NoInputFiles});
+}
+
+TEST_F(CommandLineTest, HelpNeedsNoInput) {
+    EXPECT_TRUE(parse({"/?"}).show_help);
+    EXPECT_FALSE(diagnostics.has_errors());
+}
+
+TEST_F(CommandLineTest, ExpandsResponseFileInPlace) {
+    files.add("args.rsp", "\xEF\xBB\xBF/OUT:x.exe\r\n\"my file.obj\"\tb.obj\n");
+    const Options options = parse({"a.obj", "@args.rsp", "c.obj"});
+    EXPECT_EQ(options.inputs, (Strings{"a.obj", "my file.obj", "b.obj", "c.obj"}));
+    EXPECT_EQ(options.output, "x.exe");
+}
+
+TEST_F(CommandLineTest, RejectsNestedResponseFile) {
+    files.add("loop.rsp", "@loop.rsp");
+    parse({"@loop.rsp"});
+    EXPECT_EQ(codes(), std::vector{DiagCode::NestedResponseFile});
+}
+
+TEST_F(CommandLineTest, RejectsUtf16ResponseFile) {
+    files.add("wide.rsp", std::string_view("\xFF\xFE"
+                                           "a\0",
+                                           4));
+    parse({"@wide.rsp"});
+    EXPECT_EQ(codes(), std::vector{DiagCode::UnsupportedEncoding});
+}
+
+TEST_F(CommandLineTest, QuotesMayAppearInsideArgument) {
+    EXPECT_EQ(split_response_file("/OUT:\"my app.exe\" \"\"", "t.rsp", diagnostics),
+              (Strings{"/OUT:my app.exe", ""}));
+}
+
+TEST_F(CommandLineTest, ReportsMissingClosingQuote) {
+    split_response_file("a.obj \"b.obj", "t.rsp", diagnostics);
+    EXPECT_EQ(codes(), std::vector{DiagCode::UnterminatedQuote});
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+<p>中心となるのは<code>CollectsAllErrors</code>です。3種類の誤りが、すべて、見つけた順に報告されることを確かめます。</p>
+<p class="file">tests/driver_test.cpp</p>
+<pre data-src="tests/driver_test.cpp">
+#include "minilink_core/driver.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;vector&gt;
+
+#include "memory_file_system.h"
+
+namespace minilink {
+namespace {
+
+RunResult run_with(FileSystem&amp; files, const std::vector&lt;std::string&gt;&amp; args) {
+    return run(args, files);
+}
+
+TEST(Driver, ReportsEveryUnreadableInput) {
+    MemoryFileSystem files;
+    const RunResult result = run_with(files, {"x.obj", "/BOGUS", "y.obj"});
+    EXPECT_EQ(result.exit_code, 1);
+    EXPECT_EQ(result.errors,
+              "minilink: error ML1001: unknown option '/BOGUS'\n"
+              "minilink: error ML2001: cannot read 'x.obj': file not found\n"
+              "minilink: error ML2001: cannot read 'y.obj': file not found\n");
+}
+
+TEST(Driver, ReadsInputsAndSaysLinkingIsMissing) {
+    MemoryFileSystem files;
+    files.add("a.obj", "12345");
+    const RunResult result = run_with(files, {"a.obj"});
+    EXPECT_EQ(result.output, "a.obj: 5 bytes\n");
+    EXPECT_EQ(result.errors, "minilink: error ML9001: linking is not implemented yet\n");
+    EXPECT_EQ(result.exit_code, 1);
+}
+
+TEST(Driver, HelpSucceeds) {
+    MemoryFileSystem files;
+    const RunResult result = run_with(files, {"/HELP"});
+    EXPECT_EQ(result.exit_code, 0);
+    EXPECT_TRUE(result.output.starts_with("usage: minilink"));
+    EXPECT_TRUE(result.errors.empty());
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+<p>ディスクを読む部分だけは、本物のファイルで確かめます。改行や<code>0x1A</code>を含むデータと、日本語のファイル名を使います。</p>
+<p class="file">tests/file_system_test.cpp</p>
+<pre data-src="tests/file_system_test.cpp">
+#include "minilink_core/file_system.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;filesystem&gt;
+#include &lt;fstream&gt;
+
+namespace minilink {
+namespace {
+
+std::string to_utf8(const std::filesystem::path&amp; path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+// テストごとに専用のフォルダーを作り、終わったら消す。
+class DiskFileSystemTest : public testing::Test {
+protected:
+    void SetUp() override {
+        const std::string name = testing::UnitTest::GetInstance()-&gt;current_test_info()-&gt;name();
+        folder = std::filesystem::path(testing::TempDir()) / ("minilink_" + name);
+        std::filesystem::create_directories(folder);
+    }
+    void TearDown() override { std::filesystem::remove_all(folder); }
+
+    std::filesystem::path folder;
+    DiskFileSystem files;
+};
+
+TEST_F(DiskFileSystemTest, ReadsBinaryDataFromJapanesePath) {
+    const std::filesystem::path path = folder / u8"入力.obj";
+    std::ofstream(path, std::ios::binary) &lt;&lt; "a\r\n" &lt;&lt; '\x1A' &lt;&lt; "b";
+
+    const auto bytes = files.read(to_utf8(path));
+    ASSERT_TRUE(bytes.has_value());
+    EXPECT_EQ(*bytes, (std::vector{std::byte{'a'}, std::byte{'\r'}, std::byte{'\n'},
+                                   std::byte{0x1A}, std::byte{'b'}}));
+}
+
+TEST_F(DiskFileSystemTest, ReadsEmptyFile) {
+    const std::filesystem::path path = folder / "empty.obj";
+    std::ofstream(path, std::ios::binary).close();
+
+    const auto bytes = files.read(to_utf8(path));
+    ASSERT_TRUE(bytes.has_value());
+    EXPECT_TRUE(bytes-&gt;empty());
+}
+
+TEST_F(DiskFileSystemTest, DistinguishesErrors) {
+    EXPECT_EQ(files.read(to_utf8(folder / "none.obj")).error(), FileError::NotFound);
+    EXPECT_EQ(files.read(to_utf8(folder)).error(), FileError::NotAFile);
+    EXPECT_EQ(files.read("\x93\xFC.obj").error(), FileError::InvalidPath);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -20,6 +20,10 @@
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;
++    &lt;ClCompile Include="command_line_test.cpp" /&gt;
++    &lt;ClCompile Include="driver_test.cpp" /&gt;
++    &lt;ClCompile Include="file_system_test.cpp" /&gt;
++    &lt;ClInclude Include="memory_file_system.h" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<h2>5. 動作確認</h2>
+<pre>.\tools\verify.ps1 -Chapter 3</pre>
+<p>冒頭の<code>link.exe</code>と同じ入力を、minilinkに渡します。</p>
+<pre data-log="ch03#missing">
+&gt; minilink nofile1.obj nofile2.obj
+minilink: error ML2001: cannot read 'nofile1.obj': file not found
+minilink: error ML2001: cannot read 'nofile2.obj': file not found
+[exit code: 1]</pre>
+<p>2件とも報告されました。続いて応答ファイルです。</p>
+<p class="file">samples/ch03/build.rsp</p>
+<pre data-src="samples/ch03/build.rsp">
+/OUT:"my app.exe"
+main.obj
+add.obj</pre>
+<pre data-log="ch03#response">
+&gt; minilink "@build.rsp"
+main.obj: 972 bytes
+add.obj: 644 bytes
+minilink: error ML9001: linking is not implemented yet
+[exit code: 1]</pre>
+<p>表示された大きさは、<code>Get-Item main.obj</code>で見えるサイズと同じになるはずです。ただし、本文と同じ値になるとは限りません。<code>.debug$S</code>セクションに<code>.obj</code>の保存先のパスが入るため、フォルダーの場所によって大きさが変わります。前章までのテストも含め、22件がすべて通ります。</p>
+<pre data-log="ch03#tests">
+&gt; &amp; "$root\build\Release\minilink_tests.exe" --gtest_brief=1
+[==========] 22 tests from 4 test suites ran. (8 ms total)
+[  PASSED  ] 22 tests.
+[exit code: 0]</pre>
+<p>これで第1部は終わりです。minilinkはまだ何もリンクしませんが、入力を受け取り、誤りを正しく伝えられるようになりました。次章では、受け取った<code>.obj</code>の中身を読み始めます。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+<p><code>link.exe</code> 14.52は、開けない入力の1件目で止まり、未知のオプションを警告（LNK4044）で済ませました。どちらもこの章で観察した結果です。ただし、いつも1件で止まるわけではありません。未定義のシンボルは、複数まとめて報告します。</p>
+<p>Visual Studio同梱の<code>lld-link</code> 22.1.3に、存在しないファイルを2つ渡すと、2件とも報告しました。さらに<code>/errorlimit</code>というオプションがあり、報告する件数の上限を変えられます。上限は、1つの原因から大量のエラーが生まれたときに、画面が埋まるのを防ぎます。minilinkには上限がまだありません。大量の診断が現実になる第13章で検討します。</p>
+
+<h2>7. まとめと練習問題</h2>
+<ul>
+<li>同じ段階の誤りは最後まで集め、段階の境目で止まる</li>
+<li>日常的に起きる失敗は、<code>std::expected</code>で値として返す</li>
+<li>派生した誤りより、原因の誤りを伝える</li>
+<li>ディスクや画面とのやり取りを端に寄せると、本体をテストしやすい</li>
+</ul>
+<ol>
+<li><code>minilink nofile.obj /BOGUS</code>では、<code>nofile.obj</code>を先に書いたのに、<code>/BOGUS</code>の誤りが先に表示されます。なぜでしょうか。</li>
+<li><code>minilink @build.rsp @build.rsp</code>は、応答ファイルの入れ子としてエラーになりますか。結果を予想し、試してください。</li>
+<li>詳しい経過を表示する<code>/VERBOSE</code>を受け付けるようにするには、どこを変えればよいでしょうか。必要なテストも挙げてください。</li>
+</ol>
+<p>解答は<a href="appG.html#ch03">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/linking">Linking</a>（Microsoft）：「Linker command files」。同じオプションを繰り返すと最後の指定が使われることも書かれている</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk1181">Linker Tools Error LNK1181</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-warning-lnk4044">Linker Tools Warning LNK4044</a>（Microsoft）</li>
+<li><a href="https://en.cppreference.com/w/cpp/utility/expected">std::expected</a>（cppreference）</li>
+<li><a href="https://lld.llvm.org/NewLLD.html">The ELF, COFF and Wasm Linkers</a>（LLD）</li>
+</ul>
+<footer><a href="ch02.html">← 第2章</a> ／ <a href="index.html">目次</a> ／ <a href="ch04.html">第4章 COFFヘッダーとセクション →</a></footer>
+</body>
+</html>

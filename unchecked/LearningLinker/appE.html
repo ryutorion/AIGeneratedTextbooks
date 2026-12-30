@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録E .drectve の指令と扱いの一覧 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="appD.html">← 付録D</a> ／ <a href="index.html">目次</a> ／ <a href="appF.html">付録F →</a></nav>
+<p class="part">付録</p>
+<h1>付録E <code>.drectve</code> の指令と扱いの一覧</h1>
+
+<p>オブジェクトの<code>.drectve</code>セクションに書かれた指令を、minilinkがどう扱うかの一覧です。コマンドラインでも同じ形で指定できます。</p>
+
+<h2>実行するもの</h2>
+
+<div class="table"><table>
+<tr><th>指令</th><th>意味</th><th>書く人</th><th>説明</th></tr>
+<tr><td><code>/DEFAULTLIB:名前</code></td><td>既定のライブラリを加える</td><td><code>cl</code>、<code>#pragma comment(lib)</code></td><td>第23章</td></tr>
+<tr><td><code>/NODEFAULTLIB[:名前]</code></td><td>既定のライブラリを使わない</td><td>利用者</td><td>第23章</td></tr>
+<tr><td><code>/ALTERNATENAME:名前=代わり</code></td><td>定義がなければ、代わりの名前を使う</td><td>CRT</td><td>第24章</td></tr>
+<tr><td><code>/INCLUDE:名前</code></td><td>名前を必ず参照する</td><td>CRT、テンプレートの静的変数など</td><td>第24章</td></tr>
+<tr><td><code>/MERGE:元=先</code></td><td>セクションを、別の出力セクションに入れる</td><td>CRT</td><td>第27章</td></tr>
+<tr><td><code>/SECTION:名前,属性</code></td><td>出力セクションの属性を決める</td><td>利用者</td><td>第27章</td></tr>
+<tr><td><code>/FAILIFMISMATCH:"鍵=値"</code></td><td>値が違うオブジェクトを混ぜたら、エラーにする</td><td>標準ライブラリ</td><td>第30章</td></tr>
+<tr><td><code>/DISALLOWLIB:名前</code></td><td>そのライブラリと混ぜたら、警告する</td><td>CRT</td><td>第30章</td></tr>
+<tr><td><code>/EXPORT:名前...</code></td><td>エクスポートする</td><td><code>__declspec(dllexport)</code></td><td>第32章</td></tr>
+</table></div>
+
+<p><code>/SECTION</code>で使える属性は、<code>E</code>（実行）、<code>R</code>（読み取り）、<code>W</code>（書き込み）です。<code>W</code>と<code>E</code>の両方を付けると、<code>ML3010</code>のエラーになります。</p>
+
+<h2>黙って読み飛ばすもの</h2>
+
+<div class="table"><table>
+<tr><th>指令</th><th>意味</th><th>読み飛ばしてよい理由</th></tr>
+<tr><td><code>/GUARDSYM:名前,種類</code></td><td>Control Flow Guardの表に加える</td><td>minilinkは、この表を作らない</td></tr>
+<tr><td><code>/THROWINGNEW</code></td><td><code>new</code>が失敗したら例外を投げることを伝える</td><td>最適化に使う情報で、minilinkは使わない</td></tr>
+</table></div>
+
+<h2>警告するもの</h2>
+
+<p>上のどれでもない指令は、<code>ML2007</code>の警告を出して無視します。警告は、指令の種類ごとに1回だけです。</p>
+
+<p>無視しても、多くの場合は動きます。ただし、結果の意味が変わる指令かもしれないので、黙って読み飛ばすことはしません。</p>
+
+<h2>中身の確認方法</h2>
+
+<pre>dumpbin /directives a.obj</pre>
+
+<h2>参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">The .drectve Section</a>（Microsoft Learn、PE Format）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/preprocessor/comment-c-cpp">comment pragma</a>（Microsoft Learn）</li>
+</ul>
+
+<footer><a href="appD.html">← 付録D</a> ／ <a href="index.html">目次</a> ／ <a href="appF.html">付録F →</a></footer>
+</body>
+</html>

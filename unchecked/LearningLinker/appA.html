@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>付録A 再配置タイプ一覧 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch46.html">← 第46章</a> ／ <a href="index.html">目次</a> ／ <a href="appB.html">付録B →</a></nav>
+<p class="part">付録</p>
+<h1>付録A 再配置タイプ一覧</h1>
+
+<p>x64のCOFFオブジェクトに現れる再配置タイプです。記号の意味は次のとおりです。</p>
+
+<ul>
+<li><code>S</code>：行き先のRVA</li>
+<li><code>A</code>：加数。書き換える場所に、あらかじめ入っている値</li>
+<li><code>P</code>：書き換える場所のRVA</li>
+<li><code>B</code>：イメージベース</li>
+</ul>
+
+<div class="table"><table>
+<tr><th>値</th><th>名前</th><th>幅</th><th>書き込む値</th><th>主な用途</th><th>説明</th></tr>
+<tr><td><code>0x0</code></td><td><code>ABSOLUTE</code></td><td>0</td><td>なし</td><td>何もしない。本書では「一緒に残す」関係にも使う</td><td>第11章</td></tr>
+<tr><td><code>0x1</code></td><td><code>ADDR64</code></td><td>8</td><td><code>B + S + A</code></td><td>ポインターの初期値、仮想関数表</td><td>第11章</td></tr>
+<tr><td><code>0x2</code></td><td><code>ADDR32</code></td><td>4</td><td><code>B + S + A</code></td><td>32ビットの番地。<code>/LARGEADDRESSAWARE:NO</code>の場合だけ使える</td><td>第11章</td></tr>
+<tr><td><code>0x3</code></td><td><code>ADDR32NB</code></td><td>4</td><td><code>S + A</code></td><td><code>.pdata</code>、<code>.xdata</code>、インポート表</td><td>第11章</td></tr>
+<tr><td><code>0x4</code></td><td><code>REL32</code></td><td>4</td><td><code>S + A - (P + 4)</code></td><td><code>call</code>、<code>jmp</code>、変数の参照</td><td>第10章</td></tr>
+<tr><td><code>0x5</code></td><td><code>REL32_1</code></td><td>4</td><td><code>S + A - (P + 5)</code></td><td>空欄の後ろに、1バイトの定数がある命令</td><td>第11章</td></tr>
+<tr><td><code>0x6</code></td><td><code>REL32_2</code></td><td>4</td><td><code>S + A - (P + 6)</code></td><td>同じく2バイト</td><td>第11章</td></tr>
+<tr><td><code>0x7</code></td><td><code>REL32_3</code></td><td>4</td><td><code>S + A - (P + 7)</code></td><td>同じく3バイト</td><td>第11章</td></tr>
+<tr><td><code>0x8</code></td><td><code>REL32_4</code></td><td>4</td><td><code>S + A - (P + 8)</code></td><td>同じく4バイト</td><td>第11章</td></tr>
+<tr><td><code>0x9</code></td><td><code>REL32_5</code></td><td>4</td><td><code>S + A - (P + 9)</code></td><td>同じく5バイト</td><td>第11章</td></tr>
+<tr><td><code>0xA</code></td><td><code>SECTION</code></td><td>2</td><td>出力セクションの番号 <code>+ A</code></td><td>デバッグ情報</td><td>第43章</td></tr>
+<tr><td><code>0xB</code></td><td><code>SECREL</code></td><td>4</td><td>出力セクションの先頭からの距離 <code>+ A</code></td><td>デバッグ情報、TLS</td><td>第28章</td></tr>
+<tr><td><code>0xC</code></td><td><code>SECREL7</code></td><td>7ビット</td><td>出力セクションの先頭からの距離</td><td>本書では未対応</td><td></td></tr>
+<tr><td><code>0xD</code></td><td><code>TOKEN</code></td><td></td><td>C++/CLIのトークン</td><td>本書では未対応</td><td></td></tr>
+<tr><td><code>0xE</code></td><td><code>SREL32</code></td><td>4</td><td>区間に依存する値</td><td>本書では未対応</td><td></td></tr>
+<tr><td><code>0xF</code></td><td><code>PAIR</code></td><td></td><td><code>SREL32</code>と組で使う</td><td>本書では未対応</td><td></td></tr>
+<tr><td><code>0x10</code></td><td><code>SSPAN32</code></td><td>4</td><td>区間に依存する値</td><td>本書では未対応</td><td></td></tr>
+</table></div>
+
+<p>未対応のタイプは、<code>ML3007</code>のエラーになります。計算した値が幅に収まらなければ、<code>ML3006</code>です。</p>
+
+<h2>参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft Learn）：「x64 Processors」</li>
+</ul>
+
+<footer><a href="ch46.html">← 第46章</a> ／ <a href="index.html">目次</a> ／ <a href="appB.html">付録B →</a></footer>
+</body>
+</html>

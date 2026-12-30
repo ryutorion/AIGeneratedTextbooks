@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第29章 C++例外とアンワインド - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch28.html">← 第28章</a> ／ <a href="index.html">目次</a> ／ <a href="ch30.html">第30章 →</a></nav>
+<p class="part">第6部 本物のCRT</p>
+<h1>第29章 C++例外とアンワインド</h1>
+
+<p>C++の<code>throw</code>は、呼び出し元をさかのぼって<code>catch</code>を探し、その途中でデストラクターを呼びます。この処理のために、リンカーは「どの番地がどの関数か」を引ける表を用意しなければなりません。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch29/throw.cpp</p>
+<pre data-src="samples/ch29/throw.cpp">
+#include &lt;cstdio&gt;
+#include &lt;stdexcept&gt;
+
+struct Guard {
+    ~Guard() { std::puts("destructor"); }
+};
+
+void fail() {
+    Guard guard;
+    throw std::runtime_error("something failed");
+}
+
+int main() {
+    try {
+        fail();
+    } catch (const std::exception&amp; e) {
+        std::printf("caught: %s\n", e.what());
+        return 42;
+    }
+}</pre>
+
+<pre data-log="ch29-before#link">
+&gt; minilink throw.obj 2&gt;$null; .\throw.exe; "exit code: 0x{0:X8}" -f $LASTEXITCODE
+exit code: 0xE06D7363
+[exit code: -529697949]</pre>
+
+<p>何も表示せずに終わりました。<code>main</code>の<code>catch</code>に届いていません。終了コード<code>E06D7363</code>は、MSVCのC++例外を表す番号です。下位3バイトは文字の<code>msc</code>です。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>例外は、表を引いて処理する</h3>
+
+<p>例外が起きると、OSは今の命令の番地から順に、次のことを繰り返します。</p>
+
+<ol>
+<li>その番地を含む<b>関数</b>を探す</li>
+<li>その関数に<code>catch</code>やデストラクターがあるかを調べる</li>
+<li>なければ、スタックを呼び出す前の状態に戻し、呼び出し元の番地を得る</li>
+</ol>
+
+<p>3を<b>アンワインド（unwind）</b>と呼びます。x64では、必要な情報をコードではなく表に持ちます。例外が起きなければ、余計な処理が一切ありません。</p>
+
+<div class="table"><table>
+<tr><th>セクション</th><th>中身</th></tr>
+<tr><td><code>.pdata</code></td><td>関数の始まり、終わり、アンワインド情報の場所（各4バイトのRVA）</td></tr>
+<tr><td><code>.xdata</code></td><td>スタックの戻し方、<code>catch</code>の処理をする関数など</td></tr>
+</table></div>
+
+<p>どちらもコンパイラーが作ります。第16章で、不要になったCOMDATの関数の表も一緒に捨てるようにしました。</p>
+
+<h3>リンカーの2つの仕事</h3>
+
+<p>ローダーは、データディレクトリーの3番から<code>.pdata</code>の場所を知ります。minilinkはこれを書いていなかったので、OSは「表がない」と判断していました。表にない関数は、「スタックを使わず、ほかの関数も呼ばない」とみなされます。呼び出し元の計算を間違え、<code>catch</code>にたどり着けません。</p>
+
+<p>もう1つは、<b>番地の順に並べる</b>ことです。OSは、1の手順を二分探索で行います。オブジェクトの順につなげただけでは、COMDATや<code>$</code>の整列の影響で順番がずれることがあります。並んでいないと、表に載っている関数でも見つかりません。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/unwind.h</p>
+<pre data-src="src/minilink_core/unwind.h">
+#pragma once
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/image.h"
+#include "minilink_core/layout.h"
+
+namespace minilink {
+
+// .pdata の項目を関数の番地の順に並べ、例外ディレクトリーとしてヘッダーに登録する。
+// 再配置を適用した後に呼ぶ。
+void set_exception_directory(const Layout&amp; layout, Image&amp; image, Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/unwind.cpp</p>
+<pre data-src="src/minilink_core/unwind.cpp">
+#include "minilink_core/unwind.h"
+
+#include &lt;algorithm&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/pe.h"
+
+namespace minilink {
+
+void set_exception_directory(const Layout&amp; layout, Image&amp; image, Diagnostics&amp; diagnostics) {
+    using Function = pe::RuntimeFunction;
+    const pe::DataDirectory range = find_range(layout, ".pdata");
+    if (range.size == 0) return;
+    if (range.size % sizeof(Function) != 0) {
+        diagnostics.error(DiagCode::MalformedUnwindInfo,
+                          std::format("section .pdata has 0x{:X} bytes, not a multiple of {}",
+                                      range.size, sizeof(Function)));
+        return;
+    }
+    const auto section = std::ranges::find_if(image.sections, [&amp;](const ImageSection&amp; s) {
+        return range.rva &gt;= s.rva &amp;&amp; range.rva - s.rva &lt; s.virtual_size;
+    });
+    const auto bytes = std::span(section-&gt;data).subspan(range.rva - section-&gt;rva, range.size);
+
+    std::vector&lt;Function&gt; functions;
+    for (std::size_t i = 0; i &lt; bytes.size(); i += sizeof(Function)) {
+        functions.push_back({.begin = load_le&lt;std::uint32_t&gt;(bytes, i),
+                             .end = load_le&lt;std::uint32_t&gt;(bytes, i + 4),
+                             .unwind_info = load_le&lt;std::uint32_t&gt;(bytes, i + 8)});
+    }
+    std::ranges::stable_sort(functions, {}, &amp;Function::begin);
+    for (std::size_t i = 0; i &lt; functions.size(); ++i) {
+        const std::size_t offset = i * sizeof(Function);
+        store_le(bytes, offset, functions[i].begin);
+        store_le(bytes, offset + 4, functions[i].end);
+        store_le(bytes, offset + 8, functions[i].unwind_info);
+    }
+    image.directories[pe::kDirectoryException] = range;
+}
+
+}  // namespace minilink</pre>
+
+<p><code>.pdata</code>の値は<code>ADDR32NB</code>再配置で書き込まれるので、並べ替えは<b>再配置の後</b>に行います。前に並べると、まだ番地が分かりません。</p>
+
+<p class="file">src/minilink_core/pe.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/pe.h">
+@@ -23,6 +23,7 @@ struct DataDirectory {
+ 
+ // データディレクトリーの番号
+ inline constexpr std::size_t kDirectoryImport = 1;
++inline constexpr std::size_t kDirectoryException = 3;
+ inline constexpr std::size_t kDirectoryTls = 9;
+ inline constexpr std::size_t kDirectoryLoadConfig = 10;
+ inline constexpr std::size_t kDirectoryImportAddressTable = 12;
+@@ -48,6 +49,14 @@ struct TlsDirectory {
+ };
+ static_assert(sizeof(TlsDirectory) == 40);
+ 
++// 1つの関数の範囲と、そのアンワインド情報の場所。値はすべてRVA。
++struct RuntimeFunction {
++    std::uint32_t begin;
++    std::uint32_t end;  // 最後の命令の次
++    std::uint32_t unwind_info;
++};
++static_assert(sizeof(RuntimeFunction) == 12);
++
+ // PE32+（64ビット）のオプショナルヘッダー。
+ struct OptionalHeader {
+     std::uint16_t magic;</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -14,6 +14,7 @@
+ #include "minilink_core/synthetic.h"
+ #include "minilink_core/tls.h"
+ #include "minilink_core/undefined.h"
++#include "minilink_core/unwind.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -161,6 +162,8 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
+     set_tls_directory(symbols, *layout, image);
++    set_exception_directory(*layout, image, diagnostics);
++    if (diagnostics.has_errors()) return std::nullopt;
+     return image;
+ }
+ </pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -40,6 +40,7 @@ enum class DiagCode {
+     ComdatMismatch = 3009,
+     WritableCode = 3010,
+     CircularMerge = 3011,
++    MalformedUnwindInfo = 3012,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -72,6 +72,8 @@
+     &lt;ClInclude Include="tls.h" /&gt;
+     &lt;ClCompile Include="undefined.cpp" /&gt;
+     &lt;ClInclude Include="undefined.h" /&gt;
++    &lt;ClCompile Include="unwind.cpp" /&gt;
++    &lt;ClInclude Include="unwind.h" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -201,6 +201,41 @@ TEST_F(LinkerTest, SetsTlsDirectoryWithLargestAlignment) {
+     EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[1].data, 8 + 36), 0x00700000u);
+ }
+ 
++TEST_F(LinkerTest, SortsUnwindEntriesByAddress) {
++    const int text = builder.add_section(".text$mn", kCode, std::string(48, '\xC3'));
++    const int first = builder.add_section(".pdata", 0x40300040, std::string(24, '\0'));
++    const int second = builder.add_section(".pdata", 0x40300040, std::string(12, '\0'));
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto add_entry = [&amp;](int section, std::uint32_t offset, std::uint32_t begin) {
++        const auto name = std::format("f{}", begin);
++        const auto f = builder.add_symbol(name, begin, text, coff::kClassStatic);
++        for (const std::uint32_t i : {0u, 4u, 8u}) {
++            builder.add_relocation(section, offset + i, f, coff::kRelAddr32Nb);
++        }
++    };
++    add_entry(first, 0, 32);
++    add_entry(first, 12, 0);
++    add_entry(second, 0, 16);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    const auto directory = image-&gt;directories[3];
++    EXPECT_EQ(directory.rva, 0x2000u);
++    EXPECT_EQ(directory.size, 36u);
++    const auto&amp; data = image-&gt;sections[1].data;
++    for (const std::uint32_t i : {0u, 1u, 2u}) {
++        EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, i * 12), 0x1000 + i * 16);
++        EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, i * 12 + 8), 0x1000 + i * 16);
++    }
++}
++
++TEST_F(LinkerTest, RejectsPartialUnwindEntry) {
++    const int text = builder.add_section(".text$mn", kCode, "\xC3");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_section(".pdata", 0x40300040, "1234");
++    EXPECT_FALSE(link().has_value());
++    EXPECT_EQ(diagnostics.items()[0].code, DiagCode::MalformedUnwindInfo);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 29</pre>
+
+<pre data-log="ch29#link">
+&gt; minilink throw.obj 2&gt;$null; .\throw.exe
+destructor
+caught: something failed
+[exit code: 42]</pre>
+
+<p><code>guard</code>のデストラクターが呼ばれ、<code>catch</code>に届き、42で終わりました。静的CRTでも動きます。</p>
+
+<pre data-log="ch29#static">
+&gt; minilink mt.obj 2&gt;$null; .\mt.exe
+destructor
+caught: something failed
+[exit code: 42]</pre>
+
+<p>表の最初の5件です。左から、項目のRVA、関数の始まり、終わり、アンワインド情報の場所です。</p>
+
+<pre data-log="ch29#table">
+&gt; (dumpbin /nologo /headers throw.exe) -match "Exception Dir"; (dumpbin /nologo /unwindinfo throw.exe) -match "^  [0-9A-F]{8} [0-9A-F]{8}" | Select-Object -First 5
+            6000 [     2B8] RVA [size] of Exception Directory
+  00006000 00002000 00002038 00004E70
+  0000600C 00002040 00002059 00004E9C
+  00006018 00002060 000020B9 00004E28
+  00006024 000020C0 00002124 00004E20
+  00006030 00002130 00002166 00004E58
+[exit code: 0]</pre>
+
+<p>表がすべて番地の順に並んでいることを確かめます。</p>
+
+<pre data-log="ch29#order">
+&gt; link /nologo mt.obj /OUT:ms.exe; Test-Order throw.exe; Test-Order mt.exe; Test-Order ms.exe
+throw.exe: 58 functions, sorted: True
+mt.exe: 1777 functions, sorted: True
+ms.exe: 476 functions, sorted: True
+[exit code: 0]</pre>
+
+<p>テストは累計136件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>link.exe</code>もLLDも、<code>.pdata</code>を並べ替えます。関数の数が違うのは、<code>link.exe</code>が使わない関数を捨てているからです（第35章）。</p>
+
+<p>ELFにも似た表（<code>.eh_frame</code>）があります。こちらは可変長の形式なので、二分探索のための表（<code>.eh_frame_hdr</code>）をリンカーが別に作ります。</p>
+
+<p><code>noexcept</code>の関数にも、アンワインド情報は必要です。例外が起きたときに<code>std::terminate</code>を呼ぶには、まずその関数にたどり着かなければなりません。デバッガーが呼び出し履歴を表示するときも、同じ表を使います。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>例外の処理には、関数の範囲を引く表が必要</li>
+<li>表は<code>.pdata</code>。番地の順に並べ、ディレクトリーに登録する</li>
+<li>表に載っていない関数は、呼び出し元をたどれない</li>
+</ul>
+
+<ol>
+<li>関数が1000個あるとき、並んだ表から1つを探すのに、何回くらい比べますか。</li>
+<li>アセンブリーで書いた関数の中から、例外を投げるC++の関数を呼びます。何が必要ですか。</li>
+<li>この章の実装の前でも、例外を使わないプログラムは正常に動きました。例外を使わなくても、表が必要になる場面を挙げてください。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch29">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64">x64 exception handling</a>（Microsoft）：「struct RUNTIME_FUNCTION」</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「The .pdata Section」</li>
+</ul>
+
+<footer><a href="ch28.html">← 第28章 TLS：スレッドごとの変数</a> ／ <a href="index.html">目次</a> ／ <a href="ch30.html">第30章 <code>std::println</code> と混ぜてはいけないもの →</a></footer>
+</body>
+</html>

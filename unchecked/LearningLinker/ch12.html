@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第12章 シンボル解決 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch11.html">← 第11章</a> ／ <a href="index.html">目次</a> ／ <a href="ch13.html">第13章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第12章 シンボル解決</h1>
+
+<p>ここまでは、オブジェクトが1つだけでした。この章で、ようやく「リンク（つなぐ）」という名前の仕事をします。別々のオブジェクトにある参照と定義を、名前で結び付けます。<b>シンボル解決（symbol resolution）</b>です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>2つのファイルに分かれたプログラムです。</p>
+
+<p class="file">samples/ch12/main.cpp</p>
+<pre data-src="samples/ch12/main.cpp">
+int add(int a, int b);
+extern int offset;
+
+static int helper(int x) {
+    return x + offset;
+}
+
+extern "C" int entry() {
+    return add(helper(30), 2);
+}</pre>
+
+<p class="file">samples/ch12/add.cpp</p>
+<pre data-src="samples/ch12/add.cpp">
+int offset = 10;
+
+// main.cpp の helper と同じ名前だが、別の関数。
+static int helper(int x) {
+    return x;
+}
+
+int add(int a, int b) {
+    return helper(a) + helper(b);
+}</pre>
+
+<p>前章のminilinkは、2つ渡すと断り、1つだけ渡すと、定義がないと報告します。</p>
+
+<pre data-log="ch12-before#link-two">
+&gt; minilink main.obj add.obj /ENTRY:entry
+minilink: error ML9001: linking more than one object file is not implemented yet
+[exit code: 1]</pre>
+
+<pre data-log="ch12-before#link-one" data-lines="2-3">
+minilink: error ML3004: main.obj: relocation at .text$mn+0x6: symbol '?offset@@3HA' is not defined in this file
+minilink: error ML3004: main.obj: relocation at .text$mn+0x36: symbol '?add@@YAHHH@Z' is not defined in this file</pre>
+
+<p>シンボル表を見ます。</p>
+
+<pre data-log="ch12-before#symbols" data-lines="2-12">
+main.obj: x64 COFF object, 1058 bytes
+   8  00000000 UNDEF   20  external  ?add@@YAHHH@Z
+   9  00000000     3   20  static    ?helper@@YAHH@Z
+   A  00000020     3   20  external  entry
+   E  00000000     4    0  static    $unwind$entry
+  11  00000000     5    0  static    $pdata$entry
+  12  00000000 UNDEF    0  external  ?offset@@3HA
+add.obj: x64 COFF object, 1130 bytes
+   8  00000000     3    0  external  ?offset@@3HA
+   B  00000000     4   20  static    ?helper@@YAHH@Z
+   C  00000010     4   20  external  ?add@@YAHHH@Z</pre>
+
+<p><code>main.obj</code>の<code>?add@@YAHHH@Z</code>は<code>UNDEF</code>、つまり「名前は知っているが、どこにあるかは知らない」という状態です。同じ名前の定義が、<code>add.obj</code>にあります。<code>?offset@@3HA</code>も同じです。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>名前を見せる範囲</h3>
+
+<p><code>helper</code>は両方のファイルにあります。しかし、これは名前の衝突ではありません。<code>static</code>を付けた関数はそのファイルの中だけのもので、ストレージクラスも<code>static</code>になっています。</p>
+
+<div class="table"><table>
+<tr><th>種類</th><th>見える範囲</th><th>探し方</th></tr>
+<tr><td>静的シンボル（static）</td><td>自分のオブジェクトだけ</td><td>シンボルの番号で直接分かる</td></tr>
+<tr><td>外部シンボル（external）の定義</td><td>すべてのオブジェクト</td><td>名前で探される</td></tr>
+<tr><td>外部シンボルの未定義</td><td>—</td><td>名前で探す</td></tr>
+</table></div>
+
+<p>外部シンボルの定義だけを集めた表を、リンク全体で1つ作ります。静的シンボルは入れません。入れてしまうと、<code>main.obj</code>の<code>helper</code>の呼び出しが、<code>add.obj</code>の別の<code>helper</code>に結び付くおそれがあります。</p>
+
+<figure>
+<svg viewBox="0 0 740 222" role="img" aria-label="未定義のシンボルは、共通の表を通して定義に結び付く">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="76" y="31" text-anchor="end">main.obj</text>
+  <rect class="box" x="86" y="8" width="195" height="36"/><text x="183" y="31" text-anchor="middle">helper（static）</text>
+  <rect class="box" x="281" y="8" width="77" height="36"/><text x="319" y="31" text-anchor="middle">entry</text>
+  <rect class="hot" x="358" y="8" width="173" height="36"/><text x="444" y="31" text-anchor="middle">add（UNDEF）</text>
+  <rect class="hot" x="530" y="8" width="206" height="36"/><text x="633" y="31" text-anchor="middle">offset（UNDEF）</text>
+  <text x="76" y="115" text-anchor="end">シンボル表</text>
+  <rect class="box" x="86" y="92" width="80" height="36"/><text x="126" y="115" text-anchor="middle">entry</text>
+  <rect class="box" x="166" y="92" width="57" height="36"/><text x="194" y="115" text-anchor="middle">add</text>
+  <rect class="box" x="222" y="92" width="91" height="36"/><text x="268" y="115" text-anchor="middle">offset</text>
+  <text x="76" y="199" text-anchor="end">add.obj</text>
+  <rect class="box" x="86" y="176" width="91" height="36"/><text x="132" y="199" text-anchor="middle">offset</text>
+  <rect class="box" x="177" y="176" width="202" height="36"/><text x="278" y="199" text-anchor="middle">helper（static）</text>
+  <rect class="box" x="380" y="176" width="57" height="36"/><text x="408" y="199" text-anchor="middle">add</text>
+  <path class="arrow" marker-end="url(#a1)" d="M444 44L194 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M633 44L268 89"/>
+  <path class="arrow" marker-end="url(#a1)" d="M194 128L408 173"/>
+  <path class="arrow" marker-end="url(#a1)" d="M268 128L132 173"/>
+</svg>
+<figcaption>図12-1　未定義のシンボルは、共通の表を通して定義に結び付く</figcaption>
+</figure>
+
+<h3>2回に分ける</h3>
+
+<p><code>main.obj</code>を読んだ時点では、<code>add</code>の定義はまだ現れていません。そこで、処理を2回に分けます。</p>
+
+<ol>
+<li>すべてのオブジェクトを見て、定義を集める</li>
+<li>もう一度すべてのオブジェクトを見て、参照を結び付ける</li>
+</ol>
+
+<p>C++のコンパイラーは宣言を使う前に求めますが、リンカーは求めません。オブジェクトの順番に関係なく結び付きます。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/symbol_table.h</p>
+<pre data-src="src/minilink_core/symbol_table.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;map&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+// シンボルが定義されている場所。
+struct Definition {
+    std::size_t object_index = 0;
+    const Symbol* symbol = nullptr;
+};
+
+// すべてのオブジェクトに共通のシンボル表。名前から定義を探す。
+class SymbolTable {
+public:
+    // object の外部シンボルのうち、定義のあるものを登録する。
+    // 名前とシンボルは object の中を指すので、object は表より長く残しておく。
+    void add_object(std::size_t object_index, const ObjectFile&amp; object);
+
+    // 見つからなければ nullptr。
+    const Definition* find(std::string_view name) const;
+
+private:
+    std::map&lt;std::string_view, Definition&gt; definitions_;
+};
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp</p>
+<pre data-src="src/minilink_core/symbol_table.cpp">
+#include "minilink_core/symbol_table.h"
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+
+void SymbolTable::add_object(std::size_t object_index, const ObjectFile&amp; object) {
+    for (const Symbol&amp; symbol : object.symbols) {
+        if (symbol.storage_class != coff::kClassExternal || symbol.section_number &lt;= 0) continue;
+        // 同じ名前がすでにあれば、先に登録したほうを残す。第13章で、重複を報告する。
+        definitions_.try_emplace(symbol.name, Definition{object_index, &amp;symbol});
+    }
+}
+
+const Definition* SymbolTable::find(std::string_view name) const {
+    const auto it = definitions_.find(name);
+    return it != definitions_.end() ? &amp;it-&gt;second : nullptr;
+}
+
+}  // namespace minilink</pre>
+
+<p>表のキーは<code>std::string_view</code>です。名前の文字列はオブジェクトが持っているので、複製しません。その代わり、オブジェクトを先に破棄してはいけません。</p>
+
+<p><code>std::map</code>は、名前の順に並んだ木です。ハッシュ表より遅いものの、走査の順番がいつも同じなので、出力が実行ごとに変わる心配がありません。速度は、第39章で計測してから考えます。</p>
+
+<p><b>省いたもの</b>：同じ名前の定義が2つあっても、先のほうを黙って使います。これは危険なので、次章で直します。</p>
+
+<p>リンカー本体は、「自分のオブジェクトの中」という前提を外します。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -5,18 +5,17 @@
+ 
+ #include "minilink_core/coff.h"
+ #include "minilink_core/layout.h"
++#include "minilink_core/symbol_table.h"
+ 
+ namespace minilink {
+ namespace {
+ 
+-const Symbol* find_definition(const ObjectFile&amp; object, const std::string&amp; name) {
+-    for (const Symbol&amp; symbol : object.symbols) {
+-        if (symbol.storage_class == coff::kClassExternal &amp;&amp; symbol.section_number &gt; 0 &amp;&amp;
+-            symbol.name == name) {
+-            return &amp;symbol;
+-        }
+-    }
+-    return nullptr;
++// あるオブジェクトから見たシンボルの、定義を探す。見つからなければ nullptr を持つ。
++Definition resolve(std::size_t object_index, const Symbol&amp; symbol, const SymbolTable&amp; symbols) {
++    // 自分の中にあれば、それを使う。同じ名前の静的シンボルが、別のオブジェクトにあってもよい。
++    if (symbol.section_number &gt; 0) return {object_index, &amp;symbol};
++    const Definition* definition = symbols.find(symbol.name);
++    return definition ? *definition : Definition{};
+ }
+ 
+ // 入力セクションの中身を、決められた位置に並べる。
+@@ -37,17 +36,19 @@ ImageSection make_image_section(const OutputSection&amp; output) {
+ }
+ 
+ // エントリーポイントのRVAを求める。
+-std::optional&lt;std::uint32_t&gt; find_entry(const ObjectFile&amp; object, const Layout&amp; layout,
++std::optional&lt;std::uint32_t&gt; find_entry(std::span&lt;const ObjectFile&gt; objects,
++                                        const SymbolTable&amp; symbols, const Layout&amp; layout,
+                                         const std::string&amp; name, Diagnostics&amp; diagnostics) {
+-    const Symbol* entry = find_definition(object, name);
+-    if (!entry) {
++    const Definition* definition = symbols.find(name);
++    if (!definition) {
+         diagnostics.error(DiagCode::InvalidEntryPoint,
+                           std::format("entry point '{}' is not defined", name));
+         return std::nullopt;
+     }
++    const Symbol* entry = definition-&gt;symbol;
+     const std::size_t index = entry-&gt;section_number - 1;
+-    const Section&amp; section = object.sections[index];
+-    const Placement&amp; placement = layout.placements[0][index];
++    const Section&amp; section = objects[definition-&gt;object_index].sections[index];
++    const Placement&amp; placement = layout.placements[definition-&gt;object_index][index];
+     if (placement.section_number == 0 || !(section.characteristics &amp; coff::kSectionExecute) ||
+         entry-&gt;value &gt;= section.data.size()) {
+         diagnostics.error(DiagCode::InvalidEntryPoint,
+@@ -59,7 +60,8 @@ std::optional&lt;std::uint32_t&gt; find_entry(const ObjectFile&amp; object, const Layout&amp;
+ 
+ // 1つの出力セクションに、再配置を適用する。
+ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+-              std::span&lt;const ObjectFile&gt; objects, const Layout&amp; layout, Diagnostics&amp; diagnostics) {
++              std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols, const Layout&amp; layout,
++              Diagnostics&amp; diagnostics) {
+     for (const PlacedSection&amp; input : output.inputs) {
+         const ObjectFile&amp; object = objects[input.object_index];
+         if (input.section-&gt;relocations.empty()) continue;
+@@ -71,14 +73,15 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                 return std::format("{}: relocation at {}+0x{:X}", object.path, input.section-&gt;name,
+                                    relocation.offset);
+             };
+-            if (symbol.section_number &lt;= 0) {
+-                diagnostics.error(DiagCode::UndefinedSymbol,
+-                                  std::format("{}: symbol '{}' is not defined in this file",
+-                                              where(), symbol.name));
++            const Definition definition = resolve(input.object_index, symbol, symbols);
++            if (!definition.symbol) {
++                diagnostics.error(
++                    DiagCode::UndefinedSymbol,
++                    std::format("{}: symbol '{}' is not defined", where(), symbol.name));
+                 continue;
+             }
+             const Placement&amp; placement =
+-                layout.placements[input.object_index][symbol.section_number - 1];
++                layout.placements[definition.object_index][definition.symbol-&gt;section_number - 1];
+             if (placement.section_number == 0) {
+                 diagnostics.error(
+                     DiagCode::DiscardedSection,
+@@ -86,9 +89,9 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                 continue;
+             }
+             const RelocationTarget target{
+-                .rva = std::uint64_t{placement.rva} + symbol.value,
++                .rva = std::uint64_t{placement.rva} + definition.symbol-&gt;value,
+                 .section_number = placement.section_number,
+-                .offset_in_section = std::uint64_t{placement.offset} + symbol.value};
++                .offset_in_section = std::uint64_t{placement.offset} + definition.symbol-&gt;value};
+             switch (
+                 apply_relocation(data, relocation, output.rva + input.offset, target, kImageBase)) {
+                 case RelocationResult::Applied:
+@@ -112,22 +115,19 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+ 
+ std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Options&amp; options,
+                                   Diagnostics&amp; diagnostics) {
+-    if (objects.size() != 1) {
+-        diagnostics.error(DiagCode::NotImplemented,
+-                          "linking more than one object file is not implemented yet");
+-        return std::nullopt;
+-    }
+-    const ObjectFile&amp; object = objects.front();
++    // 先にすべての定義を集める。参照は、後のオブジェクトの定義を指すこともある。
++    SymbolTable symbols;
++    for (std::size_t i = 0; i &lt; objects.size(); ++i) symbols.add_object(i, objects[i]);
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+     if (!layout) return std::nullopt;
+-    const auto entry_rva = find_entry(object, *layout, options.entry, diagnostics);
++    const auto entry_rva = find_entry(objects, symbols, *layout, options.entry, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+     Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};
+     for (const OutputSection&amp; output : layout-&gt;sections) {
+         ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
+-        relocate(section, output, objects, *layout, diagnostics);
++        relocate(section, output, objects, symbols, *layout, diagnostics);
+     }
+     if (diagnostics.has_errors()) return std::nullopt;
+     return image;</pre>
+
+<p><code>resolve</code>が、静的シンボルと外部シンボルの違いを引き受けます。残りの変更は、番地を調べるときに「どのオブジェクトの」を加えただけです。第9章の<code>make_layout</code>は最初から複数のオブジェクトを受け取れたので、変更がありません。</p>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -44,6 +44,8 @@
+     &lt;ClInclude Include="pe.h" /&gt;
+     &lt;ClInclude Include="relocation.h" /&gt;
+     &lt;ClCompile Include="relocation.cpp" /&gt;
++    &lt;ClCompile Include="symbol_table.cpp" /&gt;
++    &lt;ClInclude Include="symbol_table.h" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/symbol_table_test.cpp</p>
+<pre data-src="tests/symbol_table_test.cpp">
+#include "minilink_core/symbol_table.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+TEST(SymbolTable, ContainsOnlyDefinedExternals) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
+    builder.add_symbol("defined", 0, text, coff::kClassExternal);
+    builder.add_symbol("local", 0, text, coff::kClassStatic);
+    builder.add_symbol("undefined", 0, 0, coff::kClassExternal);
+    Diagnostics diagnostics;
+    const ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
+
+    SymbolTable table;
+    table.add_object(7, object);
+    ASSERT_NE(table.find("defined"), nullptr);
+    EXPECT_EQ(table.find("defined")-&gt;object_index, 7u);
+    EXPECT_EQ(table.find("defined")-&gt;symbol-&gt;name, "defined");
+    EXPECT_EQ(table.find("local"), nullptr);
+    EXPECT_EQ(table.find("undefined"), nullptr);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -2,6 +2,9 @@
+ 
+ #include &lt;gtest/gtest.h&gt;
+ 
++#include &lt;format&gt;
++#include &lt;vector&gt;
++
+ #include "minilink_core/byte_reader.h"
+ #include "obj_builder.h"
+ 
+@@ -12,14 +15,20 @@ constexpr std::uint32_t kCode = coff::kSectionCode | coff::kSectionExecute | cof
+ 
+ class LinkerTest : public testing::Test {
+ protected:
++    // builder と more の内容を、t.obj、t1.obj、t2.obj… としてリンクする。
+     std::optional&lt;Image&gt; link() {
+         diagnostics = {};
+         std::vector&lt;ObjectFile&gt; objects;
+         objects.push_back(parse_object("t.obj", builder.build(), diagnostics).value());
++        for (const ObjBuilder&amp; other : more) {
++            const std::string name = std::format("t{}.obj", objects.size());
++            objects.push_back(parse_object(name, other.build(), diagnostics).value());
++        }
+         return link_objects(objects, options, diagnostics);
+     }
+ 
+     ObjBuilder builder;
++    std::vector&lt;ObjBuilder&gt; more;
+     Options options{.entry = "entry"};
+     Diagnostics diagnostics;
+ };
+@@ -84,6 +93,27 @@ TEST_F(LinkerTest, AppliesRelativeRelocation) {
+     EXPECT_TRUE(diagnostics.items().empty());
+ }
+ 
++TEST_F(LinkerTest, ResolvesAcrossObjects) {
++    // t.obj の1000から4バイトが、t1.obj の1004にある target を指す。
++    const int text = builder.add_section(".text$mn", kCode | 0x00100000, {"\0\0\0\0", 4});
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    builder.add_symbol("hidden", 0, text, coff::kClassStatic);
++    const auto target = builder.add_symbol("target", 0, 0, coff::kClassExternal);
++    builder.add_relocation(text, 0, target, coff::kRelRel32);
++
++    ObjBuilder&amp; other = more.emplace_back();
++    const int code = other.add_section(".text$mn", kCode | 0x00100000, {"\0\0\0\0\0\0\0\0", 8});
++    other.add_symbol("target", 0, code, coff::kClassExternal);
++    // 同じ名前の静的シンボルは、自分のほうを指す。
++    const auto hidden = other.add_symbol("hidden", 6, code, coff::kClassStatic);
++    other.add_relocation(code, 0, hidden, coff::kRelRel32);
++
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[0].data, 0), 0x1004u - 0x1004u);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[0].data, 4), 0x100Au - 0x1008u);
++}
++
+ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");
+@@ -97,7 +127,7 @@ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     EXPECT_FALSE(link().has_value());
+     ASSERT_EQ(diagnostics.error_count(), 3u);
+     EXPECT_EQ(diagnostics.items()[0].message,
+-              "t.obj: relocation at .text$mn+0x0: symbol 'missing' is not defined in this file");
++              "t.obj: relocation at .text$mn+0x0: symbol 'missing' is not defined");
+     EXPECT_EQ(diagnostics.items()[1].code, DiagCode::DiscardedSection);
+     EXPECT_EQ(diagnostics.items()[2].code, DiagCode::RelocationOutOfReach);
+ }</pre>
+
+<p><code>ResolvesAcrossObjects</code>では、両方のオブジェクトに<code>hidden</code>という静的シンボルを置き、取り違えないことを確かめています。</p>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -32,6 +32,7 @@
+     &lt;ClCompile Include="linker_test.cpp" /&gt;
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
++    &lt;ClCompile Include="symbol_table_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 12</pre>
+
+<pre data-log="ch12#run">
+&gt; .\main.exe
+[exit code: 42]</pre>
+
+<p><code>helper(30)</code>が40、それに2を足して<b>42</b>です。呼び出しの行き先を見ます。</p>
+
+<pre data-log="ch12#disasm" data-lines="2-10">
+  0000000140001004: 8B 05 F6 2F 00 00  mov         eax,dword ptr [0000000140004000h]
+  0000000140001012: C3                 ret
+  0000000140001029: E8 D2 FF FF FF     call        0000000140001000
+  0000000140001035: E8 16 00 00 00     call        0000000140001050
+  000000014000103E: C3                 ret
+  0000000140001048: C3                 ret
+  0000000140001060: E8 DB FF FF FF     call        0000000140001040
+  000000014000106D: E8 CE FF FF FF     call        0000000140001040
+  000000014000107E: C3                 ret</pre>
+
+<p><code>1029</code>の<code>call</code>は<code>main.obj</code>の<code>helper</code>（<code>1000</code>）へ、<code>1060</code>と<code>106D</code>の<code>call</code>は<code>add.obj</code>の<code>helper</code>（<code>1040</code>）へ向かっています。<code>1035</code>の<code>call</code>が、ファイルをまたいだ<code>add</code>（<code>1050</code>）の呼び出しです。</p>
+
+<p>オブジェクトの順番を入れ替えても、動作は同じです。</p>
+
+<pre data-log="ch12#swapped">
+&gt; minilink add.obj main.obj /ENTRY:entry /OUT:swapped.exe; .\swapped.exe
+[exit code: 42]</pre>
+
+<p>ただし、EXEの中身は変わります。</p>
+
+<pre data-log="ch12#same" data-lines="2-3">
+True
+False</pre>
+
+<p>1行目は同じ順番で2回リンクした結果、2行目は順番を入れ替えた結果との比較です。同じ入力からは同じ出力ができ、順番を変えると配置が変わります。</p>
+
+<p>テストは累計89件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>考え方は同じです。どちらも名前をキーにした表を持ちます。大きなプログラムではシンボルが数百万個になるので、LLDは名前を1回だけハッシュし、以後はポインターで比べます。</p>
+
+<p>Unix系の古典的なリンカーでは、ライブラリの指定順によって解決できないことがあります。オブジェクト同士では、どのリンカーでも順番は問題になりません。ライブラリの場合は第20章で調べます。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>外部シンボルの定義を、名前をキーにした1つの表に集める</li>
+<li>静的シンボルは表に入れず、自分のオブジェクトの中で解決する</li>
+<li>定義を集めてから参照を結び付けるので、入力の順番に左右されない</li>
+</ul>
+
+<ol>
+<li><code>add.cpp</code>の<code>helper</code>から<code>static</code>を取ると、minilinkの結果はどうなりますか。</li>
+<li>表に静的シンボルも入れてしまうと、このサンプルの終了コードはいくつになる可能性がありますか。</li>
+<li><code>extern int offset;</code>を<code>extern short offset;</code>と書き間違えると、リンカーは気付きますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch12">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「COFF Symbol Table」「Section Number Values」「Storage Class」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/cpp/program-and-linkage-cpp">Program and Linkage</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch11.html">← 第11章 絶対アドレスと残りの再配置</a> ／ <a href="index.html">目次</a> ／ <a href="ch13.html">第13章 未定義と重複を診断する →</a></footer>
+</body>
+</html>

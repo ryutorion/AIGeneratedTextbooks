@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第10章 REL32を適用する - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch09.html">← 第9章</a> ／ <a href="index.html">目次</a> ／ <a href="ch11.html">第11章 →</a></nav>
+<p class="part">第3部 最初のEXE</p>
+<h1>第10章 REL32を適用する</h1>
+
+<p>前章で、変数の中身がEXEに入り、番地も決まりました。しかし命令の中の番地は空欄のままです。この章では、空欄に正しい値を書き込みます。<b>再配置の適用</b>です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>グローバル変数を読み書きし、別の関数も呼ぶプログラムです。</p>
+
+<p class="file">samples/ch10/globals.cpp</p>
+<pre data-src="samples/ch10/globals.cpp">
+int numbers[4] = {10, 20, 30, 40};
+int offset = 2;
+int counter;
+
+int add(int a, int b) {
+    return a + b;
+}
+
+extern "C" int entry() {
+    counter = 100000;                // REL32_4
+    if (counter == 7) return 1;      // REL32_1
+    return add(numbers[3], offset);  // REL32
+}</pre>
+
+<p>前章のminilinkでリンクして、実行します。</p>
+
+<pre data-log="ch10-before#link">
+&gt; minilink globals.obj /ENTRY:entry
+minilink: warning ML9002: globals.obj: relocations are not applied yet; the program will not work correctly
+[exit code: 0]</pre>
+
+<pre data-log="ch10-before#run">
+&gt; .\globals.exe
+[exit code: -1073741819]</pre>
+
+<p>終了コードの<code>-1073741819</code>は、16進数で<code>C0000005</code>、アクセス違反です。最初の命令で落ちています。<code>counter = 100000;</code>の書き込み先が空欄（0）なので、変数ではなく機械語の番地に書き込もうとし、<code>.text</code>が書き込み禁止だったために止められました。</p>
+
+<pre data-log="ch10-before#dump" data-lines="2-7">
+relocations of #5 .text$mn: 5
+  00000026  REL32_4         0  #C ?counter@@3HA
+  00000030  REL32_1         0  #C ?counter@@3HA
+  0000004A  REL32           0  #8 ?numbers@@3PAHA
+  00000050  REL32           0  #9 ?offset@@3HA
+  00000058  REL32           0  #F ?add@@YAHHH@Z</pre>
+
+<p><code>entry</code>には、番地を必要とする場所が5つあります。<code>.pdata</code>の3つは種類が違うので、次章で扱います。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3>番地ではなく、距離を書く</h3>
+
+<p>x64の多くの命令は、行き先の番地そのものではなく、<b>次の命令からの距離</b>を持ちます。これを<b>RIP相対アドレス（RIP-relative addressing）</b>と呼びます。RIPは、次に実行する命令の番地を持つレジスターです。</p>
+
+<p>距離で書くと、2つの利点があります。番地は8バイト必要ですが、距離は4バイトで済みます。そして、EXE全体をどこに置いても距離は変わりません。</p>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="距離は、空欄ではなく次の命令から数える">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="34" y="31" text-anchor="end">番地</text>
+  <rect class="box" x="44" y="8" width="68" height="36"/><text x="78" y="31" text-anchor="middle">302E</text>
+  <rect class="hot" x="112" y="8" width="249" height="36"/><text x="237" y="31" text-anchor="middle">3030（空欄4バイト）</text>
+  <rect class="box" x="361" y="8" width="68" height="36"/><text x="395" y="31" text-anchor="middle">3034</text>
+  <rect class="box" x="430" y="8" width="194" height="36"/><text x="526" y="31" text-anchor="middle">3035（次の命令）</text>
+  <text x="34" y="115" text-anchor="end">中身</text>
+  <rect class="box" x="44" y="92" width="80" height="36"/><text x="84" y="115" text-anchor="middle">83 3D</text>
+  <rect class="hot" x="124" y="92" width="172" height="36"/><text x="210" y="115" text-anchor="middle">CB EF FF FF</text>
+  <rect class="box" x="296" y="92" width="45" height="36"/><text x="318" y="115" text-anchor="middle">07</text>
+  <rect class="box" x="341" y="92" width="80" height="36"/><text x="381" y="115" text-anchor="middle">75 07</text>
+  <path class="arrow" marker-end="url(#a1)" d="M526 44L210 89"/>
+  <text class="sub" x="376" y="70">ここから数える</text>
+</svg>
+<figcaption>図10-1　距離は、空欄ではなく次の命令から数える</figcaption>
+</figure>
+
+<h3>式</h3>
+
+<p>再配置の計算では、次の文字をよく使います。</p>
+
+<div class="table"><table>
+<tr><th>文字</th><th>意味</th><th>どこにあるか</th></tr>
+<tr><td>S</td><td>行き先のシンボルの番地</td><td>配置で決まる</td></tr>
+<tr><td>A</td><td>加数</td><td>空欄にあらかじめ入っている（第6章）</td></tr>
+<tr><td>P</td><td>書き換える位置の番地</td><td>配置で決まる</td></tr>
+</table></div>
+
+<p><code>REL32</code>では、空欄のすぐ後ろが次の命令です。空欄は4バイトなので、式はこうなります。</p>
+
+<pre>REL32    S + A - (P + 4)
+REL32_n  S + A - (P + 4 + n)</pre>
+
+<p><code>REL32_1</code>から<code>REL32_5</code>は、空欄の後ろに命令の続きがnバイトあるときに使います。第6章で見た、比較する値や代入する値です。</p>
+
+<h3>手で計算する</h3>
+
+<p>配置の結果は次のとおりです。</p>
+
+<pre data-log="ch10#sections" data-lines="2-7">
+   .data name
+    1000 virtual address (0000000140001000 to 0000000140001013)
+    .bss name
+    2000 virtual address (0000000140002000 to 0000000140002003)
+   .text name
+    3000 virtual address (0000000140003000 to 0000000140003060)</pre>
+
+<p>1つ目の<code>counter = 100000;</code>は、<code>.text</code>の<code>26</code>にある<code>REL32_4</code>です。<code>counter</code>は<code>.bss</code>の先頭にあります。</p>
+
+<pre>S = 2000    A = 0    P = 3000 + 26 = 3026
+2000 + 0 - (3026 + 4 + 4) = 2000 - 302E = -102E
+32ビットの2の補数で表すと  FFFFEFD2  →  バイト列は  D2 EF FF FF</pre>
+
+<p>2つ目の<code>counter == 7</code>は、<code>30</code>にある<code>REL32_1</code>です。</p>
+
+<pre>2000 - (3030 + 4 + 1) = 2000 - 3035 = -1035  →  CB EF FF FF</pre>
+
+<p>どちらも行き先は同じ<code>2000</code>ですが、書き込む値は違います。<b>イメージベースは、どこにも出てきません。</b> SとPの両方に含まれ、引き算で消えるからです。</p>
+
+<h2>3. 実装</h2>
+
+<p>整数を書き込む関数を、読む関数の隣に加えます。</p>
+
+<p class="file">src/minilink_core/byte_reader.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/byte_reader.h">
+@@ -27,6 +27,14 @@ T load_le(std::span&lt;const std::byte&gt; bytes, std::size_t offset) {
+     return value;
+ }
+ 
++// リトルエンディアンで整数を書き込む。範囲は呼び出す側が検査しておく。
++template &lt;std::unsigned_integral T&gt;
++void store_le(std::span&lt;std::byte&gt; bytes, std::size_t offset, T value) {
++    assert(offset &lt;= bytes.size() &amp;&amp; sizeof(T) &lt;= bytes.size() - offset);
++    if constexpr (std::endian::native == std::endian::big) value = std::byteswap(value);
++    std::memcpy(bytes.data() + offset, &amp;value, sizeof(T));
++}
++
+ // 信頼できないバイト列から、範囲を検査しながら一部を取り出す。
+ class ByteReader {
+ public:</pre>
+
+<p>計算と書き込みは、配置やシンボルのことを知らない小さな関数にします。</p>
+
+<p class="file">src/minilink_core/relocation.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/relocation.h">
+@@ -26,4 +26,14 @@ const RelocationInfo* find_relocation_info(std::uint16_t type);
+ // 幅が0か、知らないタイプなら0を返す。位置は data の範囲内であること。
+ std::int64_t read_addend(std::span&lt;const std::byte&gt; data, const Relocation&amp; relocation);
+ 
++enum class RelocationResult {
++    Applied,
++    OutOfReach,   // 計算した値が、書き込む幅に収まらない
++    Unsupported,  // 対応していないタイプ
++};
++
++// data はセクションの中身、section_rva はその先頭のRVA、target_rva は行き先のRVA。
++RelocationResult apply_relocation(std::span&lt;std::byte&gt; data, const Relocation&amp; relocation,
++                                  std::uint32_t section_rva, std::uint64_t target_rva);
++
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/relocation.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/relocation.cpp">
+@@ -1,6 +1,7 @@
+ #include "minilink_core/relocation.h"
+ 
+ #include &lt;iterator&gt;
++#include &lt;utility&gt;
+ 
+ #include "minilink_core/byte_reader.h"
+ #include "minilink_core/coff.h"
+@@ -33,4 +34,20 @@ std::int64_t read_addend(std::span&lt;const std::byte&gt; data, const Relocation&amp; relo
+     }
+ }
+ 
++RelocationResult apply_relocation(std::span&lt;std::byte&gt; data, const Relocation&amp; relocation,
++                                  std::uint32_t section_rva, std::uint64_t target_rva) {
++    const std::uint16_t type = relocation.type;
++    if (type == coff::kRelAbsolute) return RelocationResult::Applied;
++    if (type &lt; coff::kRelRel32 || type &gt; coff::kRelRel32 + 5) return RelocationResult::Unsupported;
++
++    // CPUは、次の命令の先頭から数える。REL32_n では、空欄の後ろにさらにnバイトある。
++    const std::int64_t place = std::int64_t{section_rva} + relocation.offset;
++    const std::int64_t next = place + 4 + (type - coff::kRelRel32);
++    const std::int64_t value =
++        static_cast&lt;std::int64_t&gt;(target_rva) + read_addend(data, relocation) - next;
++    if (!std::in_range&lt;std::int32_t&gt;(value)) return RelocationResult::OutOfReach;
++    store_le(data, relocation.offset, static_cast&lt;std::uint32_t&gt;(value));
++    return RelocationResult::Applied;
++}
++
+ }  // namespace minilink</pre>
+
+<p>距離は32ビットの符号付き整数なので、前後2GBまでしか表せません。<code>std::in_range</code>で確かめ、収まらなければ<b>書き込まずに</b>報告します。上位を切り捨てて続けると、リンクは成功し、実行したときに関係のない場所を読むことになります。</p>
+
+<p>行き先のRVAを64ビットで受け取るのにも理由があります。最初は32ビットで書き、次のテストで誤りが見つかりました。セクションの番地<code>1000</code>に、シンボルの値<code>FFFFFFF0</code>を32ビットで足すと、あふれて<code>FF0</code>になります。壊れたシンボルが、もっともらしい番地に化けるのです。</p>
+
+<p>リンカー側では、再配置ごとに行き先を調べて、この関数を呼びます。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -57,13 +57,57 @@ std::optional&lt;std::uint32_t&gt; find_entry(const ObjectFile&amp; object, const Layout&amp;
+     return section_rva + entry-&gt;value;
+ }
+ 
+-bool has_relocations(const Layout&amp; layout) {
+-    for (const OutputSection&amp; output : layout.sections) {
+-        for (const PlacedSection&amp; input : output.inputs) {
+-            if (!input.section-&gt;relocations.empty()) return true;
++// 1つの出力セクションに、再配置を適用する。
++void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
++              std::span&lt;const ObjectFile&gt; objects, const Layout&amp; layout, Diagnostics&amp; diagnostics) {
++    for (const PlacedSection&amp; input : output.inputs) {
++        const ObjectFile&amp; object = objects[input.object_index];
++        if (input.section-&gt;relocations.empty()) continue;
++        const auto data = std::span(image_section.data).subspan(input.offset, input.section-&gt;size);
++        bool unsupported = false;
++
++        for (const Relocation&amp; relocation : input.section-&gt;relocations) {
++            if (relocation.type == coff::kRelAbsolute) continue;
++            const Symbol&amp; symbol = *object.find_symbol(relocation.symbol_index);
++            auto where = [&amp;] {
++                return std::format("{}: relocation at {}+0x{:X}", object.path, input.section-&gt;name,
++                                   relocation.offset);
++            };
++            if (symbol.section_number &lt;= 0) {
++                diagnostics.error(DiagCode::UndefinedSymbol,
++                                  std::format("{}: symbol '{}' is not defined in this file",
++                                              where(), symbol.name));
++                continue;
++            }
++            const std::uint64_t target_section =
++                layout.section_rvas[input.object_index][symbol.section_number - 1];
++            if (target_section == 0) {
++                diagnostics.error(
++                    DiagCode::DiscardedSection,
++                    std::format("{}: symbol '{}' is in a discarded section", where(), symbol.name));
++                continue;
++            }
++            switch (apply_relocation(data, relocation, output.rva + input.offset,
++                                     target_section + symbol.value)) {
++                case RelocationResult::Applied:
++                    break;
++                case RelocationResult::OutOfReach:
++                    diagnostics.error(
++                        DiagCode::RelocationOutOfReach,
++                        std::format("{}: symbol '{}' is out of reach", where(), symbol.name));
++                    break;
++                case RelocationResult::Unsupported:
++                    unsupported = true;
++                    break;
++            }
++        }
++        if (unsupported) {
++            diagnostics.warning(
++                DiagCode::RelocationsNotApplied,
++                std::format("{}: some relocations in section '{}' are not applied yet", object.path,
++                            input.section-&gt;name));
+         }
+     }
+-    return false;
+ }
+ 
+ }  // namespace
+@@ -82,17 +126,12 @@ std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Opt
+     const auto entry_rva = find_entry(object, *layout, options.entry, diagnostics);
+     if (!entry_rva) return std::nullopt;
+ 
+-    if (has_relocations(*layout)) {
+-        diagnostics.warning(DiagCode::RelocationsNotApplied,
+-                            std::format("{}: relocations are not applied yet; the program will "
+-                                        "not work correctly",
+-                                        object.path));
+-    }
+-
+     Image image{.subsystem = options.subsystem, .entry_rva = *entry_rva};
+     for (const OutputSection&amp; output : layout-&gt;sections) {
+-        image.sections.push_back(make_image_section(output));
++        ImageSection&amp; section = image.sections.emplace_back(make_image_section(output));
++        relocate(section, output, objects, *layout, diagnostics);
+     }
++    if (diagnostics.has_errors()) return std::nullopt;
+     return image;
+ }
+ </pre>
+
+<p>シンボルが定義されていない場合と、第9章で捨てたセクションにある場合は、番地がないのでエラーにします。誤りは1件目で止めず、すべて集めます。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -26,6 +26,9 @@ enum class DiagCode {
+     InvalidEntryPoint = 3001,
+     ImageTooLarge = 3002,
+     TooManySections = 3003,
++    UndefinedSymbol = 3004,
++    DiscardedSection = 3005,
++    RelocationOutOfReach = 3006,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+     RelocationsNotApplied = 9002,  // 第11章でなくなる</pre>
+
+<p><b>省いたもの</b>：行き先は、同じオブジェクトの中にあるものだけを扱います。別のオブジェクトにあるシンボルは、第12章で解決します。</p>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/relocation_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/relocation_test.cpp">
+@@ -4,6 +4,7 @@
+ 
+ #include &lt;array&gt;
+ 
++#include "minilink_core/byte_reader.h"
+ #include "minilink_core/coff.h"
+ 
+ namespace minilink {
+@@ -27,5 +28,32 @@ TEST(ReadAddend, ExtendsSignOf32BitValues) {
+     EXPECT_EQ(read_addend(kData, {.offset = 1, .type = coff::kRelAbsolute}), 0);
+ }
+ 
++TEST(ApplyRelocation, CountsFromNextInstruction) {
++    // 手計算：行き先 3000、書き換える位置 1010。
++    for (std::uint16_t extra = 0; extra &lt;= 5; ++extra) {
++        std::array&lt;std::byte, 0x14&gt; data{};
++        const Relocation relocation{.offset = 0x10,
++                                    .type = static_cast&lt;std::uint16_t&gt;(coff::kRelRel32 + extra)};
++        EXPECT_EQ(apply_relocation(data, relocation, 0x1000, 0x3000), RelocationResult::Applied);
++        EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0x10), 0x3000u - 0x1014u - extra);
++    }
++}
++
++TEST(ApplyRelocation, NeverTruncates) {
++    std::array&lt;std::byte, 4&gt; data{};
++    const Relocation relocation{.offset = 0, .type = coff::kRelRel32};
++    // 4 + 7FFFFFFF までは届き、その1つ先は届かない。
++    EXPECT_EQ(apply_relocation(data, relocation, 0, 0x80000003), RelocationResult::Applied);
++    data = {};
++    EXPECT_EQ(apply_relocation(data, relocation, 0, 0x80000004), RelocationResult::OutOfReach);
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(data, 0), 0u);  // 失敗したら書き換えない
++}
++
++TEST(ApplyRelocation, ReportsUnsupportedType) {
++    std::array&lt;std::byte, 8&gt; data{};
++    EXPECT_EQ(apply_relocation(data, {.offset = 0, .type = coff::kRelAddr64}, 0, 0),
++              RelocationResult::Unsupported);
++}
++
+ }  // namespace
+ }  // namespace minilink</pre>
+
+<p><code>NeverTruncates</code>は、届く限界と、その1つ先を試します。境界の両側を試すと、比較の<code>&lt;</code>と<code>&lt;=</code>の取り違えが見つかります。</p>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -2,6 +2,7 @@
+ 
+ #include &lt;gtest/gtest.h&gt;
+ 
++#include "minilink_core/byte_reader.h"
+ #include "obj_builder.h"
+ 
+ namespace minilink {
+@@ -69,10 +70,42 @@ TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+     }
+ }
+ 
+-TEST_F(LinkerTest, WarnsAboutRelocations) {
+-    const int text = builder.add_section(".text$mn", kCode, "12345");
++TEST_F(LinkerTest, AppliesRelativeRelocation) {
++    // .text は1000から8バイト、.data は2000から。2つ目の要素を加数4で指す。
++    const int text = builder.add_section(".text$mn", kCode, {"\x8B\x05\x04\0\0\0\xC3\xC3", 8});
++    const int data = builder.add_section(".data", 0xC0300040, "12345678");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto numbers = builder.add_symbol("numbers", 0, data, coff::kClassExternal);
++    builder.add_relocation(text, 2, numbers, coff::kRelRel32);
++    const auto image = link();
++    ASSERT_TRUE(image.has_value());
++    // 2000 + 4 - (1002 + 4) = FFE
++    EXPECT_EQ(load_le&lt;std::uint32_t&gt;(image-&gt;sections[0].data, 2), 0xFFEu);
++    EXPECT_TRUE(diagnostics.items().empty());
++}
++
++TEST_F(LinkerTest, ReportsEveryBadTarget) {
++    const int text = builder.add_section(".text$mn", kCode, "12345678");
++    const int debug = builder.add_section(".debug$S", 0x42100040, "x");
++    builder.add_symbol("entry", 0, text, coff::kClassExternal);
++    const auto missing = builder.add_symbol("missing", 0, 0, coff::kClassExternal);
++    const auto info = builder.add_symbol("info", 0, debug, coff::kClassStatic);
++    const auto far_away = builder.add_symbol("far_away", 0xFFFFFFF0, text, coff::kClassStatic);
++    builder.add_relocation(text, 0, missing, coff::kRelRel32);
++    builder.add_relocation(text, 4, info, coff::kRelRel32);
++    builder.add_relocation(text, 0, far_away, coff::kRelRel32);
++    EXPECT_FALSE(link().has_value());
++    ASSERT_EQ(diagnostics.error_count(), 3u);
++    EXPECT_EQ(diagnostics.items()[0].message,
++              "t.obj: relocation at .text$mn+0x0: symbol 'missing' is not defined in this file");
++    EXPECT_EQ(diagnostics.items()[1].code, DiagCode::DiscardedSection);
++    EXPECT_EQ(diagnostics.items()[2].code, DiagCode::RelocationOutOfReach);
++}
++
++TEST_F(LinkerTest, WarnsAboutUnsupportedRelocations) {
++    const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const auto entry = builder.add_symbol("entry", 0, text, coff::kClassExternal);
+-    builder.add_relocation(text, 1, entry, coff::kRelRel32);
++    builder.add_relocation(text, 0, entry, coff::kRelAddr64);
+     EXPECT_TRUE(link().has_value());
+     ASSERT_EQ(diagnostics.items().size(), 1u);
+     EXPECT_EQ(diagnostics.items()[0].code, DiagCode::RelocationsNotApplied);</pre>
+
+<p><code>ReportsEveryBadTarget</code>の<code>far_away</code>が、先ほどの桁あふれを見つけたテストです。</p>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 10</pre>
+
+<pre data-log="ch10#run">
+&gt; .\globals.exe
+[exit code: 42]</pre>
+
+<p><code>numbers[3]</code>の40と<code>offset</code>の2を足した、<b>42が返りました</b>。逆アセンブルで、空欄を確かめます。</p>
+
+<pre data-log="ch10#disasm" data-lines="11-20">
+  0000000140003020: 48 83 EC 28        sub         rsp,28h
+  0000000140003024: C7 05 D2 EF FF FF  mov         dword ptr [0000000140002000h],186A0h
+  000000014000302E: 83 3D CB EF FF FF  cmp         dword ptr [0000000140002000h],7
+  0000000140003035: 75 07              jne         000000014000303E
+  0000000140003037: B8 01 00 00 00     mov         eax,1
+  000000014000303C: EB 1E              jmp         000000014000305C
+  000000014000303E: B8 04 00 00 00     mov         eax,4
+  0000000140003043: 48 6B C0 03        imul        rax,rax,3
+  0000000140003047: 48 8D 0D B2 DF FF  lea         rcx,[0000000140001000h]
+  000000014000304E: 8B 15 BC DF FF FF  mov         edx,dword ptr [0000000140001010h]</pre>
+
+<p><code>3024</code>の行に<code>D2 EF FF FF</code>、<code>302E</code>の行に<code>CB EF FF FF</code>があり、手計算と一致しています。<code>dumpbin</code>は距離から番地を計算し直して<code>0000000140002000</code>と表示しています。</p>
+
+<p>第9章で−858993460を返した<code>read_second</code>も、正しい値を返します。</p>
+
+<pre data-log="ch10#addend-run">
+&gt; .\addend.exe
+[exit code: 20]</pre>
+
+<p>テストは累計85件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p>同じオブジェクトを<code>link.exe</code>でリンクした結果です。</p>
+
+<pre data-log="ch10#link-exe" data-lines="2-5">
+  0000000140001024: C7 05 E6 1F 00 00  mov         dword ptr [0000000140003014h],186A0h
+  000000014000102E: 83 3D DF 1F 00 00  cmp         dword ptr [0000000140003014h],7
+  0000000140001047: 48 8D 0D B2 1F 00  lea         rcx,[0000000140003000h]
+  000000014000104E: 8B 15 BC 1F 00 00  mov         edx,dword ptr [0000000140003010h]</pre>
+
+<p><code>link.exe</code>は<code>.text</code>を先に、データを後ろに置くので、距離は正の数になります。命令の先頭の<code>C7 05</code>や<code>83 3D</code>は同じです。<b>リンカーが変えたのは、空欄の4バイトだけ</b>です。</p>
+
+<p>距離が32ビットに収まらないとき、<code>link.exe</code>は<code>LNK2013</code>（fixup overflow）を出すと文書にあります。minilinkはイメージを2GBまでに制限しているので、正しい入力ならここで失敗することはありません。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>x64の命令は、行き先を次の命令からの距離で持つ</li>
+<li><code>REL32</code>は<code>S + A - (P + 4)</code>。空欄の後ろに命令の続きがあれば、その分も引く</li>
+<li>距離で書くので、イメージベースは計算に関係しない</li>
+<li>収まらない値は、切り捨てずにエラーにする</li>
+</ul>
+
+<ol>
+<li><code>.text</code>の<code>4A</code>にある、<code>numbers</code>への<code>REL32</code>を手で計算してください。<code>numbers</code>は<code>.data</code>の先頭、加数は0です。</li>
+<li><code>REL32_4</code>を<code>REL32</code>として計算すると、どこを読み書きしますか。</li>
+<li><code>add</code>を呼ぶ<code>call</code>命令の空欄は、<code>.text</code>全体を別の番地へ移しても変わりません。なぜですか。<code>numbers</code>を読む命令ではどうですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch10">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「x64 Processors」（Type Indicators）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2013">Linker Tools Error LNK2013</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/x64-software-conventions">x64 software conventions</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch09.html">← 第9章 セクションの配置</a> ／ <a href="index.html">目次</a> ／ <a href="ch11.html">第11章 絶対アドレスと残りの再配置 →</a></footer>
+</body>
+</html>

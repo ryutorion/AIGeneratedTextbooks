@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第13章 未定義と重複を診断する - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch12.html">← 第12章</a> ／ <a href="index.html">目次</a> ／ <a href="ch14.html">第14章 →</a></nav>
+<p class="part">第4部 複数のオブジェクト</p>
+<h1>第13章 未定義と重複を診断する</h1>
+
+<p>C++の開発で最もよく見るリンクエラーは、「定義が見つからない」と「定義が2つある」でしょう。この章では、その2つを、読んだ人が直せる形で報告します。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p>わざと誤りを入れたプログラムです。<code>add</code>と<code>multiply</code>はどこにもなく、<code>offset</code>は2か所で定義されています。</p>
+
+<p class="file">samples/ch13/main.cpp</p>
+<pre data-src="samples/ch13/main.cpp">
+int add(int a, int b);
+int multiply(int a, int b);
+extern int offset;
+
+static int twice(int x) {
+    return add(x, x);
+}
+
+extern "C" int entry() {
+    return add(twice(10), multiply(4, 5)) + offset;
+}</pre>
+
+<p class="file">samples/ch13/one.cpp</p>
+<pre data-src="samples/ch13/one.cpp">
+int offset = 1;</pre>
+
+<p class="file">samples/ch13/two.cpp</p>
+<pre data-src="samples/ch13/two.cpp">
+int offset = 2;</pre>
+
+<p>前章のminilinkの結果です。</p>
+
+<pre data-log="ch13-before#link">
+&gt; minilink main.obj one.obj two.obj /ENTRY:entry
+minilink: error ML3004: main.obj: relocation at .text$mn+0x11: symbol '?add@@YAHHH@Z' is not defined
+minilink: error ML3004: main.obj: relocation at .text$mn+0x2F: symbol '?multiply@@YAHHH@Z' is not defined
+minilink: error ML3004: main.obj: relocation at .text$mn+0x4A: symbol '?add@@YAHHH@Z' is not defined
+[exit code: 1]</pre>
+
+<p>問題が3つあります。</p>
+
+<ul>
+<li><code>offset</code>の<b>重複が報告されていない</b>。前章の表は、先に見つけたほうを黙って使う</li>
+<li>同じ<code>add</code>について、参照の数だけエラーが出る。100か所で使えば100行になる</li>
+<li><code>?add@@YAHHH@Z</code>や<code>.text$mn+0x11</code>では、ソースのどこを直せばよいか分からない</li>
+</ul>
+
+<h2>2. 仕組み</h2>
+
+<h3>誤りの種類とエラー番号</h3>
+
+<p><code>link.exe</code>の番号は、処理のどこで失敗したかを表しています。</p>
+
+<div class="table"><table>
+<tr><th>番号</th><th>意味</th><th>よくある原因</th></tr>
+<tr><td>LNK2019</td><td>関数の中で使われたシンボルの定義がない</td><td>ソースやライブラリの渡し忘れ、宣言と定義の型の違い</td></tr>
+<tr><td>LNK2001</td><td>定義がない（使った関数を特定できない場合など）</td><td>同上。変数の初期値から参照している場合など</td></tr>
+<tr><td>LNK2005</td><td>定義が2つある</td><td>ヘッダーに<code>inline</code>のない定義を書いた、同じソースを2回渡した</td></tr>
+</table></div>
+
+<p>LNK2019とLNK2001は、どちらもシンボル表に名前がなかったことを表します。違いは、参照元の関数が分かるかどうかです。</p>
+
+<h3>参照元を探す</h3>
+
+<p>再配置が持っているのは「<code>.text$mn</code>の<code>11</code>バイト目」という位置だけです。関数名は、シンボル表から逆に引きます。同じセクションにある関数のシンボルのうち、<b>その位置より前にあり、最も近いもの</b>が、その位置を含む関数です。</p>
+
+<figure>
+<svg viewBox="0 0 740 138" role="img" aria-label="位置から関数を探す。4A より前で最も近いのは entry">
+  <defs><marker id="a1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path class="tip" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text x="70" y="31" text-anchor="end">.text$mn</text>
+  <rect class="box" x="80" y="8" width="154" height="36"/><text x="157" y="31" text-anchor="middle">twice（0〜）</text>
+  <rect class="hot" x="234" y="8" width="189" height="36"/><text x="328" y="31" text-anchor="middle">entry（20〜）</text>
+  <text x="70" y="115" text-anchor="end">再配置</text>
+  <rect class="box" x="80" y="92" width="124" height="36"/><text x="142" y="115" text-anchor="middle">11 → add</text>
+  <rect class="box" x="204" y="92" width="182" height="36"/><text x="294" y="115" text-anchor="middle">2F → multiply</text>
+  <rect class="box" x="385" y="92" width="124" height="36"/><text x="447" y="115" text-anchor="middle">4A → add</text>
+  <path class="arrow" marker-end="url(#a1)" d="M142 92L157 47"/>
+  <path class="arrow" marker-end="url(#a1)" d="M294 92L328 47"/>
+  <path class="arrow" marker-end="url(#a1)" d="M447 92L328 47"/>
+</svg>
+<figcaption>図13-1　位置から関数を探す。4A より前で最も近いのは entry</figcaption>
+</figure>
+
+<p>関数かどうかは、シンボルの型の欄が<code>20</code>かどうかで見分けます（第5章）。</p>
+
+<h3>名前を読める形に戻す</h3>
+
+<p><code>?add@@YAHHH@Z</code>を<code>int __cdecl add(int,int)</code>に戻すことを<b>復元（demangle、undecorate）</b>と呼びます。修飾の規則は長いので、本書では実装しません。Windowsの<code>UnDecorateSymbolName</code>を使います。</p>
+
+<p>ただし、<code>minilink_core</code>ではWindowsの機能を使わない約束です。名前を受け取って名前を返す関数を、外から渡してもらうことにします。</p>
+
+<h2>3. 実装</h2>
+
+<p>診断を集めるクラスに、復元する関数を持たせます。渡されなければ、修飾名だけを表示します。</p>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -1,8 +1,11 @@
+ #pragma once
+ 
+ #include &lt;cstddef&gt;
++#include &lt;functional&gt;
+ #include &lt;span&gt;
+ #include &lt;string&gt;
++#include &lt;string_view&gt;
++#include &lt;utility&gt;
+ #include &lt;vector&gt;
+ 
+ namespace minilink {
+@@ -30,6 +33,7 @@ enum class DiagCode {
+     DiscardedSection = 3005,
+     RelocationOutOfReach = 3006,
+     UnsupportedRelocation = 3007,
++    DuplicateSymbol = 3008,
+     CannotWriteFile = 4001,
+     NotImplemented = 9001,
+ };
+@@ -43,9 +47,17 @@ struct Diagnostic {
+ // "error ML1001: unknown option '/FOO'" の形にする。
+ std::string to_string(const Diagnostic&amp; diagnostic);
+ 
++// 修飾された名前を、読める形に戻す関数。戻せなければ、元の名前を返す。
++using Demangler = std::function&lt;std::string(const std::string&amp;)&gt;;
++
+ // 処理中に見つかった診断を、見つけた順に集める。
+ class Diagnostics {
+ public:
++    void set_demangler(Demangler demangler) { demangler_ = std::move(demangler); }
++
++    // 診断に書くシンボル名。"'?f@@YAHXZ' (int __cdecl f(void))" の形にする。
++    std::string display_name(std::string_view name) const;
++
+     void error(DiagCode code, std::string message);
+     void warning(DiagCode code, std::string message);
+ 
+@@ -56,6 +68,7 @@ public:
+ private:
+     std::vector&lt;Diagnostic&gt; items_;
+     std::size_t error_count_ = 0;
++    Demangler demangler_;
+ };
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/diagnostics.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.cpp">
+@@ -11,6 +11,15 @@ std::string to_string(const Diagnostic&amp; diagnostic) {
+                        diagnostic.message);
+ }
+ 
++std::string Diagnostics::display_name(std::string_view name) const {
++    const std::string text(name);
++    if (demangler_) {
++        const std::string readable = demangler_(text);
++        if (readable != text) return std::format("'{}' ({})", text, readable);
++    }
++    return std::format("'{}'", text);
++}
++
+ void Diagnostics::error(DiagCode code, std::string message) {
+     items_.push_back({Severity::Error, code, std::move(message)});
+     ++error_count_;</pre>
+
+<p><code>std::function</code>は、同じ形で呼べるものなら何でも入れられる型です。本番ではWindowsの関数、テストでは小さなラムダ式を渡します。</p>
+
+<p class="file">src/minilink/main.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink/main.cpp">
+@@ -1,3 +1,11 @@
++#define NOMINMAX
++#define WIN32_LEAN_AND_MEAN
++#include &lt;windows.h&gt;
++
++// windows.h の後に読み込む。
++#include &lt;dbghelp.h&gt;
++#pragma comment(lib, "dbghelp.lib")
++
+ #include &lt;cstdio&gt;
+ #include &lt;exception&gt;
+ #include &lt;filesystem&gt;
+@@ -14,6 +22,16 @@ std::string to_utf8(const wchar_t* text) {
+     return std::string(utf8.begin(), utf8.end());
+ }
+ 
++// Windowsの機能を使うので、minilink_core ではなくこちらに置く。
++std::string demangle(const std::string&amp; name) {
++    char buffer[4096];
++    if (!name.starts_with('?') ||
++        UnDecorateSymbolName(name.c_str(), buffer, sizeof(buffer), UNDNAME_COMPLETE) == 0) {
++        return name;
++    }
++    return buffer;
++}
++
+ }  // namespace
+ 
+ int wmain(int argc, wchar_t** argv) {
+@@ -22,7 +40,7 @@ int wmain(int argc, wchar_t** argv) {
+         for (int i = 1; i &lt; argc; ++i) args.push_back(to_utf8(argv[i]));
+ 
+         minilink::DiskFileSystem files;
+-        const minilink::RunResult result = minilink::run(args, files);
++        const minilink::RunResult result = minilink::run(args, files, demangle);
+         std::print(stdout, "{}", result.output);
+         std::print(stderr, "{}", result.errors);
+         return result.exit_code;</pre>
+
+<p>重複は、表に登録するときに分かります。</p>
+
+<p class="file">src/minilink_core/symbol_table.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.h">
+@@ -11,6 +11,7 @@ namespace minilink {
+ // シンボルが定義されている場所。
+ struct Definition {
+     std::size_t object_index = 0;
++    const ObjectFile* object = nullptr;
+     const Symbol* symbol = nullptr;
+ };
+ 
+@@ -18,8 +19,9 @@ struct Definition {
+ class SymbolTable {
+ public:
+     // object の外部シンボルのうち、定義のあるものを登録する。
++    // 同じ名前がすでにあれば、重複として報告する。
+     // 名前とシンボルは object の中を指すので、object は表より長く残しておく。
+-    void add_object(std::size_t object_index, const ObjectFile&amp; object);
++    void add_object(std::size_t object_index, const ObjectFile&amp; object, Diagnostics&amp; diagnostics);
+ 
+     // 見つからなければ nullptr。
+     const Definition* find(std::string_view name) const;</pre>
+
+<p class="file">src/minilink_core/symbol_table.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/symbol_table.cpp">
+@@ -1,14 +1,23 @@
+ #include "minilink_core/symbol_table.h"
+ 
++#include &lt;format&gt;
++
+ #include "minilink_core/coff.h"
+ 
+ namespace minilink {
+ 
+-void SymbolTable::add_object(std::size_t object_index, const ObjectFile&amp; object) {
++void SymbolTable::add_object(std::size_t object_index, const ObjectFile&amp; object,
++                             Diagnostics&amp; diagnostics) {
+     for (const Symbol&amp; symbol : object.symbols) {
+         if (symbol.storage_class != coff::kClassExternal || symbol.section_number &lt;= 0) continue;
+-        // 同じ名前がすでにあれば、先に登録したほうを残す。第13章で、重複を報告する。
+-        definitions_.try_emplace(symbol.name, Definition{object_index, &amp;symbol});
++        const auto [it, added] =
++            definitions_.try_emplace(symbol.name, Definition{object_index, &amp;object, &amp;symbol});
++        if (!added) {
++            diagnostics.error(DiagCode::DuplicateSymbol,
++                              std::format("duplicate symbol {}\n    defined in {}\n    and in {}",
++                                          diagnostics.display_name(symbol.name),
++                                          it-&gt;second.object-&gt;path, object.path));
++        }
+     }
+ }
+ </pre>
+
+<p>未定義は、すべての定義を集めた後に、名前ごとにまとめて報告します。</p>
+
+<p class="file">src/minilink_core/undefined.h</p>
+<pre data-src="src/minilink_core/undefined.h">
+#pragma once
+
+#include &lt;span&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+#include "minilink_core/symbol_table.h"
+
+namespace minilink {
+
+// どこにも定義のない外部シンボルを、名前ごとにまとめて報告する。
+void report_undefined(std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols,
+                      Diagnostics&amp; diagnostics);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/undefined.cpp</p>
+<pre data-src="src/minilink_core/undefined.cpp">
+#include "minilink_core/undefined.h"
+
+#include &lt;cstdint&gt;
+#include &lt;format&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/coff.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::size_t kMaxReferences = 3;  // 1つのシンボルについて表示する参照元の数
+
+struct Undefined {
+    std::string_view name;
+    std::vector&lt;std::string&gt; references;
+};
+
+// section の offset を含む関数を探す。直前にある、関数型のシンボルとする。
+const Symbol* find_function(const ObjectFile&amp; object, std::size_t section, std::uint32_t offset) {
+    constexpr std::uint16_t kFunctionType = 0x20;
+    const Symbol* best = nullptr;
+    for (const Symbol&amp; symbol : object.symbols) {
+        if (symbol.type != kFunctionType || symbol.value &gt; offset ||
+            symbol.section_number != static_cast&lt;std::int64_t&gt;(section) + 1) {
+            continue;
+        }
+        if (!best || symbol.value &gt;= best-&gt;value) best = &amp;symbol;
+    }
+    return best;
+}
+
+std::string describe_reference(const ObjectFile&amp; object, std::size_t section, std::uint32_t offset,
+                               const Diagnostics&amp; diagnostics) {
+    if (const Symbol* function = find_function(object, section, offset)) {
+        return std::format("{} in {}", object.path, diagnostics.display_name(function-&gt;name));
+    }
+    return std::format("{} at {}+0x{:X}", object.path, object.sections[section].name, offset);
+}
+
+}  // namespace
+
+void report_undefined(std::span&lt;const ObjectFile&gt; objects, const SymbolTable&amp; symbols,
+                      Diagnostics&amp; diagnostics) {
+    std::vector&lt;Undefined&gt; list;  // 見つけた順
+    std::map&lt;std::string_view, std::size_t&gt; index_of;
+
+    for (const ObjectFile&amp; object : objects) {
+        std::map&lt;std::uint32_t, std::size_t&gt; undefined;  // シンボルの番号から、list の添字へ
+        for (const Symbol&amp; symbol : object.symbols) {
+            if (symbol.storage_class != coff::kClassExternal || symbol.section_number != 0 ||
+                symbols.find(symbol.name)) {
+                continue;
+            }
+            const auto [it, added] = index_of.try_emplace(symbol.name, list.size());
+            if (added) list.push_back({.name = symbol.name});
+            undefined.emplace(symbol.index, it-&gt;second);
+        }
+        if (undefined.empty()) continue;
+
+        for (std::size_t i = 0; i &lt; object.sections.size(); ++i) {
+            for (const Relocation&amp; relocation : object.sections[i].relocations) {
+                const auto it = undefined.find(relocation.symbol_index);
+                if (it == undefined.end()) continue;
+                std::string text = describe_reference(object, i, relocation.offset, diagnostics);
+                auto&amp; references = list[it-&gt;second].references;
+                // 同じ関数からの参照は、1回だけ示す。
+                if (references.empty() || references.back() != text) {
+                    references.push_back(std::move(text));
+                }
+            }
+        }
+    }
+
+    for (const Undefined&amp; undefined : list) {
+        std::string message =
+            std::format("undefined symbol {}", diagnostics.display_name(undefined.name));
+        const std::size_t count = undefined.references.size();
+        for (std::size_t i = 0; i &lt; count &amp;&amp; i &lt; kMaxReferences; ++i) {
+            message += std::format("\n    referenced by {}", undefined.references[i]);
+        }
+        if (count &gt; kMaxReferences) {
+            message += std::format("\n    and {} more", count - kMaxReferences);
+        }
+        diagnostics.error(DiagCode::UndefinedSymbol, std::move(message));
+    }
+}
+
+}  // namespace minilink</pre>
+
+<p>順序に注意してください。<code>index_of</code>は名前から番号を引くためだけに使い、表示は<code>list</code>に入れた順、つまり<b>入力に現れた順</b>に行います。</p>
+
+<p>参照元は3つまで示します。多すぎると、次のエラーが画面の外へ流れてしまいます。</p>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -6,14 +6,16 @@
+ #include "minilink_core/coff.h"
+ #include "minilink_core/layout.h"
+ #include "minilink_core/symbol_table.h"
++#include "minilink_core/undefined.h"
+ 
+ namespace minilink {
+ namespace {
+ 
+ // あるオブジェクトから見たシンボルの、定義を探す。見つからなければ nullptr を持つ。
+-Definition resolve(std::size_t object_index, const Symbol&amp; symbol, const SymbolTable&amp; symbols) {
++Definition resolve(std::size_t object_index, const ObjectFile&amp; object, const Symbol&amp; symbol,
++                   const SymbolTable&amp; symbols) {
+     // 自分の中にあれば、それを使う。同じ名前の静的シンボルが、別のオブジェクトにあってもよい。
+-    if (symbol.section_number &gt; 0) return {object_index, &amp;symbol};
++    if (symbol.section_number &gt; 0) return {object_index, &amp;object, &amp;symbol};
+     const Definition* definition = symbols.find(symbol.name);
+     return definition ? *definition : Definition{};
+ }
+@@ -73,8 +75,9 @@ void relocate(ImageSection&amp; image_section, const OutputSection&amp; output,
+                 return std::format("{}: relocation at {}+0x{:X}", object.path, input.section-&gt;name,
+                                    relocation.offset);
+             };
+-            const Definition definition = resolve(input.object_index, symbol, symbols);
++            const Definition definition = resolve(input.object_index, object, symbol, symbols);
+             if (!definition.symbol) {
++                // 外部シンボルは確認済みなので、ここに来るのは、定義のない静的シンボルなど。
+                 diagnostics.error(
+                     DiagCode::UndefinedSymbol,
+                     std::format("{}: symbol '{}' is not defined", where(), symbol.name));
+@@ -117,7 +120,11 @@ std::optional&lt;Image&gt; link_objects(std::span&lt;const ObjectFile&gt; objects, const Opt
+                                   Diagnostics&amp; diagnostics) {
+     // 先にすべての定義を集める。参照は、後のオブジェクトの定義を指すこともある。
+     SymbolTable symbols;
+-    for (std::size_t i = 0; i &lt; objects.size(); ++i) symbols.add_object(i, objects[i]);
++    for (std::size_t i = 0; i &lt; objects.size(); ++i) {
++        symbols.add_object(i, objects[i], diagnostics);
++    }
++    report_undefined(objects, symbols, diagnostics);
++    if (diagnostics.has_errors()) return std::nullopt;
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);
+     if (!layout) return std::nullopt;</pre>
+
+<p>シンボル解決の段階で誤りがあれば、配置に進まずに止まります。番地が決まらないまま進むと、二次的なエラーが増えるだけだからです。段階の中ではすべて集め、段階の終わりで止まります。</p>
+
+<p class="file">src/minilink_core/driver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.h">
+@@ -3,6 +3,7 @@
+ #include &lt;span&gt;
+ #include &lt;string&gt;
+ 
++#include "minilink_core/diagnostics.h"
+ #include "minilink_core/file_system.h"
+ 
+ namespace minilink {
+@@ -14,6 +15,7 @@ struct RunResult {
+ };
+ 
+ // minilinkの処理全体。args にプログラム名は含めない。
+-RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files);
++// demangler は、診断に書く名前を読める形に戻す。
++RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler demangler = {});
+ 
+ }  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/driver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/driver.cpp">
+@@ -52,8 +52,9 @@ RunResult finish(std::string output, const Diagnostics&amp; diagnostics) {
+ 
+ }  // namespace
+ 
+-RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files) {
++RunResult run(std::span&lt;const std::string&gt; args, FileSystem&amp; files, Demangler demangler) {
+     Diagnostics diagnostics;
++    diagnostics.set_demangler(std::move(demangler));
+     const Options options = parse_command_line(args, files, diagnostics);
+     if (options.show_help) return finish(kHelp, diagnostics);
+ </pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -46,6 +46,8 @@
+     &lt;ClCompile Include="relocation.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table.cpp" /&gt;
+     &lt;ClInclude Include="symbol_table.h" /&gt;
++    &lt;ClCompile Include="undefined.cpp" /&gt;
++    &lt;ClInclude Include="undefined.h" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+ &lt;/Project&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/undefined_test.cpp</p>
+<pre data-src="tests/undefined_test.cpp">
+#include "minilink_core/undefined.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include "obj_builder.h"
+
+namespace minilink {
+namespace {
+
+constexpr std::uint32_t kCode = 0x60500020;
+
+TEST(ReportUndefined, GroupsReferencesBySymbol) {
+    ObjBuilder builder;
+    const int text = builder.add_section(".text$mn", kCode, std::string(64, '\0'));
+    const int data = builder.add_section(".data", 0xC0300040, std::string(8, '\0'));
+    for (std::uint32_t i = 0; i &lt; 4; ++i) {
+        builder.add_symbol("f" + std::to_string(i), i * 16, text, coff::kClassExternal, "", 0x20);
+    }
+    const auto x = builder.add_symbol("x", 0, 0, coff::kClassExternal);
+    const auto y = builder.add_symbol("y", 0, 0, coff::kClassExternal);
+    builder.add_symbol("unused", 0, 0, coff::kClassExternal);
+    builder.add_relocation(text, 0, x, coff::kRelRel32);
+    builder.add_relocation(text, 8, x, coff::kRelRel32);  // 同じ関数からの2回目
+    for (std::uint32_t i = 1; i &lt; 4; ++i) builder.add_relocation(text, i * 16, x, coff::kRelRel32);
+    builder.add_relocation(data, 0, y, coff::kRelAddr64);
+
+    Diagnostics diagnostics;
+    diagnostics.set_demangler([](const std::string&amp; name) { return name == "x" ? "int x" : name; });
+    std::vector&lt;ObjectFile&gt; objects;
+    objects.push_back(parse_object("a.obj", builder.build(), diagnostics).value());
+    SymbolTable symbols;
+    symbols.add_object(0, objects[0], diagnostics);
+    report_undefined(objects, symbols, diagnostics);
+
+    ASSERT_EQ(diagnostics.error_count(), 3u);
+    EXPECT_EQ(diagnostics.items()[0].message,
+              "undefined symbol 'x' (int x)\n"
+              "    referenced by a.obj in 'f0'\n"
+              "    referenced by a.obj in 'f1'\n"
+              "    referenced by a.obj in 'f2'\n"
+              "    and 1 more");
+    EXPECT_EQ(diagnostics.items()[1].message,
+              "undefined symbol 'y'\n    referenced by a.obj at .data+0x0");
+    EXPECT_EQ(diagnostics.items()[2].message, "undefined symbol 'unused'");
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p class="file">tests/symbol_table_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/symbol_table_test.cpp">
+@@ -17,7 +17,7 @@ TEST(SymbolTable, ContainsOnlyDefinedExternals) {
+     const ObjectFile object = parse_object("a.obj", builder.build(), diagnostics).value();
+ 
+     SymbolTable table;
+-    table.add_object(7, object);
++    table.add_object(7, object, diagnostics);
+     ASSERT_NE(table.find("defined"), nullptr);
+     EXPECT_EQ(table.find("defined")-&gt;object_index, 7u);
+     EXPECT_EQ(table.find("defined")-&gt;symbol-&gt;name, "defined");
+@@ -25,5 +25,24 @@ TEST(SymbolTable, ContainsOnlyDefinedExternals) {
+     EXPECT_EQ(table.find("undefined"), nullptr);
+ }
+ 
++TEST(SymbolTable, ReportsEveryDuplicate) {
++    ObjBuilder builder;
++    const int text = builder.add_section(".text$mn", 0x60500020, "\xC3");
++    builder.add_symbol("f", 0, text, coff::kClassExternal);
++    builder.add_symbol("g", 0, text, coff::kClassExternal);
++    Diagnostics diagnostics;
++    const ObjectFile a = parse_object("a.obj", builder.build(), diagnostics).value();
++    const ObjectFile b = parse_object("b.obj", builder.build(), diagnostics).value();
++
++    SymbolTable table;
++    table.add_object(0, a, diagnostics);
++    EXPECT_FALSE(diagnostics.has_errors());
++    table.add_object(1, b, diagnostics);
++    ASSERT_EQ(diagnostics.error_count(), 2u);
++    EXPECT_EQ(diagnostics.items()[0].message,
++              "duplicate symbol 'f'\n    defined in a.obj\n    and in b.obj");
++    EXPECT_EQ(table.find("f")-&gt;object_index, 0u);
++}
++
+ }  // namespace
+ }  // namespace minilink</pre>
+
+<p class="file">tests/linker_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/linker_test.cpp">
+@@ -69,8 +69,7 @@ TEST_F(LinkerTest, RejectsInvalidEntryPoint) {
+     builder.add_symbol("in_data", 0, data, coff::kClassExternal);
+     builder.add_symbol("past_end", 1, text, coff::kClassExternal);
+     builder.add_symbol("hidden", 0, text, coff::kClassStatic);
+-    builder.add_symbol("undefined", 0, 0, coff::kClassExternal);
+-    for (const char* name : {"in_data", "past_end", "hidden", "undefined", "missing"}) {
++    for (const char* name : {"in_data", "past_end", "hidden", "missing"}) {
+         SCOPED_TRACE(name);
+         options.entry = name;
+         EXPECT_FALSE(link().has_value());
+@@ -118,7 +117,7 @@ TEST_F(LinkerTest, ReportsEveryBadTarget) {
+     const int text = builder.add_section(".text$mn", kCode, "12345678");
+     const int debug = builder.add_section(".debug$S", 0x42100040, "x");
+     builder.add_symbol("entry", 0, text, coff::kClassExternal);
+-    const auto missing = builder.add_symbol("missing", 0, 0, coff::kClassExternal);
++    const auto missing = builder.add_symbol("missing", 0, 0, coff::kClassStatic);
+     const auto info = builder.add_symbol("info", 0, debug, coff::kClassStatic);
+     const auto far_away = builder.add_symbol("far_away", 0xFFFFFFF0, text, coff::kClassStatic);
+     builder.add_relocation(text, 0, missing, coff::kRelRel32);</pre>
+
+<p><code>linker_test</code>の変更は、確認の時期が変わったためです。未定義の外部シンボルは、再配置よりも前に報告されるようになりました。</p>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -33,6 +33,7 @@
+     &lt;ClCompile Include="object_file_test.cpp" /&gt;
+     &lt;ClCompile Include="relocation_test.cpp" /&gt;
+     &lt;ClCompile Include="symbol_table_test.cpp" /&gt;
++    &lt;ClCompile Include="undefined_test.cpp" /&gt;
+   &lt;/ItemGroup&gt;
+   &lt;ItemGroup&gt;
+     &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 13</pre>
+
+<pre data-log="ch13#link">
+&gt; minilink main.obj one.obj two.obj /ENTRY:entry
+minilink: error ML3008: duplicate symbol '?offset@@3HA' (int offset)
+    defined in one.obj
+    and in two.obj
+minilink: error ML3004: undefined symbol '?add@@YAHHH@Z' (int __cdecl add(int,int))
+    referenced by main.obj in '?twice@@YAHH@Z' (int __cdecl twice(int))
+    referenced by main.obj in 'entry'
+minilink: error ML3004: undefined symbol '?multiply@@YAHHH@Z' (int __cdecl multiply(int,int))
+    referenced by main.obj in 'entry'
+[exit code: 1]</pre>
+
+<p>重複1件と未定義2件が、1回の実行ですべて報告されました。<code>add</code>は1件にまとまり、参照元の関数が2つ示されています。</p>
+
+<p>テストは累計91件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<pre data-log="ch13#link-exe">
+&gt; link /nologo main.obj one.obj two.obj /ENTRY:entry /SUBSYSTEM:CONSOLE
+two.obj : error LNK2005: "int offset" (?offset@@3HA) already defined in one.obj
+main.obj : error LNK2019: unresolved external symbol "int __cdecl add(int,int)" (?add@@YAHHH@Z) referenced in function "int __cdecl twice(int)" (?twice@@YAHH@Z)
+main.obj : error LNK2019: unresolved external symbol "int __cdecl multiply(int,int)" (?multiply@@YAHHH@Z) referenced in function entry
+main.exe : fatal error LNK1120: 2 unresolved externals
+[exit code: 1120]</pre>
+
+<p><code>link.exe</code>は、<code>add</code>の参照元のうち<code>twice</code>だけを示しました。ほかの場所からも使われていることは、この出力からは分かりません。</p>
+
+<pre data-log="ch13#lld">
+&gt; &amp; "${env:VCINSTALLDIR}Tools\Llvm\x64\bin\lld-link.exe" main.obj one.obj two.obj /entry:entry /subsystem:console
+lld-link: error: duplicate symbol: int offset
+&gt;&gt;&gt; defined at one.obj
+&gt;&gt;&gt; defined at two.obj
+[exit code: 1]</pre>
+
+<p>LLD（<code>lld-link</code>）は、重複があると未定義を報告する前に止まりました。重複を直すと、次に未定義が出てくることになります。</p>
+
+<p>3つのリンカーで見せ方が違うのは、これらが仕様ではなく設計だからです。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>未定義は、すべての定義を集めた後でなければ判断できない</li>
+<li>重複は、登録するときに分かる</li>
+<li>再配置の位置から、直前にある関数のシンボルを探すと、参照元が分かる</li>
+<li>段階の中では誤りを集め、段階の終わりで止まる</li>
+</ul>
+
+<ol>
+<li>ヘッダーに<code>int offset = 1;</code>と書き、2つのソースから読み込むと、どのエラーになりますか。どう直せばよいですか。</li>
+<li><code>int add(int, int)</code>と宣言し、<code>int add(int, long)</code>を定義しました。LNK2019が出たとき、メッセージのどこに注目すれば気付けますか。</li>
+<li><code>extern "C"</code>の関数の中から未定義のシンボルを使った場合、修飾名と復元名はどう表示されますか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch13">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2019">Linker Tools Error LNK2019</a>、<a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2001">LNK2001</a>、<a href="https://learn.microsoft.com/en-us/cpp/error-messages/tool-errors/linker-tools-error-lnk2005">LNK2005</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-undecoratesymbolname">UnDecorateSymbolName</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch12.html">← 第12章 シンボル解決</a> ／ <a href="index.html">目次</a> ／ <a href="ch14.html">第14章 書いていない関数が呼ばれる →</a></footer>
+</body>
+</html>

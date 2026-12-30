@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第2章 開発環境とプロジェクトの土台 - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch01.html">← 第1章</a> ／ <a href="index.html">目次</a> ／ <a href="ch03.html">第3章 →</a></nav>
+<p class="part">第1部 準備</p>
+<h1>第2章 開発環境とプロジェクトの土台</h1>
+
+<p>リンカーは、1バイト間違えるだけで動かないファイルを作ります。しかも、間違いの多くは「なぜか起動しない」という形で現れ、原因の場所を教えてくれません。だからこそ、小さな部品を1つずつ確かめる仕組みを最初に作ります。</p>
+<p>この章では、minilinkのソリューションを作り、GoogleTestとGoogle Benchmarkを動かします。題材には、後の章で実際に使う小さな関数を選びます。</p>
+
+<h2>1. この章で解決する問題</h2>
+<p>リンカーは、セクションを決まった間隔の境界にそろえて配置します。その計算をする関数<code>align_up</code>を用意しましょう。まず、中身のない仮の実装を書きます。</p>
+<p class="file">samples/ch02/align_stub.cpp（この段階の src/minilink_core/align.cpp）</p>
+<pre data-src="samples/ch02/align_stub.cpp">
+#include "minilink_core/align.h"
+
+namespace minilink {
+
+std::uint64_t align_up(std::uint64_t value, std::uint64_t /*alignment*/) {
+    return value;  // まだ何もしない
+}
+
+}  // namespace minilink</pre>
+<p>これに対するテストを実行すると、4件のうち2件が失敗します。</p>
+<pre data-log="ch02#stub-run">
+&gt; .\stub.exe --gtest_brief=1
+tests\align_test.cpp(14): error: Expected equality of these values:
+  align_up(0x18, 16)
+    Which is: 24
+  0x20u
+    Which is: 32
+
+tests\align_test.cpp(15): error: Expected equality of these values:
+  align_up(0x1001, 0x1000)
+    Which is: 4097
+  0x2000u
+    Which is: 8192
+
+[  FAILED  ] AlignUp.RoundsUpToNextMultiple (0 ms)
+tests\align_test.cpp(23): error: Expected equality of these values:
+  align_up(0x1'4000'1234, 0x1000)
+    Which is: 5368713780
+  0x1'4000'2000u
+    Which is: 5368717312
+
+[  FAILED  ] AlignUp.HandlesValuesAbove32Bits (0 ms)
+[==========] 4 tests from 1 test suite ran. (0 ms total)
+[  PASSED  ] 2 tests.
+[exit code: 1]</pre>
+<p>期待した失敗です。テストが「失敗できる」ことを先に確かめておくと、後で通ったときに、本当に確認できていると分かります。この章では、このテストを動かす環境を作り、通すところまで進めます。</p>
+
+<h2>2. 仕組み</h2>
+<h3>切り上げの計算</h3>
+<p><code>align_up(0x18, 16)</code>を手で計算します。16進数の<code>0x18</code>は10進数の24です。24以上で最小の16の倍数は32、つまり<code>0x20</code>です。</p>
+<p>そろえる間隔（アラインメント、alignment）が2のべき乗なら、割り算を使わずに計算できます。16の倍数は、2進数の下位4ビットがすべて0だからです。</p>
+<figure>
+<svg viewBox="0 0 700 170" role="img" aria-label="0x18に15を足して0x27にし、下位4ビットを0にして0x20を得る計算">
+  <g class="mono"><text class="mono" x="30" y="35">0x18</text><text class="mono" x="150" y="35">0001 1000</text>
+  <text class="mono" x="30" y="75">0x27</text><text class="mono" x="150" y="75">0010 0111</text>
+  <text class="mono" x="30" y="115">0x20</text><text class="mono" x="150" y="115">0010 0000</text></g>
+  <rect class="hot" x="186" y="15" width="42" height="112" rx="4"/>
+  <text x="290" y="35">元の値</text>
+  <text x="290" y="75">15（＝16−1）を足す。端数があれば、次の16の倍数以上になる</text>
+  <text x="290" y="115">下位4ビットを0にする。余分に足した分が消える</text>
+  <text class="sub" x="207" y="148" text-anchor="middle">下位4ビット</text>
+</svg>
+<figcaption>図2-1　<code>align_up(0x18, 16)</code>の計算</figcaption>
+</figure>
+<p>元の値が<code>0x20</code>なら、<code>0x20 + 0x0F = 0x2F</code>、下位4ビットを消して<code>0x20</code>。すでにそろっている値は変わりません。</p>
+
+<h3>プロジェクトの分け方</h3>
+<div class="table"><table>
+<tr><th>プロジェクト</th><th>種類</th><th>役割</th></tr>
+<tr><td><code>minilink_core</code></td><td>静的ライブラリ</td><td>リンカーの処理の本体</td></tr>
+<tr><td><code>minilink</code></td><td>EXE</td><td>引数の受け渡しと終了コードだけ</td></tr>
+<tr><td><code>minilink_tests</code></td><td>EXE</td><td>GoogleTestによるテスト</td></tr>
+<tr><td><code>minilink_benchmarks</code></td><td>EXE</td><td>Google Benchmarkによる計測</td></tr>
+</table></div>
+<p>処理をEXEの中に直接書くと、テストから呼べません。本体を静的ライブラリに分ければ、3つのEXEが同じコードを使えます。</p>
+
+<h3>CRTの種類をそろえる</h3>
+<p>MSVCでは、CRTのリンク方法をコンパイル時に選びます。</p>
+<div class="table"><table>
+<tr><th>オプション</th><th>CRTの場所</th><th>対応するvcpkgのトリプレット</th></tr>
+<tr><td><code>/MT</code>（Debugは<code>/MTd</code>）</td><td>EXEの中に含める</td><td><code>x64-windows-static</code></td></tr>
+<tr><td><code>/MD</code>（Debugは<code>/MDd</code>）</td><td>別のDLLを使う</td><td><code>x64-windows</code></td></tr>
+</table></div>
+<p>トリプレット（triplet）は、vcpkgがライブラリをどの設定でビルドするかを表す名前です。プロジェクトとそろえないと、どうなるでしょうか。テストを<code>/MD</code>でコンパイルし、<code>/MT</code>用のGoogleTestとリンクします。</p>
+<pre data-log="ch02#crt-mismatch">
+&gt; (link /nologo /subsystem:console /out:mixed.exe main.obj align_test.obj align.obj $gtest) | Select-String "LNK2038" | Select-Object -First 2
+gtest.lib(gtest-all.cc.obj) : error LNK2038: mismatch detected for 'RuntimeLibrary': value 'MT_StaticRelease' doesn't match value 'MD_DynamicRelease' in main.obj
+libcpmt.lib(locale0.obj) : error LNK2038: mismatch detected for 'RuntimeLibrary': value 'MT_StaticRelease' doesn't match value 'MD_DynamicRelease' in main.obj
+[exit code: 1169]</pre>
+<p>LNK2038は、「1つのプログラムに混ぜてはいけない設定が混ざっている」という報告です。オブジェクトに埋め込まれた設定の記録を、リンカーが見比べています。この仕組みは第30章で実装します。</p>
+<p>本書のプロジェクトは<code>/MT</code>にします。テストの実行ファイルにGoogleTestもCRTも含まれるので、終盤でminilinkにリンクさせる、手応えのある題材になります。</p>
+
+<h2>3. 実装</h2>
+<h3>依存ライブラリ</h3>
+<p class="file">vcpkg.json</p>
+<pre data-src="vcpkg.json">
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "learning-linker",
+  "version": "0.1.0",
+  "dependencies": [
+    "benchmark",
+    "gtest"
+  ],
+  "builtin-baseline": "d4482280f57e6bd76281d62d2ae5ead9f0597e7b"
+}</pre>
+<p>これがvcpkgのマニフェスト（manifest）です。使うライブラリの名前と、版の基準になる<code>builtin-baseline</code>を書きます。基準を固定すると、いつビルドしても同じ版が選ばれます。</p>
+
+<h3>共通の設定</h3>
+<p>MSBuildは、<code>Directory.Build.props</code>と<code>Directory.Build.targets</code>という名前のファイルを、上位のフォルダーから自動的に読み込みます。4つのプロジェクトに同じ設定を書かずに済みます。</p>
+<p class="file">Directory.Build.props</p>
+<pre data-src="Directory.Build.props">
+&lt;Project&gt;
+  &lt;!-- ツールセットの固定。本文の出力例を再現できるようにするため --&gt;
+  &lt;PropertyGroup&gt;
+    &lt;PlatformToolset&gt;v145&lt;/PlatformToolset&gt;
+    &lt;VCToolsVersion&gt;14.52.37025&lt;/VCToolsVersion&gt;
+    &lt;WindowsTargetPlatformVersion&gt;10.0.26100.0&lt;/WindowsTargetPlatformVersion&gt;
+  &lt;/PropertyGroup&gt;
+
+  &lt;!-- 構成と出力先 --&gt;
+  &lt;PropertyGroup&gt;
+    &lt;UseDebugLibraries&gt;false&lt;/UseDebugLibraries&gt;
+    &lt;UseDebugLibraries Condition="'$(Configuration)' == 'Debug'"&gt;true&lt;/UseDebugLibraries&gt;
+    &lt;WholeProgramOptimization&gt;false&lt;/WholeProgramOptimization&gt;
+    &lt;OutDir&gt;$(MSBuildThisFileDirectory)build\$(Configuration)\&lt;/OutDir&gt;
+    &lt;IntDir&gt;$(MSBuildThisFileDirectory)build\obj\$(MSBuildProjectName)\$(Configuration)\&lt;/IntDir&gt;
+  &lt;/PropertyGroup&gt;
+
+  &lt;!-- vcpkg。使うプロジェクトだけが VcpkgEnabled を true にする --&gt;
+  &lt;PropertyGroup&gt;
+    &lt;VCPkgLocalAppDataDisabled&gt;true&lt;/VCPkgLocalAppDataDisabled&gt;
+    &lt;VcpkgRoot&gt;$(VCPKG_ROOT)&lt;/VcpkgRoot&gt;
+    &lt;VcpkgRoot Condition="'$(VcpkgRoot)' == ''"&gt;$(VsInstallRoot)\VC\vcpkg&lt;/VcpkgRoot&gt;
+    &lt;VcpkgEnabled Condition="'$(VcpkgEnabled)' == ''"&gt;false&lt;/VcpkgEnabled&gt;
+    &lt;VcpkgEnableManifest&gt;true&lt;/VcpkgEnableManifest&gt;
+    &lt;VcpkgTriplet&gt;x64-windows-static&lt;/VcpkgTriplet&gt;
+    &lt;VcpkgUseStatic&gt;true&lt;/VcpkgUseStatic&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.props" /&gt;
+&lt;/Project&gt;</pre>
+<p><code>WholeProgramOptimization</code>を無効にするのは、<code>/GL</code>でコンパイルしたオブジェクトをminilinkが扱わないからです。将来の自分の入力を、今から用意しています。</p>
+<p>vcpkgは既定で無効とし、テストとベンチマークだけが有効にします。minilink本体が、うっかり外部のライブラリに依存しないためです。</p>
+<p class="file">Directory.Build.targets</p>
+<pre data-src="Directory.Build.targets">
+&lt;Project&gt;
+  &lt;!-- コンパイル設定。Visual Studioの既定値より後に読まれるので、この値が使われる --&gt;
+  &lt;ItemDefinitionGroup&gt;
+    &lt;ClCompile&gt;
+      &lt;LanguageStandard&gt;stdcpp23&lt;/LanguageStandard&gt;
+      &lt;WarningLevel&gt;Level4&lt;/WarningLevel&gt;
+      &lt;TreatWarningAsError&gt;true&lt;/TreatWarningAsError&gt;
+      &lt;ConformanceMode&gt;true&lt;/ConformanceMode&gt;
+      &lt;PreprocessorDefinitions Condition="'$(Configuration)' == 'Release'"&gt;NDEBUG;%(PreprocessorDefinitions)&lt;/PreprocessorDefinitions&gt;
+      &lt;AdditionalOptions&gt;/utf-8 %(AdditionalOptions)&lt;/AdditionalOptions&gt;
+      &lt;AdditionalIncludeDirectories&gt;$(MSBuildThisFileDirectory)src;%(AdditionalIncludeDirectories)&lt;/AdditionalIncludeDirectories&gt;
+      &lt;MultiProcessorCompilation&gt;true&lt;/MultiProcessorCompilation&gt;
+      &lt;RuntimeLibrary&gt;MultiThreaded&lt;/RuntimeLibrary&gt;
+      &lt;RuntimeLibrary Condition="'$(Configuration)' == 'Debug'"&gt;MultiThreadedDebug&lt;/RuntimeLibrary&gt;
+    &lt;/ClCompile&gt;
+    &lt;Link&gt;
+      &lt;SubSystem&gt;Console&lt;/SubSystem&gt;
+    &lt;/Link&gt;
+  &lt;/ItemDefinitionGroup&gt;
+
+  &lt;Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" /&gt;
+&lt;/Project&gt;</pre>
+<p>2つに分かれているのは、読み込まれる時期が違うためです。<code>.props</code>はプロジェクトの内容より前、<code>.targets</code>は後に読まれます。ツールセットの選択は最初に決める必要があり、コンパイル設定はVisual Studioの既定値より後に書く必要があります。</p>
+<p>Releaseでは<code>NDEBUG</code>を定義し、<code>assert</code>を無効にします。警告は<code>/W4</code>で、1件でもあればエラーにします。<code>/utf-8</code>は、ソースコードと文字列をUTF-8として扱う指定です。</p>
+
+<h3>ソリューションとプロジェクト</h3>
+<p class="file">LearningLinker.slnx</p>
+<pre data-src="LearningLinker.slnx">
+&lt;Solution&gt;
+  &lt;Configurations&gt;
+    &lt;BuildType Name="Debug" /&gt;
+    &lt;BuildType Name="Release" /&gt;
+    &lt;Platform Name="x64" /&gt;
+  &lt;/Configurations&gt;
+  &lt;Project Path="src/minilink_core/minilink_core.vcxproj" Id="7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001" /&gt;
+  &lt;Project Path="src/minilink/minilink.vcxproj" Id="7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0002" /&gt;
+  &lt;Project Path="tests/minilink_tests.vcxproj" Id="7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0003" /&gt;
+  &lt;Project Path="benchmarks/minilink_benchmarks.vcxproj" Id="7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0004" /&gt;
+&lt;/Solution&gt;</pre>
+<p>共通の設定を外へ出したので、プロジェクトファイルに残るのは、種類とファイルの一覧、参照だけです。</p>
+<p class="file">src/minilink_core/minilink_core.vcxproj</p>
+<pre data-src="src/minilink_core/minilink_core.vcxproj">
+&lt;?xml version="1.0" encoding="utf-8"?&gt;
+&lt;Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003"&gt;
+  &lt;ItemGroup Label="ProjectConfigurations"&gt;
+    &lt;ProjectConfiguration Include="Debug|x64"&gt;
+      &lt;Configuration&gt;Debug&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+    &lt;ProjectConfiguration Include="Release|x64"&gt;
+      &lt;Configuration&gt;Release&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+  &lt;/ItemGroup&gt;
+  &lt;PropertyGroup Label="Globals"&gt;
+    &lt;ProjectGuid&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001}&lt;/ProjectGuid&gt;
+    &lt;ConfigurationType&gt;StaticLibrary&lt;/ConfigurationType&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+  &lt;ItemGroup&gt;
+    &lt;ClInclude Include="align.h" /&gt;
+    &lt;ClCompile Include="align.cpp" /&gt;
+  &lt;/ItemGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+&lt;/Project&gt;</pre>
+<p class="file">src/minilink/minilink.vcxproj</p>
+<pre data-src="src/minilink/minilink.vcxproj">
+&lt;?xml version="1.0" encoding="utf-8"?&gt;
+&lt;Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003"&gt;
+  &lt;ItemGroup Label="ProjectConfigurations"&gt;
+    &lt;ProjectConfiguration Include="Debug|x64"&gt;
+      &lt;Configuration&gt;Debug&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+    &lt;ProjectConfiguration Include="Release|x64"&gt;
+      &lt;Configuration&gt;Release&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+  &lt;/ItemGroup&gt;
+  &lt;PropertyGroup Label="Globals"&gt;
+    &lt;ProjectGuid&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0002}&lt;/ProjectGuid&gt;
+    &lt;ConfigurationType&gt;Application&lt;/ConfigurationType&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+  &lt;ItemGroup&gt;
+    &lt;ClCompile Include="main.cpp" /&gt;
+  &lt;/ItemGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;ProjectReference Include="..\minilink_core\minilink_core.vcxproj"&gt;
+      &lt;Project&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001}&lt;/Project&gt;
+    &lt;/ProjectReference&gt;
+  &lt;/ItemGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+&lt;/Project&gt;</pre>
+<p>テストは<code>VcpkgEnabled</code>を<code>true</code>にします。</p>
+<p class="file">tests/minilink_tests.vcxproj</p>
+<pre data-src="tests/minilink_tests.vcxproj">
+&lt;?xml version="1.0" encoding="utf-8"?&gt;
+&lt;Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003"&gt;
+  &lt;ItemGroup Label="ProjectConfigurations"&gt;
+    &lt;ProjectConfiguration Include="Debug|x64"&gt;
+      &lt;Configuration&gt;Debug&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+    &lt;ProjectConfiguration Include="Release|x64"&gt;
+      &lt;Configuration&gt;Release&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+  &lt;/ItemGroup&gt;
+  &lt;PropertyGroup Label="Globals"&gt;
+    &lt;ProjectGuid&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0003}&lt;/ProjectGuid&gt;
+    &lt;ConfigurationType&gt;Application&lt;/ConfigurationType&gt;
+    &lt;VcpkgEnabled&gt;true&lt;/VcpkgEnabled&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+  &lt;ItemGroup&gt;
+    &lt;ClCompile Include="main.cpp" /&gt;
+    &lt;ClCompile Include="align_test.cpp" /&gt;
+  &lt;/ItemGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;
+      &lt;Project&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001}&lt;/Project&gt;
+    &lt;/ProjectReference&gt;
+  &lt;/ItemGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+&lt;/Project&gt;</pre>
+<p>ベンチマークには、設定が2つ増えます。Google Benchmarkが使うWindowsのライブラリ<code>shlwapi.lib</code>と、<code>BENCHMARK_STATIC_DEFINE</code>です。</p>
+<p class="file">benchmarks/minilink_benchmarks.vcxproj</p>
+<pre data-src="benchmarks/minilink_benchmarks.vcxproj">
+&lt;?xml version="1.0" encoding="utf-8"?&gt;
+&lt;Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003"&gt;
+  &lt;ItemGroup Label="ProjectConfigurations"&gt;
+    &lt;ProjectConfiguration Include="Debug|x64"&gt;
+      &lt;Configuration&gt;Debug&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+    &lt;ProjectConfiguration Include="Release|x64"&gt;
+      &lt;Configuration&gt;Release&lt;/Configuration&gt;
+      &lt;Platform&gt;x64&lt;/Platform&gt;
+    &lt;/ProjectConfiguration&gt;
+  &lt;/ItemGroup&gt;
+  &lt;PropertyGroup Label="Globals"&gt;
+    &lt;ProjectGuid&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0004}&lt;/ProjectGuid&gt;
+    &lt;ConfigurationType&gt;Application&lt;/ConfigurationType&gt;
+    &lt;VcpkgEnabled&gt;true&lt;/VcpkgEnabled&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" /&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" /&gt;
+  &lt;ItemDefinitionGroup&gt;
+    &lt;ClCompile&gt;
+      &lt;PreprocessorDefinitions&gt;BENCHMARK_STATIC_DEFINE;%(PreprocessorDefinitions)&lt;/PreprocessorDefinitions&gt;
+    &lt;/ClCompile&gt;
+    &lt;Link&gt;
+      &lt;AdditionalDependencies&gt;shlwapi.lib;%(AdditionalDependencies)&lt;/AdditionalDependencies&gt;
+    &lt;/Link&gt;
+  &lt;/ItemDefinitionGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;ClCompile Include="main.cpp" /&gt;
+    &lt;ClCompile Include="align_benchmark.cpp" /&gt;
+  &lt;/ItemGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;ProjectReference Include="..\src\minilink_core\minilink_core.vcxproj"&gt;
+      &lt;Project&gt;{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001}&lt;/Project&gt;
+    &lt;/ProjectReference&gt;
+  &lt;/ItemGroup&gt;
+  &lt;Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /&gt;
+&lt;/Project&gt;</pre>
+<p>この定義がないと、リンクは次のように失敗します。</p>
+<pre data-log="ch02#dllimport-link">
+&gt; (link /nologo /out:bench.exe align_benchmark.obj main.obj align.obj $benchmark.Split()) | Select-String "LNK2019" | Select-Object -First 1
+align_benchmark.obj : error LNK2019: unresolved external symbol "__declspec(dllimport) public: __cdecl benchmark::internal::FunctionBenchmark::FunctionBenchmark(class std::basic_string&lt;char,struct std::char_traits&lt;char&gt;,class std::allocator&lt;char&gt; &gt; const &amp;,void (__cdecl*)(class benchmark::State &amp;))" (__imp_??0FunctionBenchmark@internal@benchmark@@QEAA@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@P6AXAEAVState@2@@Z@Z) referenced in function "class std::unique_ptr&lt;class benchmark::internal::FunctionBenchmark,struct std::default_delete&lt;class benchmark::internal::FunctionBenchmark&gt; &gt; __cdecl benchmark::internal::make_unique&lt;class benchmark::internal::FunctionBenchmark,char const (&amp;)[28],void (__cdecl*)(class benchmark::State &amp;)&gt;(char const (&amp;)[28],void (__cdecl*&amp;&amp;)(class benchmark::State &amp;))" (??$make_unique@VFunctionBenchmark@internal@benchmark@@AEAY0BM@$$CBDP6AXAEAVState@3@@Z@internal@benchmark@@YA?AV?$unique_ptr@VFunctionBenchmark@internal@benchmark@@U?$default_delete@VFunctionBenchmark@internal@benchmark@@@std@@@std@@AEAY0BM@$$CBD$$QEAP6AXAEAVState@1@@Z@Z)
+[exit code: 1120]</pre>
+<p>長いメッセージですが、見るところは<code>__declspec(dllimport)</code>と、シンボル名の先頭の<code>__imp_</code>です。ヘッダーが「この関数はDLLにある」と宣言したため、コンパイラーはDLL用の名前を参照しました。渡したのは静的ライブラリなので、その名前はありません。<code>__imp_</code>の正体は第21章で調べます。</p>
+
+<h3>align_up</h3>
+<p class="file">src/minilink_core/align.h</p>
+<pre data-src="src/minilink_core/align.h">
+#pragma once
+
+#include &lt;cstdint&gt;
+
+namespace minilink {
+
+// value 以上で最小の、alignment の倍数を返す。
+// 前提：alignment は2のべき乗で、結果は64ビットに収まる。
+std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment);
+
+}  // namespace minilink</pre>
+<p class="file">src/minilink_core/align.cpp</p>
+<pre data-src="src/minilink_core/align.cpp">
+#include "minilink_core/align.h"
+
+#include &lt;bit&gt;
+#include &lt;cassert&gt;
+
+namespace minilink {
+
+std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment) {
+    assert(std::has_single_bit(alignment));
+    const std::uint64_t mask = alignment - 1;
+    return (value + mask) &amp; ~mask;
+}
+
+}  // namespace minilink</pre>
+<p><code>std::has_single_bit</code>は、値が2のべき乗かどうかを調べるC++20の関数です。<code>assert</code>で確かめるのは、呼び出す側のコードの誤りだけです。ファイルから読んだ値は信頼できないので、この関数に渡す前に検査します。その検査は第9章で書きます。</p>
+<p>minilinkのEXEは、まだメッセージを表示するだけです。</p>
+<p class="file">src/minilink/main.cpp</p>
+<pre data-src="src/minilink/main.cpp">
+#include &lt;print&gt;
+
+int main() {
+    std::println("minilink: nothing to link yet");
+}</pre>
+<p><code>std::println</code>はC++23の機能で、書式を指定した文字列を改行付きで出力します。</p>
+
+<h3>ビルド用のスクリプトと整形の設定</h3>
+<p class="file">tools/build.ps1</p>
+<pre data-src="tools/build.ps1">
+#requires -Version 7
+# ソリューションをビルドし、テストを実行する。
+# 使い方:  .\tools\build.ps1 [-Configuration Debug|Release] [-NoTest]
+param([ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug', [switch]$NoTest)
+
+$root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\DevEnv.ps1"
+
+msbuild "$root\LearningLinker.slnx" -nologo -m -v:minimal "-p:Configuration=$Configuration;Platform=x64"
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($NoTest) { exit 0 }
+
+&amp; "$root\build\$Configuration\minilink_tests.exe" --gtest_brief=1
+exit $LASTEXITCODE</pre>
+<p class="file">.clang-format</p>
+<pre data-src=".clang-format">
+BasedOnStyle: Google
+IndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 100
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: Inline</pre>
+
+<h2>4. 単体テスト</h2>
+<p class="file">tests/main.cpp</p>
+<pre data-src="tests/main.cpp">
+#include &lt;gtest/gtest.h&gt;
+
+int main(int argc, char** argv) {
+    testing::InitGoogleTest(&amp;argc, argv);
+    return RUN_ALL_TESTS();
+}</pre>
+<p class="file">tests/align_test.cpp</p>
+<pre data-src="tests/align_test.cpp">
+#include "minilink_core/align.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+namespace minilink {
+namespace {
+
+TEST(AlignUp, KeepsAlignedValues) {
+    EXPECT_EQ(align_up(0, 16), 0u);
+    EXPECT_EQ(align_up(0x1000, 0x1000), 0x1000u);
+}
+
+TEST(AlignUp, RoundsUpToNextMultiple) {
+    EXPECT_EQ(align_up(0x18, 16), 0x20u);
+    EXPECT_EQ(align_up(0x1001, 0x1000), 0x2000u);
+}
+
+TEST(AlignUp, AcceptsAlignmentOfOne) {
+    EXPECT_EQ(align_up(7, 1), 7u);
+}
+
+TEST(AlignUp, HandlesValuesAbove32Bits) {
+    EXPECT_EQ(align_up(0x1'4000'1234, 0x1000), 0x1'4000'2000u);
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+<p>そろっている値、端数のある値、間隔が1の場合、32ビットを超える値を確かめます。最後の1件は、EXEの標準的な配置先<code>0x140000000</code>が32ビットに収まらないことを意識したものです。</p>
+
+<h3>ベンチマーク</h3>
+<p>速さを測るのは第8部ですが、道具の癖はここで見ておきます。</p>
+<p class="file">benchmarks/main.cpp</p>
+<pre data-src="benchmarks/main.cpp">
+#include &lt;benchmark/benchmark.h&gt;
+
+BENCHMARK_MAIN();</pre>
+<p class="file">benchmarks/align_benchmark.cpp</p>
+<pre data-src="benchmarks/align_benchmark.cpp">
+#include &lt;benchmark/benchmark.h&gt;
+
+#include &lt;cstdint&gt;
+
+#include "minilink_core/align.h"
+
+namespace {
+
+// 悪い例：結果を誰も使わないので、計算そのものが消される可能性がある。
+void BM_InlineAlign_ResultUnused(benchmark::State&amp; state) {
+    std::uint64_t value = 0x18;
+    for (auto _ : state) {
+        std::uint64_t result = (value + 15) &amp; ~std::uint64_t{15};
+        (void)result;
+    }
+}
+BENCHMARK(BM_InlineAlign_ResultUnused);
+
+// 入力を「変わったかもしれない」、結果を「使われた」とコンパイラーに思わせる。
+void BM_InlineAlign(benchmark::State&amp; state) {
+    std::uint64_t value = 0x18;
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(value);
+        std::uint64_t result = (value + 15) &amp; ~std::uint64_t{15};
+        benchmark::DoNotOptimize(result);
+    }
+}
+BENCHMARK(BM_InlineAlign);
+
+// 別の翻訳単位にある関数の呼び出しも含めて測る。
+void BM_AlignUp(benchmark::State&amp; state) {
+    std::uint64_t value = 0x18;
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(value);
+        std::uint64_t result = minilink::align_up(value, 16);
+        benchmark::DoNotOptimize(result);
+    }
+}
+BENCHMARK(BM_AlignUp);
+
+}  // namespace</pre>
+<p>1つ目と2つ目は同じ計算です。違いは<code>benchmark::DoNotOptimize</code>の有無だけです。</p>
+
+<h2>5. 動作確認</h2>
+<p>ビルドとテストは、次のコマンドで実行します。初回は、vcpkgがライブラリを用意するため時間がかかります。</p>
+<pre>.\tools\build.ps1</pre>
+<p>仮実装を本実装に替えると、4件すべてが通ります。</p>
+<pre data-log="ch02#test-debug">
+&gt; &amp; "$root\build\Debug\minilink_tests.exe"
+[==========] Running 4 tests from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 4 tests from AlignUp
+[ RUN      ] AlignUp.KeepsAlignedValues
+[       OK ] AlignUp.KeepsAlignedValues (0 ms)
+[ RUN      ] AlignUp.RoundsUpToNextMultiple
+[       OK ] AlignUp.RoundsUpToNextMultiple (0 ms)
+[ RUN      ] AlignUp.AcceptsAlignmentOfOne
+[       OK ] AlignUp.AcceptsAlignmentOfOne (0 ms)
+[ RUN      ] AlignUp.HandlesValuesAbove32Bits
+[       OK ] AlignUp.HandlesValuesAbove32Bits (0 ms)
+[----------] 4 tests from AlignUp (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 4 tests from 1 test suite ran. (0 ms total)
+[  PASSED  ] 4 tests.
+[exit code: 0]</pre>
+<p>ベンチマークはReleaseビルドで実行します。Debugビルドは最適化されないので、数値に意味がありません。</p>
+<pre data-log="ch02#benchmark">
+&gt; &amp; "$root\build\Release\minilink_benchmarks.exe" --benchmark_repetitions=5 --benchmark_report_aggregates_only
+2026-12-30T13:31:09+09:00
+Running build\Release\minilink_benchmarks.exe
+Run on (24 X 3187 MHz CPU s)
+CPU Caches:
+  L1 Data 48 KiB (x12)
+  L1 Instruction 32 KiB (x12)
+  L2 Unified 1280 KiB (x12)
+  L3 Unified 30720 KiB (x1)
+-----------------------------------------------------------------------------
+Benchmark                                   Time             CPU   Iterations
+-----------------------------------------------------------------------------
+BM_InlineAlign_ResultUnused_mean        0.000 ns        0.000 ns            5
+BM_InlineAlign_ResultUnused_median      0.000 ns        0.000 ns            5
+BM_InlineAlign_ResultUnused_stddev      0.000 ns        0.000 ns            5
+BM_InlineAlign_ResultUnused_cv           0.10 %          0.00 %             5
+BM_InlineAlign_mean                      1.00 ns        0.996 ns            5
+BM_InlineAlign_median                    1.00 ns         1.00 ns            5
+BM_InlineAlign_stddev                   0.006 ns        0.011 ns            5
+BM_InlineAlign_cv                        0.59 %          1.15 %             5
+BM_AlignUp_mean                          1.21 ns         1.19 ns            5
+BM_AlignUp_median                        1.21 ns         1.20 ns            5
+BM_AlignUp_stddev                       0.018 ns        0.036 ns            5
+BM_AlignUp_cv                            1.49 %          3.04 %             5
+[exit code: 0]</pre>
+<div class="note"><b>計測の条件</b>　Core i9-12900K、メモリー128GB、Windows 11、MSVC 14.52.37025、Release（<code>/O2 /MT</code>）。5回繰り返した集計です。ファイルを読まないので、ストレージとファイルキャッシュは影響しません。</div>
+<p>読み方は次のとおりです。</p>
+<ul>
+<li><code>median</code>は中央値、<code>cv</code>は平均に対するばらつきの割合です。<code>cv</code>が大きいときは、差を比べる前に計測環境を疑います。</li>
+<li><code>ResultUnused</code>は、結果を誰も使いません。逆アセンブルすると、計算だけでなくループそのものが消えていました。0.000ナノ秒は速いのではなく、<b>何も測っていない</b>という意味です。</li>
+<li><code>DoNotOptimize</code>は、値が使われたとコンパイラーに思わせて、計算を残します。その代わり、値をメモリーに置く手間なども時間に含まれます。1ナノ秒前後の数値を、切り上げの計算だけの時間とは読めません。</li>
+</ul>
+<p>全体の確認は<code>.\tools\verify.ps1 -Chapter 2</code>で再現できます。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+<p>LLDも、本体をライブラリとして作り、コマンドの部分を薄くしています。テストの方法は異なり、小さな入力ファイルとコマンド列、期待する出力を1つのテキストに書く形式が中心です。リンカーを外側から見るテストで、minilinkでは<code>samples/</code>と<code>tools/verify.ps1</code>の組み合わせがそれに近い役割を持ちます。</p>
+<p><code>link.exe</code>のソースコードは公開されていないので、内部のテスト方法は確認できません。</p>
+
+<h2>7. まとめと練習問題</h2>
+<ul>
+<li>処理の本体は静的ライブラリに置き、EXE、テスト、ベンチマークから使う</li>
+<li>CRTの種類は、プロジェクトとライブラリでそろえる。違えばLNK2038になる</li>
+<li>テストは、先に失敗することを確かめる</li>
+<li>ベンチマークでは、測りたい計算が消えていないかを確かめる</li>
+</ul>
+<ol>
+<li><code>align_up(0x2345, 0x200)</code>を手で計算し、テストに加えて確かめてください。</li>
+<li><code>align_up(0xFFFFFFFFFFFFFFF8, 16)</code>は何を返しますか。リンカーがこの結果を信じて配置すると、何が起きるでしょうか。</li>
+<li><code>Directory.Build.targets</code>の<code>MultiThreaded</code>を<code>MultiThreadedDLL</code>に変えてReleaseをビルドし、LNK2038のメッセージから、どのオブジェクトとどのライブラリが食い違っているかを読み取ってください。</li>
+</ol>
+<p>解答は<a href="appG.html#ch02">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library">/MD, /MT, /LD (Use runtime library)</a>（Microsoft）</li>
+<li><a href="https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory">Customize the build by folder</a>（Microsoft）：<code>Directory.Build.props</code>と<code>Directory.Build.targets</code></li>
+<li><a href="https://learn.microsoft.com/en-us/vcpkg/users/platforms/windows">Windows with MSVC</a>（vcpkg）</li>
+<li><a href="https://google.github.io/googletest/primer.html">GoogleTest Primer</a>（GoogleTest）</li>
+<li><a href="https://google.github.io/benchmark/user_guide.html">User Guide</a>（Google Benchmark）：「Preventing Optimization」</li>
+<li><a href="https://llvm.org/docs/TestingGuide.html">LLVM Testing Infrastructure Guide</a>（LLVM）</li>
+</ul>
+<footer><a href="ch01.html">← 第1章</a> ／ <a href="index.html">目次</a> ／ <a href="ch03.html">第3章 エラー報告とコマンドライン →</a></footer>
+</body>
+</html>

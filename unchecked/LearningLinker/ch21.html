@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第21章 DLLの関数は .lib のどこにあるのか - リンカー自作入門</title>
+<style data-src="book/style.css">
+:root {
+  --bg: #fdfdfb; --fg: #22262b; --muted: #5d6670; --line: #d5d9dd; --soft: #f2f4f4;
+  --accent: #0b6674; --warn: #a34a16; --good: #39702b;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191c; --fg: #e2e5e7; --muted: #9aa4ad; --line: #3a4148; --soft: #1f2428;
+    --accent: #67c3d0; --warn: #eda06d; --good: #94cc83;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 2.5rem 1.25rem 5rem; max-width: 50rem;
+  background: var(--bg); color: var(--fg);
+  font: 1rem/1.9 "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, h3 { line-height: 1.45; text-wrap: balance; }
+h1 { font-size: 1.9rem; margin: .2rem 0 1.5rem; }
+h2 { font-size: 1.35rem; margin: 3.2rem 0 1rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 2rem 0 .6rem; }
+a { color: var(--accent); }
+nav, .part, footer { color: var(--muted); font-size: .9rem; }
+footer { margin-top: 4rem; }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+code { font-size: .93em; padding: .08em .3em; background: var(--soft); border-radius: 3px; overflow-wrap: anywhere; }
+pre {
+  margin: 1rem 0; padding: .9rem 1rem; overflow-x: auto; tab-size: 4;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 5px;
+  font-size: .85rem; line-height: 1.55;
+}
+.file { margin: 1.5rem 0 -.7rem; font-size: .85rem; color: var(--muted); }
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; line-height: 1.65; }
+th, td { padding: .5rem .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+figure { margin: 1.8rem 0; overflow-x: auto; }
+figcaption { color: var(--muted); font-size: .88rem; }
+svg { display: block; width: 100%; min-width: 34rem; height: auto; margin-bottom: .5rem; }
+svg text { fill: currentColor; font-family: inherit; font-size: 14px; }
+svg .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+svg .sub { fill: var(--muted); font-size: 12px; }
+svg .box { fill: var(--soft); stroke: var(--line); }
+svg .hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+svg .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg .tip { fill: var(--muted); }
+.note { margin: 1.4rem 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; font-size: .95rem; }
+.note > b:first-child { color: var(--accent); }
+.todo { color: var(--warn); font-weight: 600; }</style>
+</head>
+<body>
+<nav><a href="ch20.html">← 第20章</a> ／ <a href="index.html">目次</a> ／ <a href="ch22.html">第22章 →</a></nav>
+<p class="part">第5部 ライブラリとDLLの利用</p>
+<h1>第21章 DLLの関数は <code>.lib</code> のどこにあるのか</h1>
+
+<p>いよいよDLLです。Windowsのプログラムは、画面に文字を出すのも、終了するのも、DLLの関数を呼んで行います。この章では、<code>kernel32.lib</code>のような<b>インポートライブラリ（import library）</b>の中身を読みます。DLLの関数を実際に呼ぶのは次章です。</p>
+
+<h2>1. この章で解決する問題</h2>
+
+<p class="file">samples/ch21/hello.cpp</p>
+<pre data-src="samples/ch21/hello.cpp">
+#include &lt;windows.h&gt;
+
+extern "C" void entry() {
+    static const char message[] = "Hello, World!\r\n";
+    DWORD written;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, sizeof(message) - 1, &amp;written, nullptr);
+    ExitProcess(42);
+}</pre>
+
+<p>初めて、WindowsのAPIを呼ぶプログラムです。<code>kernel32.lib</code>を渡してリンクします。</p>
+
+<pre data-log="ch21-before#link">
+&gt; minilink hello.obj kernel32.lib /ENTRY:entry
+minilink: error ML2004: kernel32.lib(KERNEL32.dll): this file is a short import object; pass the import library instead
+minilink: error ML2004: kernel32.lib(KERNEL32.dll): this file is a short import object; pass the import library instead
+minilink: error ML2004: kernel32.lib(KERNEL32.dll): this file is a short import object; pass the import library instead
+minilink: error ML3004: undefined symbol '__imp_GetStdHandle'
+    referenced by hello.obj in 'entry'
+minilink: error ML3004: undefined symbol '__imp_WriteFile'
+    referenced by hello.obj in 'entry'
+minilink: error ML3004: undefined symbol '__imp_ExitProcess'
+    referenced by hello.obj in 'entry'
+[exit code: 1]</pre>
+
+<p>前章の仕組みで、メンバーは見つかりました。しかし、その中身が普通のオブジェクトではありません。</p>
+
+<h2>2. 仕組み</h2>
+
+<h3><code>kernel32.lib</code>に関数は入っていない</h3>
+
+<p><code>WriteFile</code>の本体は、<code>kernel32.lib</code>ではなく<code>KERNEL32.dll</code>にあります。DLLがどこに読み込まれるかは、実行するまで分かりません。リンカーにできるのは、「<code>KERNEL32.dll</code>の<code>WriteFile</code>が必要だ」とEXEに書いておくことだけです。</p>
+
+<p><code>kernel32.lib</code>には、そのための情報が入っています。1つの関数が1つのメンバーで、<b>短縮インポート（short import）</b>という形式です。</p>
+
+<pre data-log="ch21#dumpbin" data-lines="2-10">
+  Machine      : 8664 (x64)
+  TimeDateStamp: FA0EA534
+  SizeOfData   : 00000017
+  DLL name     : KERNEL32.dll
+  Symbol name  : WriteFile
+  Type         : code
+  Name type    : name
+  Hint         : 1637
+  Name         : WriteFile</pre>
+
+<p>ヘッダーは20バイトで、その後にシンボル名とDLL名が続くだけです。関数ごとに普通のオブジェクトを用意するより、ずっと小さくなります。</p>
+
+<div class="table"><table>
+<tr><th>位置</th><th>大きさ</th><th>意味</th></tr>
+<tr><td>0</td><td>2 + 2</td><td><code>0000 FFFF</code>。短縮インポートの印（第7章）</td></tr>
+<tr><td>4</td><td>2</td><td>バージョン</td></tr>
+<tr><td>6</td><td>2</td><td>マシンの種類</td></tr>
+<tr><td>8</td><td>4</td><td>タイムスタンプ</td></tr>
+<tr><td>C</td><td>4</td><td>ヘッダーの後のデータの大きさ</td></tr>
+<tr><td>10</td><td>2</td><td>序数、またはヒント</td></tr>
+<tr><td>12</td><td>2</td><td>種類（2ビット）と、名前の種類（3ビット）</td></tr>
+</table></div>
+
+<p>上の<code>SizeOfData</code>は<code>17</code>です。<code>WriteFile</code>の9文字とNUL、<code>KERNEL32.dll</code>の12文字とNULで、10 + 13 = 23 = <code>17</code>となります。</p>
+
+<h3>名前と序数とヒント</h3>
+
+<p>DLLの関数は、<b>名前</b>か<b>序数（ordinal）</b>、つまり番号で指定します。<code>ws2_32.lib</code>には、序数で指定する関数があります。</p>
+
+<pre data-log="ch21#ordinal">
+&gt; (minilink --dump ws2_32.lib) -match "ordinal" | Select-Object -First 3
+                   import WS2_32.dll: ordinal 23 (code)
+                   import WS2_32.dll: ordinal 22 (code)
+                   import WS2_32.dll: ordinal 21 (code)
+[exit code: 0]</pre>
+
+<p><b>ヒント（hint）</b>は、名前で指定するときの手掛かりです。DLLが持つ名前の表の何番目にあるかを示します。DLLの版が変わって外れていても、ローダーが名前で探し直すので、動作は変わりません。</p>
+
+<h3><code>__imp_</code>の付く名前</h3>
+
+<p><code>hello.obj</code>が参照している名前を見ます。</p>
+
+<pre data-log="ch21#symbols">
+&gt; (minilink --dump hello.obj) -match "UNDEF|REL32 "
+   8  00000000 UNDEF    0  external  __imp_GetStdHandle
+   9  00000000 UNDEF    0  external  __imp_WriteFile
+   A  00000000 UNDEF    0  external  __imp_ExitProcess
+  0000000B  REL32           0  #8 __imp_GetStdHandle
+  00000023  REL32           0  #16 ?message@?1??entry@@9@4QBDB
+  0000002F  REL32           0  #9 __imp_WriteFile
+  0000003A  REL32           0  #A __imp_ExitProcess
+[exit code: 0]</pre>
+
+<p><code>WriteFile</code>ではなく<code>__imp_WriteFile</code>です。<code>windows.h</code>では、これらの関数が<code>__declspec(dllimport)</code>付きで宣言されています。このときコンパイラーは、関数を直接呼ぶのではなく、<b>関数の番地が入った変数</b>を経由して呼びます。その変数の名前が<code>__imp_WriteFile</code>です。</p>
+
+<pre>call qword ptr [__imp_WriteFile]</pre>
+
+<p><code>dllimport</code>を付けずに宣言した場合は、普通の<code>WriteFile</code>という名前で参照します。1つの短縮インポートは、次の2つのシンボルを定義するものとして扱います。</p>
+
+<div class="table"><table>
+<tr><th>シンボル</th><th>中身</th></tr>
+<tr><td><code>__imp_WriteFile</code></td><td>関数の番地が入る、8バイトの変数</td></tr>
+<tr><td><code>WriteFile</code></td><td>その変数を使って本物へ飛ぶ、6バイトの命令（<b>サンク</b>）</td></tr>
+</table></div>
+
+<p>種類が<code>data</code>のもの、つまり関数ではなく変数の場合は、飛び先がないので<code>__imp_</code>の付いたほうだけです。</p>
+
+<h2>3. 実装</h2>
+
+<p class="file">src/minilink_core/coff.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/coff.h">
+@@ -47,6 +47,32 @@ struct BigFileHeader {
+ static_assert(sizeof(BigFileHeader) == 56);
+ static_assert(offsetof(BigFileHeader, number_of_sections) == 44);
+ 
++// 短縮インポート。この後に、シンボル名とDLL名が続く。
++struct ImportHeader {
++    std::uint16_t sig1;  // 0
++    std::uint16_t sig2;  // 0xFFFF
++    std::uint16_t version;
++    std::uint16_t machine;
++    std::uint32_t time_date_stamp;
++    std::uint32_t size_of_data;
++    std::uint16_t ordinal_or_hint;
++    std::uint16_t flags;  // 種類（2ビット）と、名前の種類（3ビット）
++};
++static_assert(sizeof(ImportHeader) == 20);
++static_assert(offsetof(ImportHeader, size_of_data) == 12);
++
++// 短縮インポートの種類
++inline constexpr std::uint16_t kImportCode = 0;
++inline constexpr std::uint16_t kImportData = 1;
++inline constexpr std::uint16_t kImportConst = 2;
++
++// 短縮インポートの、名前の種類
++inline constexpr std::uint16_t kImportOrdinal = 0;         // 序数で探す
++inline constexpr std::uint16_t kImportName = 1;            // シンボル名と同じ
++inline constexpr std::uint16_t kImportNameNoPrefix = 2;    // 先頭の ? @ _ を除く
++inline constexpr std::uint16_t kImportNameUndecorate = 3;  // さらに、@ から後ろも除く
++inline constexpr std::uint16_t kImportNameExportAs = 4;    // DLL名の後に書いてある
++
+ // {D1BAA1C7-BAEE-4BA9-AF20-FAF66AA4DCB8}
+ inline constexpr std::array kBigObjectClassId = {
+     std::byte{0xC7}, std::byte{0xA1}, std::byte{0xBA}, std::byte{0xD1},</pre>
+
+<p class="file">src/minilink_core/import.h</p>
+<pre data-src="src/minilink_core/import.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+
+#include "minilink_core/diagnostics.h"
+#include "minilink_core/object_file.h"
+
+namespace minilink {
+
+enum class ImportType : std::uint8_t { Code = 0, Data = 1, Const = 2 };
+
+// 短縮インポートの内容。「symbol は、dll の name という関数のこと」を表す。
+struct Import {
+    std::string symbol;  // リンク時の名前。__imp_ は付かない
+    std::string dll;
+    std::string name;           // DLLの中での名前。空なら、序数で探す
+    std::uint16_t ordinal = 0;  // name があるときは、探し始める位置のヒント
+    ImportType type = ImportType::Code;
+};
+
+// path は診断に使う。形式に誤りがあれば diagnostics に加え、値を返さない。
+std::optional&lt;Import&gt; parse_import(std::string_view path, std::span&lt;const std::byte&gt; bytes,
+                                   Diagnostics&amp; diagnostics);
+
+// __imp_X と X を定義するオブジェクトを作る。中身は第22章で埋める。
+std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import);
+
+// "KERNEL32.dll: WriteFile (hint 1589, code)" の形にする。
+std::string describe(const Import&amp; import);
+
+}  // namespace minilink</pre>
+
+<p class="file">src/minilink_core/import.cpp</p>
+<pre data-src="src/minilink_core/import.cpp">
+#include "minilink_core/import.h"
+
+#include &lt;algorithm&gt;
+#include &lt;format&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/byte_reader.h"
+#include "minilink_core/coff.h"
+#include "minilink_core/synthetic.h"
+
+namespace minilink {
+namespace {
+
+// NULで終わる文字列を1つ取り出し、text を次の位置へ進める。
+std::optional&lt;std::string&gt; take_string(std::string_view&amp; text) {
+    const std::size_t end = text.find('\0');
+    if (end == std::string_view::npos || end == 0) return std::nullopt;
+    std::string result(text.substr(0, end));
+    text.remove_prefix(end + 1);
+    return result;
+}
+
+// シンボル名から、DLLの中での名前を作る。
+std::string export_name(std::string_view symbol, std::uint16_t name_type) {
+    if (name_type == coff::kImportName) return std::string(symbol);
+    if (symbol.find_first_of("?@_") == 0) symbol.remove_prefix(1);
+    if (name_type == coff::kImportNameUndecorate) symbol = symbol.substr(0, symbol.find('@'));
+    return std::string(symbol);
+}
+
+}  // namespace
+
+std::optional&lt;Import&gt; parse_import(std::string_view path, std::span&lt;const std::byte&gt; bytes,
+                                   Diagnostics&amp; diagnostics) {
+    using Header = coff::ImportHeader;
+    auto malformed = [&amp;](std::string_view message) {
+        diagnostics.error(DiagCode::MalformedImport, std::format("{}: {}", path, message));
+        return std::nullopt;
+    };
+    if (bytes.size() &lt; sizeof(Header)) return malformed("the import header is truncated");
+    const auto machine = load_le&lt;std::uint16_t&gt;(bytes, offsetof(Header, machine));
+    if (machine != coff::kMachineAmd64) {
+        diagnostics.error(DiagCode::UnsupportedMachine,
+                          std::format("{}: machine type 0x{:04X} is not supported "
+                                      "(expected x64, 0x8664)",
+                                      path, machine));
+        return std::nullopt;
+    }
+    const auto size = load_le&lt;std::uint32_t&gt;(bytes, offsetof(Header, size_of_data));
+    if (size &gt; bytes.size() - sizeof(Header)) return malformed("the import data is truncated");
+
+    // 下位2ビットが種類、続く3ビットが名前の種類。
+    const auto flags = load_le&lt;std::uint16_t&gt;(bytes, offsetof(Header, flags));
+    const std::uint16_t type = flags &amp; 3;
+    const std::uint16_t name_type = (flags &gt;&gt; 2) &amp; 7;
+    if (type &gt; 2 || name_type &gt; coff::kImportNameExportAs) {
+        return malformed(std::format("unknown import flags 0x{:X}", flags));
+    }
+
+    const auto data = bytes.subspan(sizeof(Header), size);
+    std::string_view text(reinterpret_cast&lt;const char*&gt;(data.data()), data.size());
+    auto symbol = take_string(text);
+    auto dll = take_string(text);
+    if (!symbol || !dll) return malformed("the import has no symbol name or DLL name");
+
+    Import import{.symbol = std::move(*symbol),
+                  .dll = std::move(*dll),
+                  .ordinal = load_le&lt;std::uint16_t&gt;(bytes, offsetof(Header, ordinal_or_hint)),
+                  .type = static_cast&lt;ImportType&gt;(type)};
+    if (name_type == coff::kImportNameExportAs) {
+        auto name = take_string(text);
+        if (!name) return malformed("the import has no export name");
+        import.name = std::move(*name);
+    } else if (name_type != coff::kImportOrdinal) {
+        import.name = export_name(import.symbol, name_type);
+    }
+    return import;
+}
+
+std::unique_ptr&lt;ObjectFile&gt; make_import_object(const std::string&amp; path, const Import&amp; import) {
+    SyntheticObject object(path);
+    constexpr std::uint32_t kReadOnlyData = coff::kSectionInitializedData | coff::kSectionRead;
+    const int slot = object.add_section(".idata$5", kReadOnlyData | alignment_flag(8),
+                                        std::vector&lt;std::byte&gt;(8));
+    object.add_symbol("__imp_" + import.symbol, slot, 0);
+    if (import.type != ImportType::Data) {
+        constexpr std::uint32_t kCode =
+            coff::kSectionCode | coff::kSectionExecute | coff::kSectionRead;
+        const int thunk =
+            object.add_section(".text$mn", kCode | alignment_flag(2), std::vector&lt;std::byte&gt;(6));
+        object.add_symbol(import.symbol, thunk, 0);
+    }
+    return object.finish();
+}
+
+std::string describe(const Import&amp; import) {
+    static constexpr const char* kTypes[] = {"code", "data", "const"};
+    const char* type = kTypes[std::to_underlying(import.type)];
+    if (import.name.empty()) {
+        return std::format("{}: ordinal {} ({})", import.dll, import.ordinal, type);
+    }
+    return std::format("{}: {} (hint {}, {})", import.dll, import.name, import.ordinal, type);
+}
+
+}  // namespace minilink</pre>
+
+<p><code>make_import_object</code>は、第18章で作った<code>SyntheticObject</code>を使います。この章では中身が0のままです。それでもシンボルは定義されるので、名前の解決は進みます。</p>
+
+<p class="file">src/minilink_core/resolver.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.h">
+@@ -9,6 +9,7 @@
+ 
+ #include "minilink_core/archive.h"
+ #include "minilink_core/diagnostics.h"
++#include "minilink_core/import.h"
+ #include "minilink_core/object_file.h"
+ #include "minilink_core/symbol_table.h"
+ 
+@@ -28,6 +29,7 @@ public:
+ 
+     ObjectList&amp; objects() { return objects_; }
+     SymbolTable&amp; symbols() { return symbols_; }
++    const std::vector&lt;Import&gt;&amp; imports() const { return imports_; }
+ 
+ private:
+     struct Library {
+@@ -47,6 +49,7 @@ private:
+     Diagnostics&amp; diagnostics_;
+     ObjectList objects_;
+     std::vector&lt;Library&gt; libraries_;
++    std::vector&lt;Import&gt; imports_;  // 取り込んだ順
+     SymbolTable symbols_;
+     std::deque&lt;Reference&gt; pending_;  // 見つけた順に処理する
+ };</pre>
+
+<p class="file">src/minilink_core/resolver.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/resolver.cpp">
+@@ -6,6 +6,7 @@
+ #include &lt;utility&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/file_kind.h"
+ 
+ namespace minilink {
+ 
+@@ -53,6 +54,14 @@ void Resolver::load(const Reference&amp; reference) {
+                                diagnostics_.display_name(reference.symbol-&gt;name),
+                                reference.object-&gt;path);
+         });
++        if (identify_file(member.data) == FileKind::ShortImport) {
++            if (auto import = parse_import(path, member.data, diagnostics_)) {
++                diagnostics_.verbose([&amp;] { return "    imports " + describe(*import); });
++                add_object(make_import_object(path, *import), number);
++                imports_.push_back(std::move(*import));
++            }
++            return;
++        }
+         auto object =
+             parse_object(path, member.data | std::ranges::to&lt;std::vector&gt;(), diagnostics_);
+         if (object) add_object(std::make_unique&lt;ObjectFile&gt;(std::move(*object)), number);</pre>
+
+<p class="file">src/minilink_core/linker.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/linker.cpp">
+@@ -141,6 +141,9 @@ std::optional&lt;Image&gt; link_objects(Resolver&amp; resolver, const Options&amp; options,
+     for (const auto&amp; object : objects) drop_associated_sections(*object, diagnostics);
+     if (auto commons = allocate_commons(symbols)) resolver.add_object(std::move(commons));
+     report_undefined(objects, symbols, diagnostics);
++    if (!resolver.imports().empty()) {
++        diagnostics.error(DiagCode::NotImplemented, "import tables are not implemented yet");
++    }
+     if (diagnostics.has_errors()) return std::nullopt;
+ 
+     const std::optional&lt;Layout&gt; layout = make_layout(objects, diagnostics);</pre>
+
+<p class="file">src/minilink_core/dump.cpp（前章からの差分）</p>
+<pre data-diff="src/minilink_core/dump.cpp">
+@@ -7,6 +7,8 @@
+ #include &lt;variant&gt;
+ 
+ #include "minilink_core/coff.h"
++#include "minilink_core/file_kind.h"
++#include "minilink_core/import.h"
+ 
+ namespace minilink {
+ namespace {
+@@ -143,6 +145,11 @@ std::string dump_archive(const Archive&amp; archive) {
+                    "name");
+     for (const ArchiveMember&amp; member : archive.members) {
+         std::format_to(it, "{:&gt;8X} {:&gt;8X}  {}\n", member.offset, member.data.size(), member.name);
++        if (identify_file(member.data) != FileKind::ShortImport) continue;
++        Diagnostics ignored;  // 壊れたインポートは、中身を表示しないだけにする
++        if (const auto import = parse_import(member.name, member.data, ignored)) {
++            std::format_to(it, "                   import {}\n", describe(*import));
++        }
+     }
+     std::format_to(it, "\nindex: {}\n{:&gt;8}  {}\n", archive.symbols.size(), "member", "symbol");
+     for (const ArchiveSymbol&amp; symbol : archive.symbols) {</pre>
+
+<p class="file">src/minilink_core/diagnostics.h（前章からの差分）</p>
+<pre data-diff="src/minilink_core/diagnostics.h">
+@@ -27,6 +27,7 @@ enum class DiagCode {
+     UnsupportedMachine = 2003,
+     UnsupportedFileKind = 2004,
+     MalformedArchive = 2005,
++    MalformedImport = 2006,
+     InvalidEntryPoint = 3001,
+     ImageTooLarge = 3002,
+     TooManySections = 3003,</pre>
+
+<p class="file">src/minilink_core/minilink_core.vcxproj（前章からの差分）</p>
+<pre data-diff="src/minilink_core/minilink_core.vcxproj">
+@@ -41,6 +41,8 @@
+     &lt;ClCompile Include="file_system.cpp" /&gt;
+     &lt;ClInclude Include="image.h" /&gt;
+     &lt;ClCompile Include="image.cpp" /&gt;
++    &lt;ClCompile Include="import.cpp" /&gt;
++    &lt;ClInclude Include="import.h" /&gt;
+     &lt;ClInclude Include="layout.h" /&gt;
+     &lt;ClCompile Include="layout.cpp" /&gt;
+     &lt;ClInclude Include="linker.h" /&gt;</pre>
+
+<h2>4. 単体テスト</h2>
+
+<p class="file">tests/import_builder.h</p>
+<pre data-src="tests/import_builder.h">
+#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "minilink_core/coff.h"
+#include "obj_builder.h"
+
+namespace minilink {
+
+// テスト用に、短縮インポートのバイト列を作る。
+inline std::vector&lt;std::byte&gt; import_bytes(const std::string&amp; symbol, const std::string&amp; dll,
+                                           std::uint16_t ordinal_or_hint, std::uint16_t type,
+                                           std::uint16_t name_type) {
+    const auto le = [](auto value) { return ObjBuilder::le(value); };
+    const std::string data = symbol + '\0' + dll + '\0';
+    const std::string text = le(std::uint16_t{0}) + le(std::uint16_t{0xFFFF}) +
+                             le(std::uint16_t{0}) + le(coff::kMachineAmd64) + le(0u) +
+                             le(static_cast&lt;std::uint32_t&gt;(data.size())) + le(ordinal_or_hint) +
+                             le(static_cast&lt;std::uint16_t&gt;(type | name_type &lt;&lt; 2)) + data;
+    std::vector&lt;std::byte&gt; bytes;
+    for (const char c : text) bytes.push_back(static_cast&lt;std::byte&gt;(c));
+    return bytes;
+}
+
+}  // namespace minilink</pre>
+
+<p class="file">tests/import_test.cpp</p>
+<pre data-src="tests/import_test.cpp">
+#include "minilink_core/import.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;algorithm&gt;
+
+#include "import_builder.h"
+
+namespace minilink {
+namespace {
+
+TEST(ParseImport, DerivesExportName) {
+    struct Case {
+        std::string symbol;
+        std::uint16_t name_type;
+        std::string expected;
+    };
+    const Case cases[] = {
+        {"WriteFile", coff::kImportName, "WriteFile"},
+        {"_f@8", coff::kImportNameNoPrefix, "f@8"},
+        {"_f@8", coff::kImportNameUndecorate, "f"},
+        {"?f@@YAXXZ", coff::kImportNameUndecorate, "f"},
+        {"local", coff::kImportOrdinal, ""},
+    };
+    for (const Case&amp; c : cases) {
+        SCOPED_TRACE(c.symbol);
+        Diagnostics diagnostics;
+        const auto import = parse_import(
+            "t", import_bytes(c.symbol, "A.dll", 7, coff::kImportCode, c.name_type), diagnostics);
+        ASSERT_TRUE(import.has_value());
+        EXPECT_EQ(import-&gt;symbol, c.symbol);
+        EXPECT_EQ(import-&gt;dll, "A.dll");
+        EXPECT_EQ(import-&gt;name, c.expected);
+        EXPECT_EQ(import-&gt;ordinal, 7u);
+    }
+}
+
+TEST(ParseImport, RejectsTruncatedData) {
+    const auto bytes = import_bytes("f", "A.dll", 0, coff::kImportCode, coff::kImportName);
+    for (std::size_t size = 0; size &lt; bytes.size(); ++size) {
+        Diagnostics diagnostics;
+        EXPECT_FALSE(parse_import("t", std::span(bytes).first(size), diagnostics).has_value());
+        EXPECT_TRUE(diagnostics.has_errors());
+    }
+}
+
+TEST(MakeImportObject, OnlyCodeHasPlainName) {
+    for (const ImportType type : {ImportType::Code, ImportType::Data}) {
+        const auto object =
+            make_import_object("t", {.symbol = "x", .dll = "A.dll", .name = "x", .type = type});
+        std::vector&lt;std::string&gt; names;
+        for (const Symbol&amp; s : object-&gt;symbols) names.push_back(s.name);
+        EXPECT_TRUE(std::ranges::contains(names, "__imp_x"));
+        EXPECT_EQ(std::ranges::contains(names, "x"), type == ImportType::Code);
+    }
+}
+
+}  // namespace
+}  // namespace minilink</pre>
+
+<p><code>DerivesExportName</code>は、名前の種類ごとの変換を確かめています。先頭の<code>?</code>、<code>@</code>、<code>_</code>を除く形は、主に32ビット版のWindowsで使われたものですが、仕様に合わせて対応しておきます。</p>
+
+<p class="file">tests/resolver_test.cpp（前章からの差分）</p>
+<pre data-diff="tests/resolver_test.cpp">
+@@ -5,6 +5,7 @@
+ #include &lt;algorithm&gt;
+ 
+ #include "archive_builder.h"
++#include "import_builder.h"
+ #include "obj_builder.h"
+ 
+ namespace minilink {
+@@ -79,6 +80,20 @@ TEST_F(ResolverTest, WrapsAroundToFirstLibrary) {
+     EXPECT_EQ(loaded(), (Names{"L2.lib(b)", "L1.lib(a)"}));
+ }
+ 
++TEST_F(ResolverTest, RecordsImports) {
++    ArchiveBuilder builder;
++    builder.add("A.dll", import_bytes("f", "A.dll", 0, coff::kImportCode, coff::kImportName),
++                {"f", "__imp_f"});
++    const std::string text = builder.build();
++    std::vector&lt;std::byte&gt; bytes(text.size());
++    std::ranges::transform(text, bytes.begin(), [](char c) { return static_cast&lt;std::byte&gt;(c); });
++    resolver.add_archive(parse_archive("A.lib", std::move(bytes), diagnostics).value());
++    add_object({"__imp_f", "f"});
++    EXPECT_EQ(loaded(), (Names{"A.lib(A.dll)"}));
++    ASSERT_EQ(resolver.imports().size(), 1u);
++    EXPECT_EQ(resolver.imports()[0].dll, "A.dll");
++}
++
+ TEST_F(ResolverTest, HandlesMutualReferences) {
+     add_library("L1.lib", {{"a", {"a"}, {"b"}}});
+     add_library("L2.lib", {{"b", {"b"}, {"a"}}});</pre>
+
+<p class="file">tests/minilink_tests.vcxproj（前章からの差分）</p>
+<pre data-diff="tests/minilink_tests.vcxproj">
+@@ -20,6 +20,7 @@
+   &lt;ItemGroup&gt;
+     &lt;ClCompile Include="archive_test.cpp" /&gt;
+     &lt;ClCompile Include="comdat_test.cpp" /&gt;
++    &lt;ClCompile Include="import_test.cpp" /&gt;
+     &lt;ClCompile Include="main.cpp" /&gt;
+     &lt;ClCompile Include="align_test.cpp" /&gt;
+     &lt;ClCompile Include="byte_reader_test.cpp" /&gt;</pre>
+
+<h2>5. 動作確認</h2>
+
+<pre>.\tools\verify.ps1 -Chapter 21</pre>
+
+<pre data-log="ch21#member">
+&gt; (minilink --dump kernel32.lib) -match "^members|import .* (WriteFile|ExitProcess) " | Select-Object -First 3
+members: 1399
+                   import KERNEL32.dll: ExitProcess (hint 395, code)
+                   import KERNEL32.dll: WriteFile (hint 1637, code)
+[exit code: 0]</pre>
+
+<p><code>dumpbin /headers</code>の表示と、すべてのインポートを比べました。</p>
+
+<pre data-log="ch21#compare" data-lines="2-3">
+kernel32.lib: 1396 imports, same as dumpbin: True
+ws2_32.lib: 196 imports, same as dumpbin: True</pre>
+
+<p><code>hello.obj</code>のリンクでは、必要な3つの関数だけが選ばれます。</p>
+
+<pre data-log="ch21#link">
+&gt; minilink hello.obj kernel32.lib /ENTRY:entry /VERBOSE
+loaded kernel32.lib(KERNEL32.dll)
+    for '__imp_GetStdHandle'
+    referenced by hello.obj
+    imports KERNEL32.dll: GetStdHandle (hint 776, code)
+loaded kernel32.lib(KERNEL32.dll)
+    for '__imp_WriteFile'
+    referenced by hello.obj
+    imports KERNEL32.dll: WriteFile (hint 1637, code)
+loaded kernel32.lib(KERNEL32.dll)
+    for '__imp_ExitProcess'
+    referenced by hello.obj
+    imports KERNEL32.dll: ExitProcess (hint 395, code)
+minilink: error ML9001: import tables are not implemented yet
+[exit code: 1]</pre>
+
+<p>未定義のエラーは消えました。残っているのは、EXEに書き込む部分です。</p>
+
+<p>テストは累計115件です。</p>
+
+<h2>6. <code>link.exe</code>やLLDではどうしているか</h2>
+
+<p><code>kernel32.lib</code>には、短縮インポートではないメンバーが3つあります。</p>
+
+<pre data-log="ch21#objects" data-lines="2-9">
+kernel32.lib: library, 311908 bytes
+
+members: 1399
+  offset     size  name
+   251F2      1F2  KERNEL32.dll
+   25420       FB  KERNEL32.dll
+   25558      120  KERNEL32.dll
+   256B4       39  KERNEL32.dll</pre>
+
+<p>先頭の3つは普通のオブジェクトです。中では、<code>__IMPORT_DESCRIPTOR_KERNEL32</code>、<code>__NULL_IMPORT_DESCRIPTOR</code>、<code>\x7FKERNEL32_NULL_THUNK_DATA</code>というシンボルが定義されています。</p>
+
+<p>これは、短縮インポートができる前からの方式の名残です。「<code>.idata$2</code>、<code>.idata$4</code>…というセクションを、第9章の規則で名前順に並べると、インポートの表が自然に完成する」ように作られています。リンカーがDLLを特別扱いしなくても済む、よくできた仕組みです。</p>
+
+<p>本書では、短縮インポートの情報だけを使い、表は自分で作ります。古い形式のインポートライブラリ（<code>.idata$</code>のセクションを持つ普通のオブジェクトだけで作られたもの）には対応しません。</p>
+
+<h2>7. まとめと練習問題</h2>
+
+<ul>
+<li>インポートライブラリには、関数の本体ではなく「どのDLLの何という関数か」が書いてある</li>
+<li><code>__imp_X</code>は番地の入った変数、<code>X</code>はそこへ飛ぶ短い命令</li>
+<li>関数は、名前か序数で指定する。ヒントは探す手掛かりにすぎない</li>
+</ul>
+
+<ol>
+<li><code>ExitProcess</code>の短縮インポートの、<code>SizeOfData</code>はいくつですか。</li>
+<li><code>flags</code>の値が<code>0004</code>のとき、種類と名前の種類は何ですか。<code>0005</code>ではどうですか。</li>
+<li>種類が<code>data</code>のインポートで、<code>__imp_</code>の付かない名前を定義しないのはなぜですか。</li>
+</ol>
+
+<p>解答は<a href="appG.html#ch21">付録G</a>にあります。</p>
+
+<h2>8. 参考資料</h2>
+
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/windows/win32/debug/pe-format">PE Format</a>（Microsoft）：「Import Library Format」「Import Header」「Import Type」「Import Name Type」</li>
+<li><a href="https://learn.microsoft.com/en-us/cpp/build/importing-into-an-application-using-declspec-dllimport">Import into an application using __declspec(dllimport)</a>（Microsoft）</li>
+</ul>
+
+<footer><a href="ch20.html">← 第20章 必要なメンバーだけを取り込む</a> ／ <a href="index.html">目次</a> ／ <a href="ch22.html">第22章 IATとサンク：Hello, World! →</a></footer>
+</body>
+</html>
