@@ -1,0 +1,3 @@
+/OUT:"my app.exe"
+main.obj
+add.obj

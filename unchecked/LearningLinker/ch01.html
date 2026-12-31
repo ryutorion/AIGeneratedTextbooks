@@ -77,19 +77,31 @@ int main() {
 int add(int a, int b) {
     return a + b;
 }</pre>
-<p>コンパイルだけを行い（<code>/c</code>）、<code>main.obj</code>だけをリンカーに渡します。</p>
+<p>自分で試す場合は、先に環境を設定します。リポジトリーの先頭のフォルダーで、次の3行を<b>1行ずつ</b>実行してください。</p>
+<pre id="setup">pwsh -NoProfile
+. .\tools\DevEnv.ps1
+(Get-Command link).Source</pre>
+<p>1行目は、個人用の設定（プロファイル）を読み込まないPowerShellを起動します。2行目は、<code>cl</code>や<code>link</code>を使えるようにします（中身は「3. 実装」で説明します）。3行目で、<code>…\VC\Tools\MSVC\…\link.exe</code>と表示されれば準備は完了です。</p>
+<div class="note"><b>別の<code>link</code>に注意</b>　<code>link.cmd: cannot create link 'main.obj' to '/nologo'</code>と表示されたら、動いたのはリンカーではなく、ファイルのハードリンクを作るcoreutilsの<code>link</code>です。Windows用のcoreutilsは、入力した<code>link</code>を自分のコマンドに書き換える処理を、PowerShellのプロファイルに加えることがあります。この場合、<code>PATH</code>を設定しても、<code>link.exe</code>と入力しても直りません。上の<code>pwsh -NoProfile</code>から始めてください。以降の章でも同じです。</div>
+<p>準備ができたら、<code>main.cpp</code>と<code>add.cpp</code>のあるフォルダーに移動し、コンパイルだけを行います（<code>/c</code>）。</p>
 <pre data-log="ch01#compile">
 &gt; cl /nologo /c main.cpp add.cpp
 main.cpp
 add.cpp
 Generating Code...
 [exit code: 0]</pre>
+<p>できた2つのオブジェクトファイルを、両方ともリンカーに渡します。</p>
+<pre>link /nologo main.obj add.obj
+.\main.exe
+$LASTEXITCODE</pre>
+<p>リンクは成功し、<code>main.exe</code>ができます。最後の行は、40＋2の結果である<code>42</code>を表示します（PowerShellの場合）。</p>
+<p>では、<code>add.obj</code>を渡さなければどうなるでしょうか。次のコマンドは、<b>わざと失敗させる例</b>です。</p>
 <pre data-log="ch01#link-fail">
 &gt; link /nologo main.obj
 main.obj : error LNK2019: unresolved external symbol "int __cdecl add(int,int)" (?add@@YAHHH@Z) referenced in function main
 main.exe : fatal error LNK1120: 1 unresolved externals
 [exit code: 1120]</pre>
-<p>コンパイルは2つとも成功しました。失敗したのはリンクです。<code>add</code>の中身がないことを、コンパイラーは問題にせず、リンカーだけが問題にしています。この違いから調べましょう。</p>
+<p>コンパイルは2つとも成功していました。失敗したのはリンクです。<code>add</code>の中身がないことを、コンパイラーは問題にせず、リンカーだけが問題にしています。この違いから調べましょう。</p>
 <div class="note"><b>出力の読み方</b>　本文の実行結果は、<code>tools/verify.ps1</code>で実際に実行した記録から転記しています。<code>[exit code: …]</code>は、記録用のスクリプトが付けた行です。</div>
 
 <h2>2. 仕組み</h2>
@@ -122,6 +134,9 @@ main.exe : fatal error LNK1120: 1 unresolved externals
 
 <h3>コンパイラーが残した空欄</h3>
 <p>では、番地の分からない呼び出しはどうなっているのでしょうか。<code>main.obj</code>の機械語を見ます。</p>
+<p>機械語の表示には、Visual Studioに付属する<code>dumpbin</code>を使います。オブジェクトファイルやEXEの中身を調べるコマンドで、<code>cl</code>や<code>link</code>と同じ環境で動きます。<a href="#setup">1節</a>で準備したPowerShellで、<code>main.obj</code>のあるフォルダーから実行してください。</p>
+<pre>dumpbin /nologo /disasm main.obj</pre>
+<p><code>/disasm</code>は、機械語のバイト列を、対応する命令の名前と並べて表示するオプションです。この変換を<b>逆アセンブル（disassemble）</b>と呼びます。<code>/nologo</code>は、版や著作権の表示を省きます。出力のうち、<code>main</code>の部分は次のとおりです。</p>
 <pre data-log="ch01#disasm-obj" data-lines="7-13">
 main:
   0000000000000000: 48 83 EC 28        sub         rsp,28h
@@ -131,7 +146,9 @@ main:
   0000000000000013: 48 83 C4 28        add         rsp,28h
   0000000000000017: C3                 ret</pre>
 <p>左から、オフセット、機械語のバイト列、命令です。注目するのは<code>E8 00 00 00 00</code>です。<code>E8</code>は<code>call</code>命令を表し、続く4バイトが行き先を表します。その4バイトがすべて0、つまり<b>空欄</b>です。</p>
-<p>それなのに、<code>dumpbin</code>は呼び出し先を<code>?add@@YAHHH@Z</code>と表示しています。空欄とは別に、「ここには<code>add</code>の番地を入れてほしい」というメモが残っているからです。</p>
+<p>それなのに、<code>dumpbin</code>は呼び出し先を<code>?add@@YAHHH@Z</code>と表示しています。空欄とは別に、「ここには<code>add</code>の番地を入れてほしい」というメモが残っているからです。メモは<code>/relocations</code>で表示します。</p>
+<pre>dumpbin /nologo /relocations main.obj</pre>
+<p>メモは、オブジェクトファイルの中の区画ごとに分けて表示されます。コードの入った3番目の区画（<code>#3</code>）の分は次のとおりです。</p>
 <pre data-log="ch01#reloc-obj" data-lines="7-11">
 RELOCATIONS #3
                                                 Symbol    Symbol
@@ -148,25 +165,31 @@ RELOCATIONS #3
 
 <h3>名前と定義</h3>
 <p>行き先を表す名前を<b>シンボル（symbol）</b>と呼びます。<code>?add@@YAHHH@Z</code>は、<code>int add(int, int)</code>の引数の型なども含めて符号化した名前です。C++では引数の違う同名の関数を区別する必要があるため、このような<b>名前修飾（name mangling）</b>を行います。</p>
-<p><code>main.obj</code>のシンボル表から、2行だけ抜き出します。</p>
+<p>オブジェクトファイルが持つシンボルの一覧を、<b>シンボル表（symbol table）</b>と呼びます。<code>/symbols</code>で表示します。</p>
+<pre>dumpbin /nologo /symbols main.obj</pre>
+<p>出力から、2行だけ抜き出します。</p>
 <pre data-log="ch01#symbols-main" data-lines="16-17">
 008 00000000 UNDEF  notype ()    External     | ?add@@YAHHH@Z (int __cdecl add(int,int))
 009 00000000 SECT3  notype ()    External     | main</pre>
 <p><code>add</code>は<code>UNDEF</code>で、「使っているが、ここには定義がない」という意味です。<code>main</code>は<code>SECT3</code>、つまり3番目の区画に定義があります。一方、<code>add.obj</code>のほうには定義があります。</p>
+<pre>dumpbin /nologo /symbols add.obj</pre>
+<p><code>add</code>の行を抜き出します。</p>
 <pre data-log="ch01#symbols-add" data-lines="16-16">
 008 00000000 SECT3  notype ()    External     | ?add@@YAHHH@Z (int __cdecl add(int,int))</pre>
 <p>この区画を<b>セクション（section）</b>と呼びます。コードは<code>.text$mn</code>、例外処理用の表は<code>.pdata</code>というように、性質の違うデータを分けて入れる単位です。</p>
 <p>これで、冒頭のエラーを説明できます。リンカーは<code>UNDEF</code>の<code>add</code>に対応する定義を、渡された入力の中から探しました。<code>main.obj</code>しかなかったので見つからず、LNK2019を報告したのです。</p>
 
 <h3>空欄を埋める手計算</h3>
-<p>今度は両方のオブジェクトを渡します。<code>/map</code>は、何をどの番地に置いたかをファイルに書き出すオプションです。</p>
+<p>もう一度、両方のオブジェクトを渡します。<code>/out</code>は出力するファイルの名前を指定し、<code>/map</code>は、何をどの番地に置いたかをファイルに書き出すオプションです。</p>
 <pre data-log="ch01#link-ok">
 &gt; link /nologo /out:app.exe /map:app.map main.obj add.obj
 [exit code: 0]</pre>
 <pre data-log="ch01#run">
 &gt; .\app.exe
 [exit code: 42]</pre>
-<p>40＋2の結果が、終了コードとして返ってきました。マップファイルで番地を確かめます。</p>
+<p>40＋2の結果が、終了コードとして返ってきました。マップファイルで番地を確かめます。<code>app.map</code>はテキストファイルなので、エディターでも開けます。ここでは<code>Select-String</code>で、必要な行だけを探します。</p>
+<pre>Select-String app.map -Pattern "add@@|  main  | mainCRTStartup " | % Line</pre>
+<p><code>-Pattern</code>の<code>|</code>は「または」を表します。最後の<code>% Line</code>は、見つかった行の本文だけを表示する指定です。結果は次の3行です。</p>
 <pre data-log="ch01#map" data-lines="2-4">
  0001:00000000       main                       0000000140001000 f   main.obj
  0001:00000020       ?add@@YAHHH@Z              0000000140001020 f   add.obj
@@ -193,7 +216,9 @@ RELOCATIONS #3
 </svg>
 <figcaption>図1-2　<code>REL32</code>が表す距離（幅は実際の比率ではない）</figcaption>
 </figure>
-<p>出来上がったEXEを確かめます。</p>
+<p>出来上がったEXEを、同じ<code>dumpbin</code>で確かめます。EXEにはCRTのコードも入っていて出力が長くなるので、<code>/range</code>で表示する番地の範囲を絞ります。</p>
+<pre>dumpbin /nologo /disasm /range:0x140001000,0x140001034 app.exe</pre>
+<p>範囲の始まりは、マップファイルで調べた<code>main</code>の番地です。<code>main</code>の部分を抜き出します。</p>
 <pre data-log="ch01#disasm-exe" data-lines="7-12">
   0000000140001000: 48 83 EC 28        sub         rsp,28h
   0000000140001004: BA 02 00 00 00     mov         edx,2
@@ -213,12 +238,15 @@ RELOCATIONS #3
 <p>順序にも意味があります。番地が決まらなければ空欄は埋められず、何を入れるかが決まらなければ番地も決められません。minilinkもこの順に処理します。</p>
 
 <h3>リンカーが足したもの</h3>
-<p>もう1つ、見逃せない点があります。プログラムは<code>main</code>から始まってはいません。</p>
+<p>もう1つ、見逃せない点があります。プログラムは<code>main</code>から始まってはいません。EXEの先頭にある管理情報（ヘッダー）を<code>/headers</code>で表示し、必要な行だけを取り出します。</p>
+<pre>dumpbin /nologo /headers app.exe | Select-String "entry point|image base" | % Line</pre>
 <pre data-log="ch01#headers" data-lines="2-3">
             12B0 entry point (00000001400012B0)
        140000000 image base (0000000140000000 to 000000014001FFFF)</pre>
 <p>実行が始まる場所（エントリーポイント、entry point）は<code>1400012B0</code>です。先ほどのマップの3行目を見ると、これは<code>mainCRTStartup</code>で、CRTのオブジェクトにありました。この関数がCRTを初期化してから<code>main</code>を呼び、戻り値を終了コードにします。私たちは2つのオブジェクトしか渡していませんが、リンカーがCRTのライブラリから必要なものを加えたのです。</p>
-<p>実行時に必要なDLLは次のとおりです。</p>
+<p>実行時に必要なDLLは、<code>/dependents</code>で調べます。</p>
+<pre>dumpbin /nologo /dependents app.exe</pre>
+<p>DLLの名前が並ぶ部分を抜き出します。</p>
 <pre data-log="ch01#dependents" data-lines="7-9">
   Image has the following dependencies:
 
@@ -332,8 +360,9 @@ Step 'duplicate'    'Copy-Item add.obj add2.obj; link /nologo main.obj add.obj a
 <h2>5. 動作確認</h2>
 <p>リポジトリーの先頭のフォルダーで実行します。</p>
 <pre>.\tools\verify.ps1 -Chapter 1</pre>
-<p>すべての行が<code>OK</code>になれば成功です。対話的に試す場合は、次のように環境を設定してから、記録にあるコマンドを1つずつ実行します。</p>
-<pre>. .\tools\DevEnv.ps1
+<p>すべての行が<code>OK</code>になれば成功です。対話的に試す場合は、次のように環境を設定してから、記録にあるコマンドを1つずつ実行します。<code>-NoProfile</code>を付ける理由は、<a href="#setup">1節</a>で説明したとおりです。</p>
+<pre>pwsh -NoProfile
+. .\tools\DevEnv.ps1
 cd build\samples\ch01
 dumpbin /disasm main.obj</pre>
 <p>確かめるのは次の3点です。</p>

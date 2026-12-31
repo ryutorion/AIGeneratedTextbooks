@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7f0e2c1a-2f0b-4f5e-9d53-1a6f5b1c0001}</ProjectGuid>
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemGroup>
+    <ClInclude Include="align.h" />
+    <ClCompile Include="align.cpp" />
+    <ClCompile Include="archive.cpp" />
+    <ClInclude Include="archive.h" />
+    <ClCompile Include="archive_writer.cpp" />
+    <ClInclude Include="archive_writer.h" />
+    <ClCompile Include="base_relocation.cpp" />
+    <ClInclude Include="base_relocation.h" />
+    <ClInclude Include="byte_reader.h" />
+    <ClInclude Include="bytes.h" />
+    <ClInclude Include="codeview.h" />
+    <ClInclude Include="coff.h" />
+    <ClCompile Include="comdat.cpp" />
+    <ClInclude Include="comdat.h" />
+    <ClInclude Include="command_line.h" />
+    <ClCompile Include="command_line.cpp" />
+    <ClCompile Include="common.cpp" />
+    <ClInclude Include="common.h" />
+    <ClCompile Include="content_hash.cpp" />
+    <ClInclude Include="content_hash.h" />
+    <ClCompile Include="debug_directory.cpp" />
+    <ClInclude Include="debug_directory.h" />
+    <ClCompile Include="debug_info.cpp" />
+    <ClInclude Include="debug_info.h" />
+    <ClInclude Include="diagnostics.h" />
+    <ClCompile Include="diagnostics.cpp" />
+    <ClCompile Include="directive.cpp" />
+    <ClInclude Include="directive.h" />
+    <ClInclude Include="driver.h" />
+    <ClInclude Include="dump.h" />
+    <ClCompile Include="dump.cpp" />
+    <ClCompile Include="driver.cpp" />
+    <ClCompile Include="entry_point.cpp" />
+    <ClInclude Include="entry_point.h" />
+    <ClCompile Include="export.cpp" />
+    <ClInclude Include="export.h" />
+    <ClInclude Include="file_data.h" />
+    <ClInclude Include="file_kind.h" />
+    <ClCompile Include="file_kind.cpp" />
+    <ClInclude Include="file_system.h" />
+    <ClCompile Include="file_system.cpp" />
+    <ClCompile Include="gc.cpp" />
+    <ClInclude Include="gc.h" />
+    <ClCompile Include="icf.cpp" />
+    <ClInclude Include="icf.h" />
+    <ClInclude Include="image.h" />
+    <ClCompile Include="image.cpp" />
+    <ClCompile Include="import.cpp" />
+    <ClInclude Include="import.h" />
+    <ClCompile Include="import_library.cpp" />
+    <ClInclude Include="import_library.h" />
+    <ClInclude Include="layout.h" />
+    <ClCompile Include="layout.cpp" />
+    <ClCompile Include="library_path.cpp" />
+    <ClInclude Include="library_path.h" />
+    <ClInclude Include="linker.h" />
+    <ClCompile Include="linker.cpp" />
+    <ClCompile Include="linker_symbols.cpp" />
+    <ClInclude Include="linker_symbols.h" />
+    <ClCompile Include="map_file.cpp" />
+    <ClInclude Include="map_file.h" />
+    <ClCompile Include="msf.cpp" />
+    <ClInclude Include="msf.h" />
+    <ClInclude Include="object_file.h" />
+    <ClCompile Include="object_file.cpp" />
+    <ClCompile Include="object_writer.cpp" />
+    <ClInclude Include="object_writer.h" />
+    <ClCompile Include="parallel.cpp" />
+    <ClInclude Include="parallel.h" />
+    <ClCompile Include="pdb.cpp" />
+    <ClInclude Include="pdb.h" />
+    <ClInclude Include="pdb_format.h" />
+    <ClCompile Include="pdb_hash.cpp" />
+    <ClInclude Include="pdb_hash.h" />
+    <ClInclude Include="pe.h" />
+    <ClCompile Include="placed_symbols.cpp" />
+    <ClInclude Include="placed_symbols.h" />
+    <ClInclude Include="relocation.h" />
+    <ClCompile Include="relocation.cpp" />
+    <ClCompile Include="resolver.cpp" />
+    <ClInclude Include="resolver.h" />
+    <ClCompile Include="stage_timer.cpp" />
+    <ClInclude Include="stage_timer.h" />
+    <ClCompile Include="symbol_table.cpp" />
+    <ClInclude Include="symbol_table.h" />
+    <ClCompile Include="synthetic.cpp" />
+    <ClInclude Include="synthetic.h" />
+    <ClCompile Include="text.cpp" />
+    <ClInclude Include="text.h" />
+    <ClCompile Include="tls.cpp" />
+    <ClInclude Include="tls.h" />
+    <ClCompile Include="undefined.cpp" />
+    <ClInclude Include="undefined.h" />
+    <ClCompile Include="unwind.cpp" />
+    <ClInclude Include="unwind.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
