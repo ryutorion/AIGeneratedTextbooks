@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="滑らかな面では細かい面の向きがそろい、粗い面ではばらばらになって反射が広がる図">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="context-stroke"/></marker></defs>
+  <rect width="760" height="270" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="30" y="28">滑らかな面（粗さが小さい）</text><text x="410" y="28">粗い面（粗さが大きい）</text></g>
+  <path d="M30 210L70 207L110 211L150 208L190 211L230 207L270 211L310 208L350 210" stroke="#444" stroke-width="4" fill="none"/>
+  <path d="M410 212L440 188L470 216L500 196L530 220L560 184L590 214L620 192L650 218L690 186L730 212" stroke="#444" stroke-width="4" fill="none"/>
+  <g stroke="#d79a00" stroke-width="2.5" fill="none" marker-end="url(#k)"><path d="M60 60L150 200M100 60L190 202M140 60L230 200"/><path d="M440 50L500 190M480 50L560 178M530 50L620 186"/></g>
+  <g stroke="#c33" stroke-width="2.5" fill="none" marker-end="url(#k)"><path d="M152 204L240 66M192 206L280 66M232 204L320 66"/><path d="M502 192L470 90M562 180L690 110M622 188L650 70"/></g>
+  <g font-size="13" fill="#444"><text x="30" y="244">反射の向きがそろう。小さく鋭いハイライト</text><text x="410" y="244">反射の向きがばらばら。広くぼやけたハイライト</text></g>
+</svg>

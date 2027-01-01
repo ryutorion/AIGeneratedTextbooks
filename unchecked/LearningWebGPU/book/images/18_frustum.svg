@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="カメラから見える範囲。nearとfarの間の台形の領域が、深度0から1の箱に変わる">
+  <rect width="760" height="290" fill="#fff"/>
+  <path d="M40 140L390 30V250z" fill="#f6f6f6" stroke="#bbb"/><path d="M130 112L390 30V250L130 168z" fill="#dfeaff" stroke="#245db5" stroke-width="1.5"/>
+  <circle cx="40" cy="140" r="6" fill="#222"/>
+  <path d="M220 110v60" stroke="#c33" stroke-width="5"/><path d="M340 110v60" stroke="#e0803c" stroke-width="5"/>
+  <g font-size="13" fill="#222"><text x="16" y="168">カメラ</text><text x="130" y="188" text-anchor="middle">near</text><text x="390" y="270" text-anchor="middle">far</text><text x="206" y="190">同じ高さの2本の棒</text><text x="200" y="278">奥へ進むほど、zは小さくなる（-zの向き）</text></g>
+  <text x="425" y="146" font-size="22" fill="#444">→</text>
+  <rect x="490" y="50" width="200" height="180" fill="#dfeaff" stroke="#245db5" stroke-width="1.5"/>
+  <path d="M590 84v112" stroke="#c33" stroke-width="5"/><path d="M655 103v74" stroke="#e0803c" stroke-width="5"/>
+  <g font-size="13" fill="#222"><text x="490" y="248" text-anchor="middle">深度0</text><text x="690" y="248" text-anchor="middle">深度1</text><text x="590" y="36" text-anchor="middle">投影して、wで割った後</text><text x="590" y="272" text-anchor="middle">遠い棒ほど、短くなる</text></g>
+</svg>

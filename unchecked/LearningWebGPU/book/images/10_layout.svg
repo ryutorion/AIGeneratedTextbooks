@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="詰めて並べた9個の値と、WGSLが読む位置の違い。WGSLではedgeColorが16バイト目から始まり、12バイト目に隙間がある">
+  <rect width="780" height="300" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="30">TypeScriptで、隙間なく並べた場合</text><text x="20" y="150">WGSLが読む位置</text></g>
+  <g stroke="#444" font-size="13" text-anchor="middle">
+    <g fill="#ffe3c2"><path d="M20 44h60v36h-60zM80 44h60v36h-60zM140 44h60v36h-60zM20 164h60v36h-60zM80 164h60v36h-60zM140 164h60v36h-60z"/></g>
+    <g fill="#cfe2ff"><path d="M200 44h60v36h-60zM260 44h60v36h-60zM320 44h60v36h-60zM260 164h60v36h-60zM320 164h60v36h-60zM380 164h60v36h-60z"/></g>
+    <g fill="#e6f5df"><path d="M380 44h60v36h-60zM440 164h60v36h-60z"/></g>
+    <g fill="#f3dcf2"><path d="M440 44h60v36h-60zM500 44h60v36h-60zM500 164h60v36h-60zM560 164h60v36h-60z"/></g>
+    <g fill="#ddd"><path d="M200 164h60v36h-60zM620 164h60v36h-60zM680 164h60v36h-60z"/></g>
+    <g fill="#222" stroke="none">
+      <text x="110" y="67">color</text><text x="290" y="67">edgeColor</text><text x="410" y="67">scale</text><text x="500" y="67">offset</text>
+      <text x="110" y="187">color</text><text x="230" y="187">隙間</text><text x="350" y="187">edgeColor</text><text x="470" y="187">scale</text><text x="560" y="187">offset</text><text x="680" y="187">隙間</text>
+      <g font-size="12" fill="#666"><text x="20" y="216">0</text><text x="200" y="216">12</text><text x="260" y="216">16</text><text x="440" y="216">28</text><text x="500" y="216">32</text><text x="620" y="216">40</text><text x="740" y="216">48</text></g>
+    </g>
+    <path d="M200 82L260 162M260 82L320 162" stroke="#c33" stroke-dasharray="4 3" fill="none"/>
+  </g>
+  <text x="20" y="256" font-size="13" fill="#444">1マスが4バイト。赤い点線は、edgeColorの位置が1マスずれることを表す</text>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="鏡面の計算を、粗さごとにぼかした景色と、角度と粗さの参照表の2つに分けて先に計算しておく図">
+  <rect width="760" height="290" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="28">1. 粗さごとにぼかした景色（キューブマップの6段）</text><text x="20" y="188">2. 材質の返し方の表（1枚）</text></g>
+  <g stroke="#444"><path d="M20 42h100v100h-100z" fill="#bcd3f5"/><path d="M140 92h50v50h-50z" fill="#bccff0"/><path d="M210 117h25v25h-25z" fill="#bdcae4"/><path d="M255 129h13v13h-13z" fill="#bfc6d6"/><path d="M288 135h7v7h-7z" fill="#c0c2ca"/><path d="M315 138h4v4h-4z" fill="#c0c0c4"/></g>
+  <circle cx="92" cy="66" r="5" fill="#fff3a0" stroke="#a80"/><circle cx="175" cy="105" r="7" fill="#f3e6b8"/>
+  <g font-size="12" fill="#444"><text x="44" y="160">粗さ0</text><text x="145" y="160">0.2</text><text x="213" y="160">0.4</text><text x="252" y="160">0.6</text><text x="282" y="160">0.8</text><text x="310" y="160">1.0</text></g>
+  <path d="M20 200h76v76h-76z" fill="#f0b090" stroke="#444"/><g font-size="12" fill="#444"><text x="104" y="244">縦：粗さ、横：見る角度</text><text x="104" y="264">値：F0に掛ける数と、足す数</text></g>
+  <g font-size="15" fill="#222"><text x="400" y="80">鏡面の光 ＝</text><text x="400" y="116">（1をキューブの向きと段で読む）</text><text x="400" y="146">×（F0 × 2の1つ目 ＋ 2の2つ目）</text></g><text x="400" y="190" font-size="13" fill="#555">描くときは、2回読んで掛けるだけ</text>
+</svg>

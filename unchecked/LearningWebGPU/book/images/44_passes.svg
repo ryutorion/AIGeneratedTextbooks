@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="モデルビューアーの1フレームの流れ。影、場面、にじみ、仕上げの順">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#444"/></marker></defs>
+  <rect width="760" height="270" fill="#fff"/>
+  <g stroke="#444" stroke-width="2"><path d="M20 90h130v70h-130z" fill="#dbe8ff"/><path d="M200 50h170v150h-170z" fill="#fff3e6"/><path d="M420 90h130v70h-130z" fill="#ffe3c4"/><path d="M600 90h140v70h-140z" fill="#dff3da"/></g>
+  <g font-size="14" fill="#222" text-anchor="middle"><text x="85" y="120">1. 影</text><text x="285" y="76">2. 場面</text><text x="485" y="120">3. にじみ</text><text x="670" y="120">4. 仕上げ</text></g>
+  <g font-size="12" fill="#444" text-anchor="middle"><text x="85" y="142">光から見た深度</text><text x="285" y="104">不透明、切り抜き</text><text x="285" y="126">背景</text><text x="285" y="148">床</text><text x="285" y="170">半透明（遠い順）</text><text x="485" y="142">縮小と拡大</text><text x="670" y="142">トーンマッピング</text></g>
+  <g stroke="#444" stroke-width="2" marker-end="url(#k)"><path d="M152 125H192M372 125H412M552 125H592"/></g>
+  <g font-size="12" fill="#555" text-anchor="middle"><text x="172" y="180">シャドウ</text><text x="172" y="196">マップ</text><text x="394" y="222">HDRの色</text><text x="576" y="180">ぼけた光</text></g>
+  <text x="20" y="250" font-size="12" fill="#555">初めに1回だけ：空から、放射照度、ぼかした映り込み、参照表を作る（第30章、第31章）</text>
+</svg>

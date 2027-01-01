@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 470" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="WebGPUの命令がGPUへ届くまでの層">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#444"/></marker>
+  </defs>
+  <rect width="720" height="470" fill="#fff"/>
+  <rect x="20" y="16" width="680" height="136" rx="8" fill="#eef4fb" stroke="#9db8d6"/>
+  <text x="36" y="40" font-size="14" fill="#33587f">ページを動かすプロセス</text>
+  <text x="36" y="60" font-size="12" fill="#33587f">（サンドボックスの中）</text>
+  <rect x="20" y="172" width="680" height="76" rx="8" fill="#f3f0fa" stroke="#b5a8d6"/>
+  <text x="36" y="196" font-size="14" fill="#54418a">GPUを扱うプロセス</text>
+  <rect x="20" y="268" width="680" height="186" rx="8" fill="#f2f7ef" stroke="#a9c69b"/>
+  <text x="36" y="292" font-size="14" fill="#3f6a2c">Windowsとハードウェア</text>
+  <g fill="#fff" stroke="#444">
+    <rect x="240" y="30" width="240" height="44" rx="6"/>
+    <rect x="240" y="96" width="240" height="44" rx="6"/>
+    <rect x="240" y="188" width="240" height="44" rx="6"/>
+    <rect x="240" y="280" width="240" height="44" rx="6"/>
+    <rect x="240" y="342" width="240" height="44" rx="6"/>
+    <rect x="240" y="404" width="240" height="44" rx="6"/>
+  </g>
+  <g font-size="16" text-anchor="middle" fill="#222">
+    <text x="360" y="58">あなたのTypeScript</text>
+    <text x="360" y="124">WebGPU API</text>
+    <text x="360" y="216">Dawn</text>
+    <text x="360" y="308">Direct3D 12</text>
+    <text x="360" y="370">GPUドライバー</text>
+    <text x="360" y="432">GPU</text>
+  </g>
+  <g font-size="13" fill="#555">
+    <text x="496" y="58">命令を書く</text>
+    <text x="496" y="124">ブラウザーが用意する窓口</text>
+    <text x="496" y="208">検証と、各OSの</text>
+    <text x="496" y="226">APIへの変換</text>
+    <text x="496" y="308">Windowsの描画API</text>
+    <text x="496" y="370">GPUごとの命令に変換</text>
+    <text x="496" y="432">計算と描画</text>
+  </g>
+  <g stroke="#444" stroke-width="1.5" marker-end="url(#a)">
+    <line x1="360" y1="74" x2="360" y2="95"/>
+    <line x1="360" y1="140" x2="360" y2="187"/>
+    <line x1="360" y1="232" x2="360" y2="279"/>
+    <line x1="360" y1="324" x2="360" y2="341"/>
+    <line x1="360" y1="386" x2="360" y2="403"/>
+  </g>
+</svg>

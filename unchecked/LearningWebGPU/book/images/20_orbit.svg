@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="左は軌道カメラの角度と距離。右はlookAtが求める、カメラの右、上、後ろの3つの向き">
+  <defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#c33"/></marker></defs>
+  <rect width="760" height="280" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="26">軌道カメラ</text><text x="400" y="26">lookAtが求める3つの向き</text></g>
+  <ellipse cx="170" cy="200" rx="130" ry="36" fill="none" stroke="#bbb"/><path d="M170 200L282 218" stroke="#999" stroke-dasharray="4 3"/><path d="M170 200L270 90" stroke="#245db5" stroke-width="2"/><path d="M270 90L282 218" stroke="#999" stroke-dasharray="4 3"/>
+  <circle cx="170" cy="200" r="6" fill="#222"/><circle cx="270" cy="90" r="9" fill="#245db5"/>
+  <g font-size="13" fill="#222"><text x="100" y="190">注目する点</text><text x="284" y="88">カメラ</text><text x="178" y="140">距離</text><text x="225" y="180">pitch（上下）</text><text x="150" y="256">yaw（左右）</text></g>
+  <circle cx="520" cy="150" r="9" fill="#245db5"/><circle cx="680" cy="210" r="6" fill="#222"/><path d="M520 150L672 207" stroke="#999" stroke-dasharray="4 3"/>
+  <g stroke="#c33" stroke-width="2.5" marker-end="url(#a)"><path d="M520 150L440 120"/><path d="M520 150L546 70"/><path d="M520 150L488 220"/></g>
+  <g font-size="13" fill="#222"><text x="690" y="215">注目する点</text><text x="402" y="108">後ろ</text><text x="552" y="70">上</text><text x="470" y="240">右</text><text x="400" y="268">3つは互いに直角。注目する点は、いつも「後ろ」の反対側にある</text></g>
+</svg>

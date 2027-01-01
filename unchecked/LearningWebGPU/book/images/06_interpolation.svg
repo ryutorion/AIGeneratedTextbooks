@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 330" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="三角形の内側の画素の色が、3つの頂点の色を割合で混ぜて決まる図">
+  <rect width="720" height="330" fill="#fff"/>
+  <polygon points="180,50 60,270 300,270" fill="#f4f6f9" stroke="#444" stroke-width="1.5"/>
+  <g stroke="#999" stroke-dasharray="4 4">
+    <line x1="168" y1="160" x2="180" y2="50"/>
+    <line x1="168" y1="160" x2="60" y2="270"/>
+    <line x1="168" y1="160" x2="300" y2="270"/>
+  </g>
+  <circle cx="180" cy="50" r="10" fill="#f00"/>
+  <circle cx="60" cy="270" r="10" fill="#0c0"/>
+  <circle cx="300" cy="270" r="10" fill="#00f"/>
+  <circle cx="168" cy="160" r="10" fill="#804d33" stroke="#222"/>
+  <g font-size="14" fill="#222">
+    <text x="198" y="46">0番：赤 (1, 0, 0)</text>
+    <text x="60" y="302" text-anchor="middle">1番：緑 (0, 1, 0)</text>
+    <text x="300" y="302" text-anchor="middle">2番：青 (0, 0, 1)</text>
+    <text x="186" y="164">P</text>
+    <text x="410" y="110">Pに対する割合が、次のとき</text>
+    <text x="410" y="138">0番 50%、1番 30%、2番 20%</text>
+    <text x="410" y="182">Pの色</text>
+    <text x="410" y="208">＝0.5×赤＋0.3×緑＋0.2×青</text>
+    <text x="410" y="234">＝(0.5, 0.3, 0.2)</text>
+  </g>
+</svg>

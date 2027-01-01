@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="不透明な黄色と透明な暗い色の中間を求める計算。そのままでは暗い色が混ざり、乗算済みでは混ざらない">
+  <rect width="760" height="270" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="30">そのまま：隠れた暗い色まで混ざる</text><text x="20" y="160">乗算済み：透明な画素は0なので、色を汚さない</text></g>
+  <g stroke="#444"><rect x="20" y="46" width="60" height="60" fill="#ffd23c"/><rect x="200" y="46" width="60" height="60" fill="#141428"/><rect x="440" y="46" width="60" height="60" fill="#bb9a33"/><rect x="20" y="176" width="60" height="60" fill="#ffd23c"/><rect x="200" y="176" width="60" height="60" fill="#000"/><rect x="440" y="176" width="60" height="60" fill="#ffd23c"/></g>
+  <g font-size="13" fill="#222"><text x="88" y="72">黄色</text><text x="88" y="92">透明度 1</text><text x="268" y="72">暗い色</text><text x="268" y="92">透明度 0</text><text x="508" y="72">暗い黄色</text><text x="508" y="92">透明度 0.5</text>
+  <text x="88" y="202">黄色×1</text><text x="88" y="222">透明度 1</text><text x="268" y="202">暗い色×0＝0</text><text x="268" y="222">透明度 0</text><text x="508" y="202">黄色×0.5（黄色のまま半分の量）</text><text x="508" y="222">透明度 0.5</text>
+  <text x="370" y="80" font-size="16">混ぜる →</text><text x="370" y="210" font-size="16">混ぜる →</text></g>
+</svg>

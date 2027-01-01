@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 250" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="距離と深度の関係。nearが0.1なら距離1で深度0.9、nearが極端に小さいと、ほぼすべての距離が深度1の近くに集まる">
+  <rect width="760" height="250" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="30">near＝0.1、far＝100</text><text x="20" y="140">near＝0.0002、far＝100</text></g>
+  <g stroke="#444"><path d="M60 70H700M60 62v16M700 62v16M60 180H700M60 172v16M700 172v16"/></g>
+  <g stroke="#c33" stroke-width="3"><path d="M380 60v20M572 60v20M636.6 60v20M694.2 60v20"/><path d="M699 170v20M697 170v20M695 170v20"/></g>
+  <g font-size="12" fill="#222" text-anchor="middle"><text x="60" y="96">深度0</text><text x="712" y="96">深度1</text><text x="380" y="50">距離0.2</text><text x="572" y="50">0.5</text><text x="636" y="50">1</text><text x="690" y="50">10</text><text x="60" y="206">深度0</text><text x="712" y="206">深度1</text><text x="640" y="160">0.01も、1も、40も、ここに集まる</text></g>
+  <text x="20" y="238" font-size="13" fill="#444">赤い線は、その距離の物体が取る深度。下では、ほとんどの物体が区別できない</text>
+</svg>

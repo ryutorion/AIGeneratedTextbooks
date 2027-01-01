@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="1画素を、中心の1点で判断する場合と、4つの点で判断して平均する場合の比較">
+  <rect width="760" height="270" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="30" y="28">サンプルが1つ</text><text x="300" y="28">サンプルが4つ</text><text x="560" y="28">解決した後</text></g>
+  <g><path d="M30 190L210 90V220H30z" fill="#ffd9a8"/><rect x="30" y="40" width="180" height="180" fill="none" stroke="#444" stroke-width="2"/><circle cx="120" cy="130" r="8" fill="#fff" stroke="#222" stroke-width="2"/></g>
+  <g><path d="M300 190L480 90V220H300z" fill="#ffd9a8"/><rect x="300" y="40" width="180" height="180" fill="none" stroke="#444" stroke-width="2"/><g stroke="#222" stroke-width="2"><circle cx="367" cy="62" r="8" fill="#fff"/><circle cx="457" cy="107" r="8" fill="#e0803c"/><circle cx="323" cy="152" r="8" fill="#fff"/><circle cx="412" cy="197" r="8" fill="#e0803c"/></g></g>
+  <rect x="560" y="40" width="180" height="180" fill="#f0c09e" stroke="#444" stroke-width="2"/>
+  <g font-size="13" fill="#444"><text x="30" y="246">中心が外側なので、塗らない</text><text x="300" y="246">4つのうち2つが内側</text><text x="560" y="246">2色の、ちょうど中間になる</text></g>
+</svg>

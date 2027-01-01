@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 250" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="128×128の画像を半分ずつ縮めた段を並べた図">
+  <rect width="740" height="250" fill="#fff"/>
+  <g stroke="#444" fill="#cfe2ff"><rect x="30" y="40" width="128" height="128"/><rect x="200" y="104" width="64" height="64"/><rect x="306" y="136" width="32" height="32"/><rect x="380" y="152" width="16" height="16"/><rect x="438" y="160" width="8" height="8"/><rect x="520" y="166" width="2" height="2"/></g>
+  <g font-size="14" fill="#222" text-anchor="middle"><text x="94" y="190">0段目</text><text x="94" y="210">128×128</text><text x="232" y="190">1段目</text><text x="232" y="210">64×64</text><text x="322" y="190">2段目</text><text x="322" y="210">32×32</text><text x="388" y="190">3</text><text x="442" y="190">4</text><text x="482" y="170">…</text><text x="521" y="190">7段目</text><text x="521" y="210">1×1</text></g>
+  <g font-size="14" fill="#222"><text x="570" y="80">近くの床は</text><text x="570" y="100">0段目を読む</text><text x="570" y="140">遠くの床は</text><text x="570" y="160">小さい段を読む</text></g>
+  <text x="30" y="238" font-size="13" fill="#444">1段進むごとに、幅と高さが半分になる。1画素が、元の2×2画素の平均になる</text>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="材質の5枚のテクスチャと、色として読むか数値として読むかの区別">
+  <rect width="760" height="290" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="28" font-weight="bold">色として読む（-srgb）</text><text x="300" y="28" font-weight="bold">数値として読む（-srgbなし）</text></g>
+  <g stroke="#444"><path d="M20 44h110v110h-110z" fill="#e0b060"/><path d="M150 44h110v110h-110z" fill="#402010"/><path d="M165 80h80v30h-80z" fill="#ff8a2a" stroke="none"/><path d="M300 44h110v110h-110z" fill="#2fc8a0"/><path d="M430 44h110v110h-110z" fill="#8080ff"/><path d="M560 44h110v110h-110z" fill="#c03030"/></g>
+  <g font-size="13" fill="#222"><text x="20" y="176">基本の色</text><text x="150" y="176">発光</text><text x="300" y="176">粗さと金属度</text><text x="430" y="176">法線</text><text x="560" y="176">周囲の隠れ具合</text></g>
+  <g font-size="12" fill="#555"><text x="20" y="196">RGB：色</text><text x="20" y="214">A：透明度</text><text x="150" y="196">RGB：光の色</text><text x="300" y="196">R：使わない</text><text x="300" y="214" fill="#187a30">G：粗さ</text><text x="300" y="232" fill="#1c49b0">B：金属度</text><text x="430" y="196">RGB：接空間の向き</text><text x="560" y="196" fill="#b02020">R：1なら隠れていない</text></g>
+  <text x="20" y="270" font-size="13" fill="#444">それぞれに、全体へ掛ける数（factor）がある。テクスチャがなければ、数だけを使う</text>
+</svg>

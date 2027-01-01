@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="カメラに写る範囲と、境界球の位置による判定の違い">
+  <rect width="760" height="270" fill="#fff"/>
+  <path d="M60 135L460 20V250Z" fill="#eef4ff" stroke="#3b7ddd" stroke-width="2"/><path d="M42 122h20v26h-20z" fill="#444"/><text x="24" y="170" font-size="13" fill="#222">カメラ</text>
+  <g stroke="#444" stroke-width="2"><circle cx="300" cy="140" r="26" fill="#9bd18b"/><circle cx="330" cy="38" r="34" fill="#ffd257"/><circle cx="180" cy="235" r="26" fill="#ddd"/></g>
+  <g fill="#222"><circle cx="300" cy="140" r="3"/><circle cx="330" cy="38" r="3"/><circle cx="180" cy="235" r="3"/></g>
+  <g font-size="13" fill="#222"><text x="294" y="186">A</text><text x="368" y="26">B</text><text x="214" y="246">C</text></g>
+  <g font-size="13" fill="#222"><text x="490" y="60">A：中心が内側 → 描く</text><text x="490" y="100">B：中心は外側だが、一部が写る</text><text x="506" y="120" fill="#c33">中心だけで調べると、消えてしまう</text><text x="490" y="160">C：中心から平面までの距離が、</text><text x="506" y="180">半径より大きい → 描かない</text></g>
+</svg>

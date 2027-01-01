@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 230" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="2つのバッファーの役割を、1回ごとに入れ替える図">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#444"/></marker></defs>
+  <rect width="760" height="230" fill="#fff"/>
+  <g font-size="14" fill="#222" text-anchor="middle"><text x="130" y="26">1回目</text><text x="380" y="26">2回目</text><text x="630" y="26">3回目</text></g>
+  <path d="M255 40V210M505 40V210" stroke="#ccc"/>
+  <g stroke="#444" stroke-width="2"><path d="M30 50h200v46h-200zM280 150h200v46h-200zM530 50h200v46h-200z" fill="#dbe8ff"/><path d="M30 150h200v46h-200zM280 50h200v46h-200zM530 150h200v46h-200z" fill="#ffe3c4"/></g>
+  <g font-size="14" fill="#222" text-anchor="middle"><text x="130" y="78">粒子0：読む</text><text x="130" y="178">粒子1：書く</text><text x="380" y="78">粒子0：書く</text><text x="380" y="178">粒子1：読む</text><text x="630" y="78">粒子0：読む</text><text x="630" y="178">粒子1：書く</text></g>
+  <g stroke="#444" stroke-width="2" marker-end="url(#k)"><path d="M130 98V142M380 148V104M630 98V142"/></g>
+</svg>

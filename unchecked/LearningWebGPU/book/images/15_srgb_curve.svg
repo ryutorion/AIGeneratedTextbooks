@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 300" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="画像の数値と光の量の関係。数値128は光の量の約22%、光の量50%は数値188に当たる">
+  <rect width="740" height="300" fill="#fff"/>
+  <path d="M70 250H330M70 250V30" stroke="#444" fill="none"/>
+  <path d="M70 250L330 30" stroke="#999" stroke-dasharray="5 4"/>
+  <path d="M70 250C90 249.6 110 246 135 237.1C160 228 180 215 200.5 202.5C225 184 245 162 261.7 140C288 104 310 70 330 30" stroke="#245db5" stroke-width="2.5" fill="none"/>
+  <g stroke="#c33" stroke-dasharray="3 3"><path d="M200.5 250V202.5H70M261.7 250V140H70" fill="none"/></g>
+  <g font-size="13" fill="#222"><text x="200" y="268" text-anchor="middle">128</text><text x="262" y="268" text-anchor="middle">188</text><text x="330" y="268" text-anchor="middle">255</text><text x="64" y="207" text-anchor="end">22%</text><text x="64" y="144" text-anchor="end">50%</text><text x="64" y="34" text-anchor="end">100%</text><text x="200" y="290" text-anchor="middle">画像に入っている数値</text><text x="14" y="18">光の量</text></g>
+  <g font-size="14" fill="#222"><text x="390" y="70">読むとき：画像の数値 → 光の量</text><text x="390" y="94">（-srgbのテクスチャが自動で行う）</text><text x="390" y="140">計算する：混ぜる、明るさを掛ける</text><text x="390" y="186">書くとき：光の量 → 画像の数値</text><text x="390" y="210">（-srgbの書き込み先が自動で行う）</text><text x="390" y="256" fill="#666">灰色の点線は、比例していた場合</text></g>
+</svg>

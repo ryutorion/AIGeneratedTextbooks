@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="GLBファイルの並びと、アクセサーがバッファービューを通してバイナリーを指す関係">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#444"/></marker></defs>
+  <rect width="760" height="300" fill="#fff"/>
+  <text x="20" y="26" font-size="14" fill="#222">GLBファイルの中身（左から順に並ぶ）</text>
+  <g stroke="#444"><path d="M20 40h110v46h-110z" fill="#eee"/><path d="M130 40h70v46h-70z" fill="#dbe8ff"/><path d="M200 40h210v46h-210z" fill="#eef4ff"/><path d="M410 40h70v46h-70z" fill="#ffe3c4"/><path d="M480 40h260v46h-260z" fill="#fff3e6"/></g>
+  <g font-size="12" fill="#222" text-anchor="middle"><text x="75" y="60">ヘッダー</text><text x="75" y="76">12バイト</text><text x="165" y="60">長さ、種類</text><text x="165" y="76">8バイト</text><text x="305" y="68">JSON（説明書き）</text><text x="445" y="60">長さ、種類</text><text x="445" y="76">8バイト</text><text x="610" y="68">バイナリー（数値の本体）</text></g>
+  <g stroke="#444"><path d="M20 130h200v120h-200z" fill="#eef4ff"/><path d="M270 130h200v120h-200z" fill="#eef4ff"/><path d="M520 130h220v120h-220z" fill="#fff3e6"/><path d="M580 170h100v40h-100z" fill="#ffcf9c"/></g>
+  <g font-size="13" fill="#222"><text x="32" y="152" font-weight="bold">アクセサー</text><text x="32" y="176">何番のビューの、</text><text x="32" y="196">何バイト目から、</text><text x="32" y="216">どの型の値が、何個</text><text x="282" y="152" font-weight="bold">バッファービュー</text><text x="282" y="176">バイナリーの、</text><text x="282" y="196">何バイト目から何バイト</text><text x="282" y="216">次の要素までの間隔</text><text x="532" y="152" font-weight="bold">バイナリー</text><text x="592" y="195">位置の数値</text></g>
+  <g stroke="#444" stroke-width="2" marker-end="url(#k)"><path d="M222 190H262M472 190H572"/></g>
+  <text x="20" y="282" font-size="13" fill="#555">2段に分かれているのは、1つの範囲を、位置と法線のように複数の読み方で使うため</text>
+</svg>

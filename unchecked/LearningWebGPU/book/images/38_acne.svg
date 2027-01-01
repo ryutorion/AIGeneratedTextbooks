@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="斜めの面で、シャドウマップの深度が階段状になり、面が自分自身の影になる図と、バイアスで直した図">
+  <rect width="760" height="210" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="30" y="26">バイアスなし：階段より下の部分が、影になる</text><text x="410" y="26">バイアスあり：階段を、面より下げる</text></g>
+  <g stroke="#444" stroke-width="3" fill="none"><path d="M40 170L340 70M420 170L720 70"/></g>
+  <g stroke="#3b7ddd" stroke-width="3" fill="none"><path d="M40 160H100V140H160V120H220V100H280V80H340"/><path d="M420 184H480V164H540V144H600V124H660V104H720"/></g>
+  <g stroke="#c33" stroke-width="6"><path d="M40 170L70 160M100 150L130 140M160 130L190 120M220 110L250 100M280 90L310 80"/></g>
+  <g font-size="13"><text x="120" y="194" fill="#3b7ddd">青：シャドウマップに残った深度</text><text x="40" y="60" fill="#c33">赤：誤って影になる部分</text><text x="440" y="206" fill="#555">下げすぎると、本当の影まで消える</text></g>
+</svg>

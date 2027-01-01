@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 280" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="四角形を、中心0番と外周1から4番の5頂点で表し、4つの三角形の番号を並べた図">
+  <rect width="740" height="280" fill="#fff"/>
+  <g fill="#eef3fb" stroke="#444" stroke-width="1.5"><path d="M140 140L50 50V230z"/><path d="M140 140L50 230H230z" fill="#fdf0e0"/><path d="M140 140L230 230V50z"/><path d="M140 140L230 50H50z" fill="#fdf0e0"/></g>
+  <g fill="#245" stroke="#fff"><circle cx="140" cy="140" r="14"/><circle cx="50" cy="50" r="14"/><circle cx="50" cy="230" r="14"/><circle cx="230" cy="230" r="14"/><circle cx="230" cy="50" r="14"/></g>
+  <g fill="#fff" font-size="15" text-anchor="middle"><text x="140" y="145">0</text><text x="50" y="55">1</text><text x="50" y="235">2</text><text x="230" y="235">3</text><text x="230" y="55">4</text></g>
+  <g font-size="14" fill="#222"><text x="300" y="50">頂点バッファー（1つ20バイト）</text><text x="300" y="140">インデックスバッファー（1つ2バイト）</text></g>
+  <g stroke="#444" font-size="15" text-anchor="middle"><g fill="#cfe2ff"><path d="M300 62h60v34h-60zM360 62h60v34h-60zM420 62h60v34h-60zM480 62h60v34h-60zM540 62h60v34h-60z"/></g>
+  <g fill="#e6f5df"><path d="M300 152h96v34h-96zM396 152h96v34h-96zM492 152h96v34h-96zM588 152h96v34h-96z"/></g>
+  <g fill="#222" stroke="none"><text x="330" y="84">0番</text><text x="390" y="84">1番</text><text x="450" y="84">2番</text><text x="510" y="84">3番</text><text x="570" y="84">4番</text><text x="348" y="174">0, 1, 2</text><text x="444" y="174">0, 2, 3</text><text x="540" y="174">0, 3, 4</text><text x="636" y="174">0, 4, 1</text></g></g>
+  <text x="300" y="215" font-size="13" fill="#444">3つずつで1つの三角形。同じ番号は、同じ頂点を指す</text>
+</svg>

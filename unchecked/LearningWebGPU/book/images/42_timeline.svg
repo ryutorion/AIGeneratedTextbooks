@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 240" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="CPUで記録した命令を、GPUが後から実行する時間の流れ">
+  <rect width="760" height="240" fill="#fff"/>
+  <g stroke="#bbb" stroke-dasharray="5 5"><path d="M130 30V200M410 30V200M690 30V200"/></g>
+  <g font-size="13" fill="#555"><text x="230" y="24">1フレーム目（16.7ミリ秒）</text><text x="510" y="24">2フレーム目（16.7ミリ秒）</text></g>
+  <g font-size="14" fill="#222"><text x="20" y="74">CPU</text><text x="20" y="144">GPU</text></g>
+  <g stroke="#444"><path d="M130 50h70v38h-70zM410 50h70v38h-70z" fill="#dbe8ff"/><path d="M206 120h150v38h-150zM486 120h150v38h-150z" fill="#ffe3c4"/><path d="M356 120h40v38h-40zM636 120h40v38h-40z" fill="#dff3da"/></g>
+  <g font-size="12" fill="#222" text-anchor="middle"><text x="165" y="74">記録</text><text x="445" y="74">記録</text><text x="281" y="144">背景のパス</text><text x="561" y="144">背景のパス</text><text x="376" y="144">物体</text><text x="656" y="144">物体</text></g>
+  <path d="M130 184H200" stroke="#3b7ddd" stroke-width="3"/><text x="130" y="206" font-size="12" fill="#3b7ddd">performance.now()</text>
+  <path d="M206 172H396" stroke="#d08a00" stroke-width="3"/><text x="280" y="190" font-size="12" fill="#a06a00">timestamp-query</text>
+</svg>

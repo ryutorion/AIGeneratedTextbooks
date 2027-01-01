@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="2つの呼び出しが同じ場所を読んで書き、1回分の足し算が消える図">
+  <rect width="760" height="260" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="28">普通の足し算：2人が5を読み、2人とも6を書く</text><text x="410" y="28">アトミック：終わるまで、割り込まれない</text></g>
+  <g stroke="#bbb"><path d="M110 50V230M290 50V230M500 50V230M680 50V230"/></g>
+  <g font-size="13" fill="#444" text-anchor="middle"><text x="110" y="246">呼び出しA</text><text x="290" y="246">呼び出しB</text><text x="500" y="246">呼び出しA</text><text x="680" y="246">呼び出しB</text></g>
+  <g stroke="#444"><path d="M60 60h100v28h-100z" fill="#dbe8ff"/><path d="M240 80h100v28h-100z" fill="#dbe8ff"/><path d="M60 130h100v28h-100z" fill="#ffd9d9"/><path d="M240 160h100v28h-100z" fill="#ffd9d9"/><path d="M440 60h120v50h-120z" fill="#dff3da"/><path d="M620 130h120v50h-120z" fill="#dff3da"/></g>
+  <g font-size="13" fill="#222" text-anchor="middle"><text x="110" y="79">5を読む</text><text x="290" y="99">5を読む</text><text x="110" y="149">6を書く</text><text x="290" y="179">6を書く</text><text x="500" y="80">5を読んで</text><text x="500" y="100">6を書く</text><text x="680" y="150">6を読んで</text><text x="680" y="170">7を書く</text></g>
+  <g font-size="14"><text x="160" y="216" fill="#c33">結果は6（1つ足りない）</text><text x="560" y="216" fill="#187a30">結果は7</text></g>
+</svg>

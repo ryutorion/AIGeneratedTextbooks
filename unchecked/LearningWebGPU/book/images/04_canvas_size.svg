@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="300×150の描画バッファーが、600×300の大きさに引き伸ばされて表示される図">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#444"/></marker>
+  </defs>
+  <rect width="720" height="270" fill="#fff"/>
+  <text x="110" y="30" font-size="16" text-anchor="middle" fill="#222">描画バッファー</text>
+  <rect x="35" y="90" width="150" height="75" fill="#336699"/>
+  <text x="110" y="190" font-size="15" text-anchor="middle" fill="#222">300×150</text>
+  <text x="110" y="214" font-size="13" text-anchor="middle" fill="#555">GPUが塗る画素の数</text>
+  <text x="110" y="234" font-size="13" text-anchor="middle" fill="#555">（width属性とheight属性）</text>
+  <line x1="200" y1="127" x2="345" y2="127" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="272" y="115" font-size="14" text-anchor="middle" fill="#444">ブラウザーが</text>
+  <text x="272" y="149" font-size="14" text-anchor="middle" fill="#444">引き伸ばす</text>
+  <text x="510" y="30" font-size="16" text-anchor="middle" fill="#222">画面での表示</text>
+  <rect x="360" y="46" width="300" height="150" fill="#336699"/>
+  <text x="510" y="220" font-size="15" text-anchor="middle" fill="#222">600×300</text>
+  <text x="510" y="244" font-size="13" text-anchor="middle" fill="#555">CSSで決めた大きさ</text>
+</svg>

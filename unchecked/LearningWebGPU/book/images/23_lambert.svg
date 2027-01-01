@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="左は光が面に正面から当たる場合、中央は斜めに当たる場合。右は横に伸ばした斜面で、法線も一緒に伸ばすと面と直角でなくなる図">
+  <defs><marker id="y" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#d79a00"/></marker><marker id="b" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#245db5"/></marker><marker id="r" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#c33"/></marker></defs>
+  <rect width="760" height="300" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="26">正面から当たる</text><text x="250" y="26">斜めに当たる</text><text x="500" y="26">横に2倍に伸ばした斜面</text></g>
+  <g stroke="#d79a00" stroke-width="2" marker-end="url(#y)"><path d="M70 50V218M100 50V218M130 50V218"/><path d="M290 90L388 216M326 90L424 216M362 90L460 216"/></g>
+  <path d="M30 222H180M260 222H480" stroke="#444" stroke-width="4"/>
+  <path d="M68 232H132M386 232H462" stroke="#c33" stroke-width="4"/>
+  <g font-size="13" fill="#c33"><text x="58" y="254">光3本が狭い所に</text><text x="360" y="254">光3本が広がる</text></g>
+  <path d="M510 230L730 120" stroke="#444" stroke-width="4"/>
+  <path d="M620 175L580 95" stroke="#245db5" stroke-width="3" marker-end="url(#b)"/>
+  <path d="M620 175L540 135" stroke="#c33" stroke-width="3" marker-end="url(#r)"/>
+  <g font-size="13"><text x="560" y="82" fill="#245db5">法線行列：面と直角</text><text x="505" y="255" fill="#c33">赤はモデル行列のまま。面と直角でない</text></g>
+</svg>

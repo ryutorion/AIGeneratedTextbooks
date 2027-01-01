@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 280" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="UV座標は左上が(0,0)、右下が(1,1)。クリップ空間は上が正で、縦の向きが逆になる">
+  <rect width="740" height="280" fill="#fff"/>
+  <g fill="#f4f6f9" stroke="#444" stroke-width="1.5"><rect x="80" y="50" width="170" height="170"/><rect x="460" y="50" width="170" height="170"/></g>
+  <g fill="none" stroke="#c33" stroke-width="2"><path d="M80 50h60M134 44l8 6-8 6M80 50v60M74 104l6 8 6-8"/><path d="M545 135h60M599 129l8 6-8 6M545 135v-60M539 81l6-8 6 8"/></g>
+  <g font-size="14" fill="#222"><text x="165" y="30" text-anchor="middle">画像（UV座標）</text><text x="545" y="30" text-anchor="middle">画面（クリップ空間）</text>
+  <text x="74" y="44" text-anchor="end">(0, 0)</text><text x="256" y="44">(1, 0)</text><text x="74" y="236" text-anchor="end">(0, 1)</text><text x="256" y="236">(1, 1)</text>
+  <text x="146" y="70" fill="#c33">u</text><text x="92" y="122" fill="#c33">v</text><text x="612" y="140" fill="#c33">x</text><text x="553" y="76" fill="#c33">y</text>
+  <text x="454" y="44" text-anchor="end">(-1, 1)</text><text x="636" y="44">(1, 1)</text><text x="454" y="236" text-anchor="end">(-1, -1)</text><text x="636" y="236">(1, -1)</text>
+  <text x="370" y="262" text-anchor="middle">縦の向きが逆なので、左上の頂点 (-1, 1) に、UVの (0, 0) を対応させる</text></g>
+</svg>

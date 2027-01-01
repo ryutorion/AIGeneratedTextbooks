@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="距離が2倍になると、同じ光が4倍の面積に広がる図">
+  <rect width="760" height="260" fill="#fff"/>
+  <circle cx="60" cy="130" r="12" fill="#f4b400" stroke="#222"/>
+  <g stroke="#d79a00" stroke-width="1.5"><path d="M60 130L600 40M60 130L600 220"/></g>
+  <g fill="#ffe9a8" stroke="#444" stroke-width="2"><path d="M330 85L350 75V165L330 175z"/><path d="M600 40L640 22V202L600 220z"/><path d="M620 31V211M600 130L640 112" fill="none"/></g>
+  <g stroke="#888"><path d="M60 236H330M60 228v16M330 228v16M330 236H600M600 228v16"/></g>
+  <g font-size="13" fill="#222"><text x="36" y="165">光源</text><text x="175" y="254">距離1</text><text x="445" y="254">さらに1</text><text x="300" y="62">面積1、明るさ1</text><text x="560" y="14">面積4、明るさ1/4</text></g>
+</svg>

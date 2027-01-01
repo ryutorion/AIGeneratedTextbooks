@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 400" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="クリップ空間の座標と、三角形の3つの頂点の位置">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#444"/></marker>
+  </defs>
+  <rect width="720" height="400" fill="#fff"/>
+  <rect x="100" y="60" width="280" height="280" fill="#f4f6f9" stroke="#33587f" stroke-width="2"/>
+  <polygon points="240,116 142,270 338,270" fill="#ff991a" fill-opacity="0.75" stroke="#b36200"/>
+  <line x1="60" y1="200" x2="424" y2="200" stroke="#444" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="240" y1="370" x2="240" y2="26" stroke="#444" stroke-width="1.5" marker-end="url(#a)"/>
+  <g font-size="16" fill="#222">
+    <text x="432" y="206">x</text>
+    <text x="250" y="34">y</text>
+  </g>
+  <g font-size="13" fill="#33587f">
+    <text x="94" y="54" text-anchor="end">(-1, 1)</text>
+    <text x="386" y="54">(1, 1)</text>
+    <text x="94" y="358" text-anchor="end">(-1, -1)</text>
+    <text x="386" y="358">(1, -1)</text>
+  </g>
+  <g fill="#7a3f00">
+    <circle cx="240" cy="116" r="5"/><circle cx="142" cy="270" r="5"/><circle cx="338" cy="270" r="5"/>
+  </g>
+  <g font-size="13" fill="#7a3f00">
+    <text x="250" y="110">0番 (0.0, 0.6)</text>
+    <text x="142" y="294" text-anchor="middle">1番 (-0.7, -0.5)</text>
+    <text x="330" y="294" text-anchor="middle">2番 (0.7, -0.5)</text>
+  </g>
+  <text x="246" y="216" font-size="13" fill="#222">(0, 0)</text>
+  <g font-size="14" fill="#222">
+    <text x="470" y="110">青い枠がキャンバスの端</text>
+    <text x="470" y="146">・中央が (0, 0)</text>
+    <text x="470" y="172">・右へ行くほどxが増える</text>
+    <text x="470" y="198">・上へ行くほどyが増える</text>
+    <text x="470" y="234">枠の外は表示されない</text>
+  </g>
+</svg>

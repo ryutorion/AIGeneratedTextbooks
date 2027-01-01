@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="光から見た深度と、調べたい点までの深度を比べて、影かどうかを決める図">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#d08a00"/></marker></defs>
+  <rect width="760" height="290" fill="#fff"/>
+  <circle cx="90" cy="50" r="24" fill="#ffd257" stroke="#d08a00"/><text x="66" y="98" font-size="13" fill="#222">光</text>
+  <path d="M60 250H560" stroke="#444" stroke-width="3"/><circle cx="270" cy="150" r="42" fill="#e9a27c" stroke="#444"/>
+  <path d="M116 68L230 131" stroke="#d08a00" stroke-width="2" marker-end="url(#k)"/>
+  <path d="M308 173L440 246" stroke="#888" stroke-width="2" stroke-dasharray="6 5"/>
+  <path d="M104 74L180 242" stroke="#d08a00" stroke-width="2" marker-end="url(#k)"/>
+  <circle cx="443" cy="250" r="6" fill="#c33"/><circle cx="183" cy="250" r="6" fill="#187a30"/>
+  <g font-size="13" fill="#222"><text x="430" y="274" fill="#c33">A</text><text x="178" y="274" fill="#187a30">B</text><text x="172" y="88">覚えた深度：5</text></g>
+  <g font-size="14" fill="#222"><text x="520" y="70" fill="#c33">Aまでの深度：9</text><text x="520" y="92">覚えた深度5より遠い</text><text x="520" y="114">→ 影</text><text x="520" y="160" fill="#187a30">Bまでの深度：7</text><text x="520" y="182">覚えた深度7と同じ</text><text x="520" y="204">→ 光が当たる</text></g>
+</svg>

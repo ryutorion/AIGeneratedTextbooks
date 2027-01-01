@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="左はハーフベクトルが光と視線の中間の向きであること。右は補間した法線が短くなり、正規化で長さ1に戻すこと">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="context-stroke"/></marker></defs>
+  <rect width="760" height="270" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="26">ハーフベクトル</text><text x="410" y="26">補間すると短くなる法線</text></g>
+  <path d="M30 220H350M420 220H740" stroke="#444" stroke-width="4"/>
+  <g fill="none" stroke-width="3" marker-end="url(#k)"><path d="M190 218V70" stroke="#245db5"/><path d="M190 218L70 130" stroke="#d79a00"/><path d="M190 218L232 76" stroke="#3a8a3a"/><path d="M190 218L148 76" stroke="#c33" stroke-dasharray="6 3"/></g>
+  <g font-size="13"><text x="170" y="60" fill="#245db5">法線</text><text x="36" y="120" fill="#a87800">光へ</text><text x="236" y="76" fill="#3a8a3a">視線（カメラへ）</text><text x="70" y="66" fill="#c33">光と視線の中間</text></g>
+  <text x="30" y="250" font-size="13" fill="#444">中間の向きと法線が近いほど、強く光る</text>
+  <g fill="none" stroke-width="3" marker-end="url(#k)"><path d="M460 218L400 96" stroke="#245db5"/><path d="M700 218L760 96" stroke="#245db5"/><path d="M580 218V96" stroke="#c33"/></g>
+  <path d="M580 96V82" stroke="#3a8a3a" stroke-width="3" stroke-dasharray="3 2"/>
+  <g font-size="13"><text x="592" y="130" fill="#c33">2つの平均。長さは1未満</text><text x="592" y="88" fill="#3a8a3a">normalizeで1に戻す</text></g>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="回転してから移動すると自転、移動してから回転すると公転になる図">
+  <defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#c33"/></marker></defs>
+  <rect width="760" height="280" fill="#fff"/>
+  <g stroke="#bbb"><path d="M30 170H360M120 50V250M410 170H740M500 50V250"/></g>
+  <g font-size="15" fill="#222"><text x="30" y="28">移動 × 回転：先に回し、後で動かす</text><text x="410" y="28">回転 × 移動：先に動かし、後で回す</text></g>
+  <g fill="#9ab" ><path d="M120 140l-14 24h9v26h10v-26h9z"/><path d="M500 140l-14 24h9v26h10v-26h9z"/></g>
+  <g fill="#e0803c"><path d="M120 140l-14 24h9v26h10v-26h9z" transform="translate(150 0) rotate(-50 120 165)"/><path d="M500 140l-14 24h9v26h10v-26h9z" transform="rotate(-50 500 170) translate(150 0)"/></g>
+  <path d="M140 170H245" stroke="#c33" stroke-width="2" marker-end="url(#a)" fill="none"/><path d="M650 170A150 150 0 0 0 600 60" stroke="#c33" stroke-width="2" marker-end="url(#a)" fill="none"/>
+  <path d="M500 140l-14 24h9v26h10v-26h9z" transform="translate(150 0)" fill="none" stroke="#9ab"/>
+  <g font-size="13" fill="#444"><text x="30" y="270">矢印は、移動した先で向きだけが変わる（自転）</text><text x="410" y="270">原点を中心に、位置ごと回る（公転）</text></g>
+</svg>

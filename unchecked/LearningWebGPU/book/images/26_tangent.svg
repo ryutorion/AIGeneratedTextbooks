@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="左は平らな面の上で法線だけを傾ける図。右は接線、従法線、法線の3つの向き">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="context-stroke"/></marker></defs>
+  <rect width="760" height="260" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="26">形は平らなまま、法線だけを傾ける</text><text x="430" y="26">接空間の3つの軸</text></g>
+  <path d="M30 120H130L145 145H175L190 120H360" stroke="#bbb" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+  <path d="M30 200H360" stroke="#444" stroke-width="5"/>
+  <g stroke="#245db5" stroke-width="3" fill="none" marker-end="url(#k)"><path d="M60 196V150M100 196V150M138 196L168 162M160 196V150M182 196L152 162M230 196V150M280 196V150M330 196V150"/></g>
+  <g font-size="13" fill="#444"><text x="200" y="110">目指す形（レンガと目地の溝）</text><text x="30" y="230">実際の形は1枚の板。矢印が法線マップの法線</text></g>
+  <path d="M470 200L610 232L720 180L580 150z" fill="#f3e4d8" stroke="#444"/>
+  <g stroke-width="3" fill="none" marker-end="url(#k)"><path d="M595 190L690 212" stroke="#c33"/><path d="M595 190L648 164" stroke="#3a8a3a"/><path d="M595 190V80" stroke="#245db5"/></g>
+  <g font-size="13"><text x="660" y="236" fill="#c33">接線T（右）：赤</text><text x="655" y="158" fill="#3a8a3a">従法線B（上）：緑</text><text x="480" y="76" fill="#245db5">法線N（手前）：青</text></g>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="入力の明るさに対する出力のグラフ。切り捨ては1で平らになり、Reinhardはゆっくり1へ近づく">
+  <rect width="760" height="300" fill="#fff"/>
+  <path d="M70 250H700M70 250V40" stroke="#444" stroke-width="2"/><path d="M70 70H700" stroke="#aaa" stroke-dasharray="5 4"/>
+  <g font-size="13" fill="#222"><text x="40" y="75">1.0</text><text x="40" y="255">0</text><text x="145" y="270">1</text><text x="225" y="270">2</text><text x="385" y="270">4</text><text x="705" y="255">8</text><text x="300" y="292">計算した明るさ（露出を掛けた後）</text></g>
+  <path d="M70 250L148 70H694" fill="none" stroke="#c33" stroke-width="3"/>
+  <path d="M70 250C100.0 203.8 148.0 160.0 226.0 130.0S382.0 106.0 460.0 100.0S616.0 92.5 694.0 90.0" fill="none" stroke="#245db5" stroke-width="3"/>
+  <path d="M70 250C100.0 203.0 148.0 158.6 226.0 126.3S382.0 97.0 460.0 87.7S616.0 74.9 694.0 70.0" fill="none" stroke="#3a8a3a" stroke-width="3" stroke-dasharray="8 4"/>
+  <g font-size="13"><text x="160" y="58" fill="#c33">切り捨て：1より上は、すべて同じ</text><text x="470" y="128" fill="#245db5">Reinhard：1に届かない</text><text x="200" y="180" fill="#3a8a3a">白の上限あり：決めた明るさ（ここでは8）で、ちょうど1</text></g>
+</svg>

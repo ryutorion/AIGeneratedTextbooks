@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 250" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="入力、結果、読み戻し用の3つのバッファーと、データの流れ">
+  <defs><marker id="k" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#444"/></marker></defs>
+  <rect width="760" height="250" fill="#fff"/>
+  <path d="M10 150H750" stroke="#aaa" stroke-dasharray="6 5"/><g font-size="13" fill="#777"><text x="14" y="142">GPU側</text><text x="14" y="172">CPU側</text></g>
+  <g stroke="#444" stroke-width="2"><path d="M90 40h130v70h-130z" fill="#dbe8ff"/><path d="M330 40h130v70h-130z" fill="#dbe8ff"/><path d="M590 40h140v70h-140z" fill="#ffe3c4"/><path d="M90 185h130v44h-130z" fill="#eee"/><path d="M590 185h140v44h-140z" fill="#eee"/></g>
+  <g font-size="13" fill="#222" text-anchor="middle"><text x="155" y="66">入力</text><text x="155" y="90" font-size="11">STORAGE</text><text x="395" y="66">結果</text><text x="395" y="90" font-size="11">STORAGE、COPY_SRC</text><text x="660" y="66">読み戻し用</text><text x="660" y="90" font-size="11">COPY_DST、MAP_READ</text><text x="155" y="212">Uint32Array</text><text x="660" y="212">Uint32Array</text></g>
+  <g stroke="#444" stroke-width="2" marker-end="url(#k)"><path d="M155 183V118M222 75H322M462 75H582M660 112V178"/></g>
+  <g font-size="12" fill="#444"><text x="165" y="136">writeBuffer</text><text x="238" y="66">計算</text><text x="482" y="66">コピー</text><text x="670" y="136">mapAsync</text></g>
+</svg>

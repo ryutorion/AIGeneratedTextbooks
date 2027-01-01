@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 260" font-family="'Yu Gothic UI','Meiryo',sans-serif" role="img" aria-label="毎秒60回と毎秒30回で、フレーム数と経過時間のどちらで動かすかによる進み方の違い">
+  <rect width="740" height="260" fill="#fff"/>
+  <g font-size="14" fill="#222"><text x="20" y="28">同じ時間に進む量</text><text x="20" y="70">毎秒60回・フレーム数</text><text x="20" y="110">毎秒30回・フレーム数</text><text x="20" y="160">毎秒60回・経過時間</text><text x="20" y="200">毎秒30回・経過時間</text></g>
+  <g stroke="#fff" stroke-width="2"><g fill="#e0803c"><path d="M200 54h60v22h-60zM260 54h60v22h-60zM320 54h60v22h-60zM380 54h60v22h-60zM440 54h60v22h-60zM500 54h60v22h-60z"/><path d="M200 94h60v22h-60zM260 94h60v22h-60zM320 94h60v22h-60z"/></g>
+  <g fill="#3a7bd5"><path d="M200 144h60v22h-60zM260 144h60v22h-60zM320 144h60v22h-60zM380 144h60v22h-60zM440 144h60v22h-60zM500 144h60v22h-60z"/><path d="M200 184h120v22h-120zM320 184h120v22h-120zM440 184h120v22h-120z"/></g></g>
+  <g font-size="13" fill="#444"><text x="395" y="110">半分しか進まない</text><text x="575" y="200">同じだけ進む</text><text x="20" y="240">箱1つが1回の描画。経過時間を使うと、回数が減った分だけ、1回で進む量が増える</text></g>
+</svg>
